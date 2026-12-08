@@ -1,0 +1,96 @@
+#pragma once
+
+#include <sim/zone.hpp>
+
+#include <srat/core-array.hpp>
+#include <srat/core-math.hpp>
+#include <srat/core-types.hpp>
+
+#include <source_location>
+
+// -----------------------------------------------------------------------------
+// -- path scratch
+// -----------------------------------------------------------------------------
+
+namespace csim
+{
+	// working memory for path searches, only usable by one thread at a time
+	struct PathScratch { u64 id; };
+
+	[[nodiscard]]
+	auto path_scratch_create(
+		std::source_location loc = std::source_location::current()
+	) -> PathScratch;
+
+	auto path_scratch_destroy(PathScratch const scratch) -> void;
+
+	// REVIEW workers at or above this have no scratch of their own
+	static constexpr u32 skPathScratchWorkerMax = 64u;
+
+	// REVIEW returns the scratch reserved for a worker, from
+	// REVIEW executor_worker_index, which only that worker may use
+	[[nodiscard]]
+	auto path_scratch_worker(u32 const worker) -> PathScratch;
+}
+
+// -----------------------------------------------------------------------------
+// -- zone path
+// -----------------------------------------------------------------------------
+
+namespace csim
+{
+	// cost of a straight step
+	static constexpr u32 skPathCostStraight = 10u;
+	// cost of a diagonal step
+	static constexpr u32 skPathCostDiagonal = 14u;
+
+	struct ZonePathFindInfo {
+		Zone zone;
+		i32v2 src;
+		i32v2 dst;
+		PathScratch scratch;
+	};
+
+	// returns the steps to travel from `src` to `dst` within a single zone
+	// returns an empty slice if the destination can not be reached
+	// the result is invalidated if the scratch is used again
+	[[nodiscard]]
+	auto zone_path_find(
+		ZonePathFindInfo const & info
+	) -> srat::slice<i32v2 const>;
+}
+
+// -----------------------------------------------------------------------------
+// -- world path
+// -----------------------------------------------------------------------------
+
+namespace csim
+{
+	// cost of crossing a zone link
+	static constexpr u32 skPathCostLink = 10u;
+
+	// a tile position within a zone
+	struct ZonePosition {
+		Zone zone;
+		i32v2 position;
+
+		auto operator==(ZonePosition const & o) const -> bool
+		{
+			return zone.id == o.zone.id && position == o.position;
+		}
+	};
+
+	struct WorldPathFindInfo {
+		ZonePosition src;
+		ZonePosition dst;
+		PathScratch scratch;
+	};
+
+	// returns the steps to travel from `src` to `dst`, crossing zone links
+	// returns an empty slice if the destination can not be reached
+	// the result is invalidated if the scratch is used again
+	[[nodiscard]]
+	auto world_path_find(
+		WorldPathFindInfo const & info
+	) -> srat::slice<ZonePosition const>;
+}
