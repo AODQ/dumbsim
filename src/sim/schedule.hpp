@@ -160,4 +160,18 @@ namespace csim
 	// runs every system once, this will block and not return until all systems
 	// have completed
 	auto schedule_run(ScheduleRunInfo const & runInfo) -> void;
+
+	// time spent in a system since the last reset
+	struct ScheduleSystemTime {
+		u64 nanoseconds;
+		u64 runCount;
+	};
+
+	[[nodiscard]]
+	auto schedule_system_time(
+		Schedule const schedule,
+		u32 const systemIndex
+	) -> ScheduleSystemTime;
+
+	auto schedule_time_reset(Schedule const schedule) -> void;
 }

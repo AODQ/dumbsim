@@ -1,0 +1,36 @@
+#include <render/speech-text.hpp>
+
+#include <core/core-enum.hpp>
+
+auto csim::render_speech_text(CommunicationKind const kind) -> std::string_view
+{
+	switch (kind) {
+		case CommunicationKind::Greet: return "hi";
+		case CommunicationKind::SmallTalk: return "...";
+		case CommunicationKind::Gossip: return "did you hear?";
+		case CommunicationKind::Opinion: return "if you ask me...";
+		case CommunicationKind::Apologize: return "i'm sorry";
+		case CommunicationKind::Announcement: return "dinner!";
+		case CommunicationKind::Rebuff: return "not now";
+		case CommunicationKind::Farewell: return "bye";
+		case CommunicationKind::Argue: return "!!";
+		case CommunicationKind::Question: return "say...?";
+		case CommunicationKind::Answer: return "well...";
+		case CommunicationKind::Recruit: return "join us";
+		case CommunicationKind::Shout: return "THIEF!";
+		case CommunicationKind::Confront: return "stop looking at me!";
+		case CommunicationKind::Gathering: return "we're meeting...";
+		case CommunicationKind::Account: return "the other day...";
+		case CommunicationKind::MakeWay: return "excuse me";
+		case CommunicationKind::Invitation: return "want to meet up?";
+		case CommunicationKind::Accept: return "sure";
+		case CommunicationKind::Decline: return "can't make it";
+		// -- no line yet
+		case CommunicationKind::Request:
+		case CommunicationKind::Offer:
+		case CommunicationKind::Response:
+		case CommunicationKind::TransitLap:
+			return enum_name(kind);
+	}
+	return enum_name(kind);
+}

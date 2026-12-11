@@ -6,51 +6,97 @@
 
 #include <algorithm>
 #include <array>
+#include <unordered_map>
 #include <vector>
 
 // -----------------------------------------------------------------------------
 // -- impl
 // -----------------------------------------------------------------------------
 
+// what a search knows of a tile
+struct ImplPathTile {
+	// the search that last reached it, anything else is left over from that
+	u32 search;
+	// lowest known cost from the start
+	u32 cost;
+	// tile the lowest cost path arrived from
+	u32 parent;
+};
+
 struct ImplPathOpenNode {
 	// estimated total cost through this node
 	u32 cost;
-	// tile index for zone searches, state index for world searches
+	// estimated cost left from it
+	u32 left;
+	// tile index
 	u32 index;
 };
 
-// a position reached during a world search
-struct ImplWorldPathState {
-	csim::ZonePosition position;
-	// lowest known cost from the start
-	u32 cost;
-	// state the lowest cost path arrived from
-	u32 parent;
-	// link crossed to arrive here, only valid if `viaLink`
-	csim::ZoneLink link;
-	bool viaLink;
+// a zone reachable in a world search
+struct ImplWorldPathZone {
+	csim::Zone zone;
+	u32v2 dim;
+	// index of the zone's first tile within the search
+	u32 firstTile;
+	// links to cross to the destination's zone
+	u32 hops;
+	// box around the destination, or the links that lead closer to it
+	i32bbox2 ahead;
 };
 
+// a link crossable in a world search, by indices of zones
+struct ImplWorldPathLink {
+	u32 from;
+	u32 to;
+	i32v2 position;
+};
+
+// what a world search knows of a tile, as bits
+static constexpr u8 skImplWorldPathTilePassable = 1u << 0u;
+static constexpr u8 skImplWorldPathTileLink = 1u << 1u;
+// set once it is known whether the tile is passable
+static constexpr u8 skImplWorldPathTileChecked = 1u << 2u;
+static constexpr u8 skImplWorldPathTileRoad = 1u << 3u;
+
+static constexpr u32 skImplPathUnreachable = UINT32_MAX;
+
+// a step to a neighbouring tile
+struct ImplPathStep {
+	i32v2 direction;
+	u32 cost;
+};
+
+static constexpr std::array<ImplPathStep, 8> skImplPathSteps {{
+	{ { 1, 0 }, csim::skPathCostStraight },
+	{ { -1, 0 }, csim::skPathCostStraight },
+	{ { 0, 1 }, csim::skPathCostStraight },
+	{ { 0, -1 }, csim::skPathCostStraight },
+	{ { 1, 1 }, csim::skPathCostDiagonal },
+	{ { 1, -1 }, csim::skPathCostDiagonal },
+	{ { -1, 1 }, csim::skPathCostDiagonal },
+	{ { -1, -1 }, csim::skPathCostDiagonal },
+}};
+
 struct ImplPathScratchData {
-	// -- zone search
-	// lowest known cost from the start, indexed by tile
-	std::vector<u32> costs;
-	// tile the lowest cost path arrived from, indexed by tile
-	std::vector<u32> parents;
+	// what is known of each tile, by index
+	std::vector<ImplPathTile> tiles;
+	// the search in progress, counted from one
+	u32 search;
 	// binary min-heap of tiles to visit
 	std::vector<ImplPathOpenNode> open;
 	std::vector<i32v2> steps;
 
 	// -- world search
-	std::vector<ImplWorldPathState> worldStates;
-	// binary min-heap of states to visit
-	std::vector<ImplPathOpenNode> worldOpen;
-	// states from the start to the destination
-	std::vector<u32> worldChain;
+	std::vector<ImplWorldPathZone> worldZones;
+	// the zones version everything known of the world was gathered at
+	u64 worldVersion;
+	// index of each zone, by its id
+	std::unordered_map<u64, u32> worldZoneIndices;
+	std::vector<ImplWorldPathLink> worldLinks;
+	// bits of every zone's tiles, one zone after another
+	std::vector<u8> worldTiles;
 	std::vector<csim::ZonePosition> worldSteps;
 };
-
-static constexpr u32 skImplPathUnreachable = UINT32_MAX;
 
 static constexpr u32 skImplPathScratchMaxCount = 1024u;
 
@@ -92,6 +138,15 @@ auto impl_path_estimate(i32v2 const src, i32v2 const dst) -> u32
 	);
 }
 
+// returns the estimated cost left, twice what it would be in the open, so that
+//   searches head for the end at the price of slightly longer paths
+static
+auto impl_path_left(i32v2 const src, i32v2 const dst) -> u32
+{
+	u32 const estimate = impl_path_estimate(src, dst);
+	return estimate * 2u;
+}
+
 // returns true if `a` should be visited after `b`
 static
 auto impl_path_open_node_after(
@@ -99,7 +154,9 @@ auto impl_path_open_node_after(
 	ImplPathOpenNode const & b
 ) -> bool
 {
+	// among equals, whichever is closest to the end
 	if (a.cost != b.cost) { return a.cost > b.cost; }
+	if (a.left != b.left) { return a.left > b.left; }
 	return a.index > b.index;
 }
 
@@ -124,27 +181,36 @@ auto impl_path_open_pop(
 	return node;
 }
 
-// returns true if a one-tile step in `direction` from `position` is passable
+// starts a search over the number of tiles, with none of them reached
 static
-auto impl_path_can_step(
-	csim::Zone const zone,
-	i32v2 const position,
-	i32v2 const direction
-) -> bool
+auto impl_path_search_begin(
+	ImplPathScratchData & scratch,
+	usize const tileCount
+) -> void
 {
-	// -- check the destination tile is passable
-	if (!csim::tile_passable(csim::zone_tile(zone, position + direction))) {
-		return false;
+	scratch.open.clear();
+	if (scratch.tiles.size() < tileCount) {
+		scratch.tiles.resize(tileCount, ImplPathTile {});
 	}
-	// -- diagonal steps only allowed when both adjacent straight steps are
-	bool const isDiagonal = direction.x != 0 && direction.y != 0;
-	if (!isDiagonal) { return true; }
-	i32v2 const sideX = position + i32v2 { direction.x, 0 };
-	i32v2 const sideY = position + i32v2 { 0, direction.y };
-	return (
-		csim::tile_passable(csim::zone_tile(zone, sideX))
-		&& csim::tile_passable(csim::zone_tile(zone, sideY))
-	);
+
+	// -- start over once out of numbers
+	if (scratch.search == UINT32_MAX) {
+		scratch.search = 0u;
+		std::ranges::fill(scratch.tiles, ImplPathTile {});
+	}
+	scratch.search += 1u;
+}
+
+// returns the lowest known cost of the tile, skImplPathUnreachable when it
+//   hasn't been reached
+static
+auto impl_path_cost(
+	ImplPathScratchData const & scratch,
+	u32 const index
+) -> u32
+{
+	ImplPathTile const & tile = scratch.tiles[index];
+	return tile.search == scratch.search ? tile.cost : skImplPathUnreachable;
 }
 
 // -----------------------------------------------------------------------------
@@ -166,8 +232,7 @@ auto csim::path_scratch_destroy(PathScratch const scratch) -> void
 auto csim::path_scratch_worker(u32 const worker) -> PathScratch
 {
 	SRAT_ASSERT(worker < skPathScratchWorkerMax);
-	// -- REVIEW create every worker's scratch once
-	// REVIEW static initialization is thread safe, so workers may race here
+	// -- create every worker's path scratch
 	using Scratches = srat::array<PathScratch, skPathScratchWorkerMax>;
 	static Scratches const sScratches = InlineExpr {
 		Scratches scratches {};
@@ -198,10 +263,7 @@ auto csim::zone_path_find(
 	// -- reset scratch to the zone's size
 	u32v2 const dim = zone_dim(info.zone);
 	u32 const tileCount = dim.x * dim.y;
-	u32 constexpr unvisited = UINT32_MAX;
-	scratch.costs.assign(tileCount, unvisited);
-	scratch.parents.assign(tileCount, unvisited);
-	scratch.open.clear();
+	impl_path_search_begin(scratch, tileCount);
 
 	// -- helpers
 	auto const tileIndex = [dim](i32v2 const position) {
@@ -217,57 +279,80 @@ auto csim::zone_path_find(
 	};
 
 	// -- search setup
-	struct Step { i32v2 direction; u32 cost; };
-	static constexpr std::array<Step, 8> skSteps {{
-		{ { 1, 0 }, skPathCostStraight },
-		{ { -1, 0 }, skPathCostStraight },
-		{ { 0, 1 }, skPathCostStraight },
-		{ { 0, -1 }, skPathCostStraight },
-		{ { 1, 1 }, skPathCostDiagonal },
-		{ { 1, -1 }, skPathCostDiagonal },
-		{ { -1, 1 }, skPathCostDiagonal },
-		{ { -1, -1 }, skPathCostDiagonal },
-	}};
-
 	u32 const start = tileIndex(info.src);
 	u32 const goal = tileIndex(info.dst);
-	scratch.costs[start] = 0u;
+	scratch.tiles[start] = {
+		.search = scratch.search,
+		.cost = 0u,
+		.parent = skImplPathUnreachable,
+	};
 
 	// -- push the start tile onto the open list
 	impl_path_open_push(
 		scratch.open,
 		ImplPathOpenNode {
-			.cost = impl_path_estimate(info.src, info.dst),
+			.cost = impl_path_left(info.src, info.dst),
+			.left = impl_path_left(info.src, info.dst),
 			.index = start,
 		}
 	);
+
+	// -- which neighbouring tiles can be walked on
+	srat::slice<Tile const> const tiles = zone_tiles(info.zone);
+	i32v2 const extent { static_cast<i32>(dim.x), static_cast<i32>(dim.y) };
+	auto const passable = [&](i32v2 const position) {
+		bool const inside = (
+			position.x >= 0 && position.x < extent.x
+			&& position.y >= 0 && position.y < extent.y
+		);
+		return inside && tile_passable(tiles[tileIndex(position)]);
+	};
 
 	// -- main search loop
 	while (!scratch.open.empty()) {
 		ImplPathOpenNode const node = impl_path_open_pop(scratch.open);
 		if (node.index == goal) { break; }
 		i32v2 const position = tilePosition(node.index);
-		u32 const cost = scratch.costs[node.index];
+		u32 const cost = impl_path_cost(scratch, node.index);
 		// -- skip entries superseded by a cheaper route
-		if (node.cost - impl_path_estimate(position, info.dst) > cost) {
+		if (node.cost - node.left > cost) {
 			continue;
 		}
 		// -- check all 8 possible steps from this tile
-		for (Step const & step : skSteps) {
-			if (!impl_path_can_step(info.zone, position, step.direction)) {
-				continue;
-			}
+		for (ImplPathStep const & step : skImplPathSteps) {
+			// a diagonal step also needs the tiles on both sides of it
+			i32v2 const direction = step.direction;
+			bool const diagonal = direction.x != 0 && direction.y != 0;
+			bool const open = (
+				passable(position + direction)
+				&& (
+					!diagonal
+					|| (
+						passable(position + i32v2 { direction.x, 0 })
+						&& passable(position + i32v2 { 0, direction.y })
+					)
+				)
+			);
+			if (!open) { continue; }
 			i32v2 const next = position + step.direction;
 			u32 const nextIndex = tileIndex(next);
-			u32 const nextCost = cost + step.cost;
-			if (nextCost >= scratch.costs[nextIndex]) { continue; }
+			bool const road = tile_road(tiles[nextIndex]);
+			u32 const nextCost = (
+				cost + step.cost * (road ? skPathCostRoadScale : 1u)
+			);
+			if (nextCost >= impl_path_cost(scratch, nextIndex)) { continue; }
 			// -- update scratch with cheaper found path to this tile
-			scratch.costs[nextIndex] = nextCost;
-			scratch.parents[nextIndex] = node.index;
+			scratch.tiles[nextIndex] = {
+				.search = scratch.search,
+				.cost = nextCost,
+				.parent = node.index,
+			};
+			u32 const left = impl_path_left(next, info.dst);
 			impl_path_open_push(
 				scratch.open,
 				ImplPathOpenNode {
-					.cost = nextCost + impl_path_estimate(next, info.dst),
+					.cost = nextCost + left,
+					.left = left,
 					.index = nextIndex,
 				}
 			);
@@ -275,8 +360,8 @@ auto csim::zone_path_find(
 	}
 
 	// -- walk back from the goal to build the steps
-	if (scratch.parents[goal] == unvisited) { return {}; }
-	for (u32 index = goal; index != start; index = scratch.parents[index]) {
+	if (impl_path_cost(scratch, goal) == skImplPathUnreachable) { return {}; }
+	for (u32 index = goal; index != start; index = scratch.tiles[index].parent) {
 		scratch.steps.emplace_back(tilePosition(index));
 	}
 	std::reverse(scratch.steps.begin(), scratch.steps.end());
@@ -287,178 +372,327 @@ auto csim::zone_path_find(
 // -- world path
 // -----------------------------------------------------------------------------
 
-// returns the cost to walk between two positions within a zone, or
-// skImplPathUnreachable if there is no path
+// returns the world search's record of the zone, adding it if new
 static
-auto impl_path_walk_cost(
-	csim::Zone const zone,
-	i32v2 const src,
-	i32v2 const dst,
-	csim::PathScratch const scratch
+auto impl_world_path_zone_index(
+	ImplPathScratchData & scratch,
+	csim::Zone const zone
 ) -> u32
 {
-	if (src == dst) { return 0u; }
-	srat::slice<i32v2 const> const steps = csim::zone_path_find(
-		csim::ZonePathFindInfo {
+	// -- already known
+	std::vector<ImplWorldPathZone> & zones = scratch.worldZones;
+	auto const [known, isNew] = (
+		scratch.worldZoneIndices.try_emplace(
+			zone.id,
+			static_cast<u32>(zones.size())
+		)
+	);
+	if (!isNew) { return known->second; }
+
+	// -- add its tiles after those of the zones before it
+	u32v2 const dim = csim::zone_dim(zone);
+	u32 const firstTile = static_cast<u32>(scratch.worldTiles.size());
+	zones.emplace_back(
+		ImplWorldPathZone {
 			.zone = zone,
-			.src = src,
-			.dst = dst,
-			.scratch = scratch,
+			.dim = dim,
+			.firstTile = firstTile,
+			.hops = skImplPathUnreachable,
+			.ahead = {},
 		}
 	);
-	if (steps.empty()) { return skImplPathUnreachable; }
-
-	// -- sum the cost of every step
-	u32 cost = 0u;
-	i32v2 previous = src;
-	for (i32v2 const step : steps) {
-		bool const isDiagonal = step.x != previous.x && step.y != previous.y;
-		cost += (
-			isDiagonal ? csim::skPathCostDiagonal : csim::skPathCostStraight
-		);
-		previous = step;
-	}
-	return cost;
+	scratch.worldTiles.resize(firstTile + dim.x * dim.y, u8 { 0u });
+	return static_cast<u32>(zones.size() - 1u);
 }
 
-// returns the index of the state at the position, adding it if new
+// returns the index of the zone's tile within the world search
 static
-auto impl_world_path_state_index(
-	std::vector<ImplWorldPathState> & states,
-	csim::ZonePosition const & position
+auto impl_world_path_tile_index(
+	ImplWorldPathZone const & zone,
+	i32v2 const position
 ) -> u32
 {
-	for (u32 index = 0u; index < states.size(); ++index) {
-		if (states[index].position == position) { return index; }
-	}
-	states.emplace_back(
-		ImplWorldPathState {
-			.position = position,
-			.cost = skImplPathUnreachable,
-			.parent = skImplPathUnreachable,
-			.link = {},
-			.viaLink = false,
-		}
-	);
-	return static_cast<u32>(states.size() - 1u);
+	u32 const x = static_cast<u32>(position.x);
+	u32 const y = static_cast<u32>(position.y);
+	return zone.firstTile + y * zone.dim.x + x;
 }
 
-// searches over every position reachable by crossing zone links, returns
-// the destination's state index or skImplPathUnreachable
+// returns the zone the tile within the world search is in
+static
+auto impl_world_path_tile_zone(
+	ImplPathScratchData const & scratch,
+	u32 const index
+) -> ImplWorldPathZone const &
+{
+	// -- last zone starting at or before the tile
+	std::vector<ImplWorldPathZone> const & zones = scratch.worldZones;
+	auto const after = (
+		std::ranges::upper_bound(
+			zones,
+			index,
+			{},
+			&ImplWorldPathZone::firstTile
+		)
+	);
+	return *(after - 1);
+}
+
+// returns where the tile within the world search is
+static
+auto impl_world_path_tile_position(
+	ImplPathScratchData const & scratch,
+	u32 const index
+) -> csim::ZonePosition
+{
+	ImplWorldPathZone const & zone = impl_world_path_tile_zone(scratch, index);
+	u32 const local = index - zone.firstTile;
+	return csim::ZonePosition {
+		.zone = zone.zone,
+		.position = {
+			static_cast<i32>(local % zone.dim.x),
+			static_cast<i32>(local / zone.dim.x),
+		},
+	};
+}
+
+// gathers every zone that can be reached, and how many links each is from the
+//   destination's zone, returns false if it can't be reached
+static
+auto impl_world_path_zones_gather(
+	csim::WorldPathFindInfo const & info,
+	ImplPathScratchData & scratch
+) -> bool
+{
+	// -- keep what earlier searches found, as long as it still holds
+	std::vector<ImplWorldPathZone> & zones = scratch.worldZones;
+	if (scratch.worldVersion != csim::zones_version()) {
+		scratch.worldVersion = csim::zones_version();
+		zones.clear();
+		scratch.worldZoneIndices.clear();
+		scratch.worldLinks.clear();
+		scratch.worldTiles.clear();
+	}
+
+	// -- every zone reachable from the start, unless known already
+	u32 const known = static_cast<u32>(zones.size());
+	u32 const start = impl_world_path_zone_index(scratch, info.src.zone);
+	for (u32 index = known; index < zones.size(); ++index) {
+		csim::Zone const zone = zones[index].zone;
+		for (csim::ZoneLink const & link : csim::zone_links(zone)) {
+			if (!csim::zone_link_passable(link)) { continue; }
+			if (!csim::zone_valid(link.target)) { continue; }
+			u32 const target = impl_world_path_zone_index(scratch, link.target);
+			scratch.worldLinks.emplace_back(
+				ImplWorldPathLink {
+					.from = index,
+					.to = target,
+					.position = link.position,
+				}
+			);
+			scratch.worldTiles[
+				impl_world_path_tile_index(zones[index], link.position)
+			] |= skImplWorldPathTileLink;
+		}
+	}
+
+	// -- links between each zone and the destination's
+	for (ImplWorldPathZone & zone : zones) {
+		bool const end = zone.zone.id == info.dst.zone.id;
+		zone.hops = end ? 0u : skImplPathUnreachable;
+	}
+	for (bool changed = true; changed;) {
+		changed = false;
+		for (ImplWorldPathLink const & link : scratch.worldLinks) {
+			u32 const hops = zones[link.to].hops;
+			if (hops == skImplPathUnreachable) { continue; }
+			if (hops + 1u >= zones[link.from].hops) { continue; }
+			zones[link.from].hops = hops + 1u;
+			changed = true;
+		}
+	}
+
+	// -- tiles to head for in each zone
+	// an empty box, grown by every link that leads closer
+	for (ImplWorldPathZone & zone : zones) {
+		i32v2 const dst = info.dst.position;
+		zone.ahead = {
+			{ INT32_MAX, INT32_MAX },
+			{ INT32_MIN, INT32_MIN },
+		};
+		if (zone.hops == 0u) { zone.ahead = { dst, dst }; }
+	}
+	for (ImplWorldPathLink const & link : scratch.worldLinks) {
+		ImplWorldPathZone & zone = zones[link.from];
+		if (zones[link.to].hops >= zone.hops) { continue; }
+		i32v2 const at = link.position;
+		i32bbox2 const box = zone.ahead;
+		zone.ahead = {
+			{ std::min(box.min.x, at.x), std::min(box.min.y, at.y) },
+			{ std::max(box.max.x, at.x), std::max(box.max.y, at.y) },
+		};
+	}
+	return zones[start].hops != skImplPathUnreachable;
+}
+
+// searches tile by tile over every reachable zone, returns the index of the
+//   destination's tile or skImplPathUnreachable
 static
 auto impl_world_path_search(
 	csim::WorldPathFindInfo const & info,
 	ImplPathScratchData & scratch
 ) -> u32
 {
-	std::vector<ImplWorldPathState> & states = scratch.worldStates;
-	states.clear();
-	scratch.worldOpen.clear();
+	// -- zones, and scratch to fit them
+	if (!impl_world_path_zones_gather(info, scratch)) {
+		return skImplPathUnreachable;
+	}
+	std::vector<ImplWorldPathZone> const & zones = scratch.worldZones;
+	impl_path_search_begin(scratch, scratch.worldTiles.size());
 
-	// -- lowers the cost of reaching a state, recording how it was reached
-	auto const relax = [&scratch, &states](
-		u32 const index,
-		u32 const parent,
-		u32 const cost,
-		csim::ZoneLink const * const link
+	// -- helpers
+	auto const estimate = [](
+		ImplWorldPathZone const & zone,
+		i32v2 const position
 	) {
-		if (cost >= states[index].cost) { return; }
-		states[index].cost = cost;
-		states[index].parent = parent;
-		states[index].viaLink = link != nullptr;
-		if (link != nullptr) { states[index].link = *link; }
+		i32v2 const ahead {
+			std::clamp(position.x, zone.ahead.min.x, zone.ahead.max.x),
+			std::clamp(position.y, zone.ahead.min.y, zone.ahead.max.y),
+		};
+		return impl_path_left(position, ahead);
+	};
+	auto const relax = [&](
+		ImplWorldPathZone const & zone,
+		i32v2 const position,
+		u32 const parent,
+		u32 const cost
+	) {
+		u32 const index = impl_world_path_tile_index(zone, position);
+		if (cost >= impl_path_cost(scratch, index)) { return; }
+		scratch.tiles[index] = {
+			.search = scratch.search,
+			.cost = cost,
+			.parent = parent,
+		};
+		u32 const left = estimate(zone, position);
 		impl_path_open_push(
-			scratch.worldOpen,
-			ImplPathOpenNode { .cost = cost, .index = index }
+			scratch.open,
+			ImplPathOpenNode {
+				.cost = cost + left,
+				.left = left,
+				.index = index,
+			}
 		);
 	};
 
-	u32 const start = impl_world_path_state_index(states, info.src);
-	u32 const goal = impl_world_path_state_index(states, info.dst);
-	relax(start, skImplPathUnreachable, 0u, nullptr);
-
-	while (!scratch.worldOpen.empty()) {
-		ImplPathOpenNode const node = impl_path_open_pop(scratch.worldOpen);
+	// -- search from the start
+	u32 const goalZone = impl_world_path_zone_index(scratch, info.dst.zone);
+	u32 const goal = (
+		impl_world_path_tile_index(zones[goalZone], info.dst.position)
+	);
+	u32 const startZone = impl_world_path_zone_index(scratch, info.src.zone);
+	relax(zones[startZone], info.src.position, skImplPathUnreachable, 0u);
+	while (!scratch.open.empty()) {
+		ImplPathOpenNode const node = impl_path_open_pop(scratch.open);
 		if (node.index == goal) { return goal; }
-		// -- copied, as adding states may reallocate
-		ImplWorldPathState const state = states[node.index];
-		if (node.cost > state.cost) { continue; }
-		csim::Zone const zone = state.position.zone;
 
-		// -- walk to the destination
-		if (zone.id == info.dst.zone.id) {
-			u32 const walk = impl_path_walk_cost(
-				zone, state.position.position, info.dst.position, info.scratch
+		// -- skip entries superseded by a cheaper route
+		csim::ZonePosition const at = (
+			impl_world_path_tile_position(scratch, node.index)
+		);
+		ImplWorldPathZone const & zone = (
+			impl_world_path_tile_zone(scratch, node.index)
+		);
+		u32 const cost = impl_path_cost(scratch, node.index);
+		if (node.cost - node.left > cost) { continue; }
+
+		// -- walk to the tiles around
+		auto const passable = [&](i32v2 const direction) {
+			i32v2 const position = at.position + direction;
+			bool const inside = (
+				position.x >= 0 && position.x < static_cast<i32>(zone.dim.x)
+				&& position.y >= 0 && position.y < static_cast<i32>(zone.dim.y)
 			);
-			if (walk != skImplPathUnreachable) {
-				relax(goal, node.index, state.cost + walk, nullptr);
+			if (!inside) { return false; }
+			u32 const index = impl_world_path_tile_index(zone, position);
+			u8 & tile = scratch.worldTiles[index];
+			if ((tile & skImplWorldPathTileChecked) == 0u) {
+				tile |= skImplWorldPathTileChecked;
+				csim::Tile const data = csim::zone_tile(at.zone, position);
+				if (csim::tile_passable(data)) {
+					tile |= skImplWorldPathTilePassable;
+				}
+				if (csim::tile_road(data)) { tile |= skImplWorldPathTileRoad; }
 			}
+			return (tile & skImplWorldPathTilePassable) != 0u;
+		};
+		for (ImplPathStep const & step : skImplPathSteps) {
+			i32v2 const direction = step.direction;
+			bool const open = (
+				passable(direction)
+				&& (direction.x == 0 || passable({ direction.x, 0 }))
+				&& (direction.y == 0 || passable({ 0, direction.y }))
+			);
+			if (!open) { continue; }
+			i32v2 const next = at.position + direction;
+			u32 const index = impl_world_path_tile_index(zone, next);
+			bool const road = (
+				(scratch.worldTiles[index] & skImplWorldPathTileRoad) != 0u
+			);
+			u32 const scale = road ? csim::skPathCostRoadScale : 1u;
+			relax(zone, next, node.index, cost + step.cost * scale);
 		}
 
-		// -- walk to and cross every passable link
-		for (csim::ZoneLink const & link : csim::zone_links(zone)) {
+		// -- cross the links here
+		if ((scratch.worldTiles[node.index] & skImplWorldPathTileLink) == 0u) {
+			continue;
+		}
+		for (csim::ZoneLink const & link : csim::zone_links(at.zone)) {
+			if (link.position != at.position) { continue; }
 			if (!csim::zone_link_passable(link)) { continue; }
 			if (!csim::zone_valid(link.target)) { continue; }
-			u32 const walk = impl_path_walk_cost(
-				zone, state.position.position, link.position, info.scratch
+			ImplWorldPathZone const & target = (
+				zones[impl_world_path_zone_index(scratch, link.target)]
 			);
-			if (walk == skImplPathUnreachable) { continue; }
-			u32 const arrival = impl_world_path_state_index(
-				states,
-				csim::ZonePosition {
-					.zone = link.target,
-					.position = link.targetPosition,
-				}
+			if (target.hops == skImplPathUnreachable) { continue; }
+			relax(
+				target,
+				link.targetPosition,
+				node.index,
+				cost + csim::skPathCostLink
 			);
-			u32 const cost = state.cost + walk + csim::skPathCostLink;
-			relax(arrival, node.index, cost, &link);
 		}
 	}
 	return skImplPathUnreachable;
-}
-
-// appends the steps walking between two positions within a zone
-static
-auto impl_world_path_append_walk(
-	std::vector<csim::ZonePosition> & steps,
-	csim::Zone const zone,
-	i32v2 const src,
-	i32v2 const dst,
-	csim::PathScratch const scratch
-) -> void
-{
-	srat::slice<i32v2 const> const walk = csim::zone_path_find(
-		csim::ZonePathFindInfo {
-			.zone = zone,
-			.src = src,
-			.dst = dst,
-			.scratch = scratch,
-		}
-	);
-	for (i32v2 const position : walk) {
-		steps.emplace_back(
-			csim::ZonePosition { .zone = zone, .position = position }
-		);
-	}
 }
 
 auto csim::world_path_find(
 	WorldPathFindInfo const & info
 ) -> srat::slice<ZonePosition const>
 {
+	// -- reject trivial and unreachable requests
 	ImplPathScratchData & scratch = impl_path_scratch_data(info.scratch);
 	scratch.worldSteps.clear();
 	if (info.src == info.dst) { return {}; }
+	if (!zone_contains(info.src.zone, info.src.position)) { return {}; }
+	if (!tile_passable(zone_tile(info.dst.zone, info.dst.position))) {
+		return {};
+	}
 
 	// -- within a single zone, try walking directly first
 	if (info.src.zone.id == info.dst.zone.id) {
-		impl_world_path_append_walk(
-			scratch.worldSteps,
-			info.src.zone,
-			info.src.position,
-			info.dst.position,
-			info.scratch
+		srat::slice<i32v2 const> const walk = zone_path_find(
+			ZonePathFindInfo {
+				.zone = info.src.zone,
+				.src = info.src.position,
+				.dst = info.dst.position,
+				.scratch = info.scratch,
+			}
 		);
+		for (i32v2 const position : walk) {
+			scratch.worldSteps.emplace_back(
+				ZonePosition { .zone = info.src.zone, .position = position }
+			);
+		}
 		if (!scratch.worldSteps.empty()) {
 			return { scratch.worldSteps.data(), scratch.worldSteps.size() };
 		}
@@ -468,36 +702,34 @@ auto csim::world_path_find(
 	u32 const goal = impl_world_path_search(info, scratch);
 	if (goal == skImplPathUnreachable) { return {}; }
 
-	// -- collect the states from the start to the destination
-	scratch.worldChain.clear();
+	// -- walk back from the destination to build the steps
 	for (
 		u32 index = goal;
-		index != skImplPathUnreachable;
-		index = scratch.worldStates[index].parent
+		scratch.tiles[index].parent != skImplPathUnreachable;
+		index = scratch.tiles[index].parent
 	) {
-		scratch.worldChain.emplace_back(index);
+		scratch.worldSteps.emplace_back(
+			impl_world_path_tile_position(scratch, index)
+		);
 	}
-	std::reverse(scratch.worldChain.begin(), scratch.worldChain.end());
-
-	// -- walk each leg, crossing a link at the end of every leg but the last
-	for (usize leg = 1u; leg < scratch.worldChain.size(); ++leg) {
-		ImplWorldPathState const & from = (
-			scratch.worldStates[scratch.worldChain[leg - 1u]]
-		);
-		ImplWorldPathState const & to = (
-			scratch.worldStates[scratch.worldChain[leg]]
-		);
-		i32v2 const walkDst = (
-			to.viaLink ? to.link.position : to.position.position
-		);
-		impl_world_path_append_walk(
-			scratch.worldSteps,
-			from.position.zone,
-			from.position.position,
-			walkDst,
-			info.scratch
-		);
-		if (to.viaLink) { scratch.worldSteps.emplace_back(to.position); }
-	}
+	std::ranges::reverse(scratch.worldSteps);
 	return { scratch.worldSteps.data(), scratch.worldSteps.size() };
+}
+
+// cost of changing floor, for the walk to the stairs and the climb
+static constexpr u32 skImplPathLevelCost = 150u;
+
+auto csim::path_walk_estimate(
+	ZonePosition const & from,
+	ZonePosition const & to
+) -> u32
+{
+	// -- in world space, as floors lie over each other
+	u32 const walk = impl_path_estimate(
+		zone_local_to_world(from.zone, from.position),
+		zone_local_to_world(to.zone, to.position)
+	);
+	i32 const levels = zone_level(to.zone) - zone_level(from.zone);
+	u32 const climb = static_cast<u32>(levels < 0 ? -levels : levels);
+	return walk + climb * skImplPathLevelCost;
 }

@@ -2,6 +2,7 @@
 
 #include <srat/core-handle.hpp>
 
+#include <string>
 #include <vector>
 
 // -----------------------------------------------------------------------------
@@ -9,7 +10,7 @@
 // -----------------------------------------------------------------------------
 
 struct ImplZoneData {
-	char const * debugName;
+	std::string debugName;
 	i32v2 worldOrigin;
 	i32 level;
 	u32v2 dim;
@@ -68,6 +69,14 @@ auto impl_zone_data_tile_index(
 	);
 }
 
+// counts changes to zones, from one
+static
+auto impl_zones_version() -> u64 &
+{
+	static u64 sVersion = 1u;
+	return sVersion;
+}
+
 // -----------------------------------------------------------------------------
 // -- tile
 // -----------------------------------------------------------------------------
@@ -79,6 +88,35 @@ auto csim::tile_passable(Tile const & tile) -> bool
 		case TileKind::Door: return true;
 		case TileKind::Wall: return false;
 		case TileKind::Window: return false;
+		case TileKind::Gap: return false;
+	}
+	return false;
+}
+
+auto csim::tile_road(Tile const & tile) -> bool
+{
+	return (
+		tile.kind == TileKind::Floor && tile.material == TileMaterial::Asphalt
+	);
+}
+
+auto csim::tile_standable(Tile const & tile) -> bool
+{
+	return (
+		tile_passable(tile)
+		&& !tile_road(tile)
+		&& tile.material != TileMaterial::Crosswalk
+	);
+}
+
+auto csim::tile_see_through(Tile const & tile) -> bool
+{
+	switch (tile.kind) {
+		case TileKind::Floor: return tile.height != TileHeight::Full;
+		case TileKind::Door: return false;
+		case TileKind::Wall: return false;
+		case TileKind::Window: return true;
+		case TileKind::Gap: return true;
 	}
 	return false;
 }
@@ -92,6 +130,7 @@ auto csim::zone_create(
 	std::source_location const loc
 ) -> Zone
 {
+	impl_zones_version() += 1u;
 	SRAT_ASSERT(createInfo.dim.x > 0u && createInfo.dim.y > 0u);
 	usize const tileCount = (
 		static_cast<usize>(createInfo.dim.x) * createInfo.dim.y
@@ -114,7 +153,13 @@ auto csim::zone_create(
 
 auto csim::zone_destroy(Zone const zone) -> void
 {
+	impl_zones_version() += 1u;
 	impl_zone_pool().free(zone);
+}
+
+auto csim::zones_version() -> u64
+{
+	return impl_zones_version();
 }
 
 auto csim::zone_valid(Zone const zone) -> bool
@@ -131,9 +176,22 @@ auto csim::zone_world_origin(Zone const zone) -> i32v2
 	return impl_zone_data(zone).worldOrigin;
 }
 
+auto csim::zone_world_origin_set(
+	Zone const zone,
+	i32v2 const origin
+) -> void
+{
+	impl_zone_data(zone).worldOrigin = origin;
+}
+
 auto csim::zone_level(Zone const zone) -> i32
 {
 	return impl_zone_data(zone).level;
+}
+
+auto csim::zone_name(Zone const zone) -> std::string_view
+{
+	return impl_zone_data(zone).debugName;
 }
 
 auto csim::zone_dim(Zone const zone) -> u32v2
@@ -175,6 +233,12 @@ auto csim::zone_tile(Zone const zone, i32v2 const position) -> Tile
 	return data.tiles[impl_zone_data_tile_index(data, position)];
 }
 
+auto csim::zone_tiles(Zone const zone) -> srat::slice<Tile const>
+{
+	std::vector<Tile> const & tiles = impl_zone_data(zone).tiles;
+	return { tiles.data(), tiles.size() };
+}
+
 auto csim::zone_tile_set(
 	Zone const zone,
 	i32v2 const position,
@@ -183,6 +247,57 @@ auto csim::zone_tile_set(
 {
 	ImplZoneData & data = impl_zone_data(zone);
 	data.tiles[impl_zone_data_tile_index(data, position)] = tile;
+	impl_zones_version() += 1u;
+}
+
+// returns true if every tile strictly between `src` and `dst` on a bresenham
+// line can be seen through
+static
+auto impl_zone_line_clear(
+	csim::Zone const zone,
+	i32v2 const src,
+	i32v2 const dst
+) -> bool
+{
+	// -- line setup
+	i32 const dx = i32_abs(dst.x - src.x);
+	i32 const dy = -i32_abs(dst.y - src.y);
+	i32 const stepX = src.x < dst.x ? 1 : -1;
+	i32 const stepY = src.y < dst.y ? 1 : -1;
+	i32 error = dx + dy;
+	i32v2 position = src;
+
+	// -- walk towards the destination
+	while (position != dst) {
+		i32 const doubled = 2 * error;
+		if (doubled >= dy) {
+			error += dy;
+			position.x += stepX;
+		}
+		if (doubled <= dx) {
+			error += dx;
+			position.y += stepY;
+		}
+		if (position == dst) { break; }
+		if (!csim::tile_see_through(csim::zone_tile(zone, position))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+auto csim::zone_line_of_sight(
+	Zone const zone,
+	i32v2 const src,
+	i32v2 const dst
+) -> bool
+{
+	// -- both directions must be clear
+	// a single bresenham line isn't symmetric
+	return (
+		impl_zone_line_clear(zone, src, dst)
+		&& impl_zone_line_clear(zone, dst, src)
+	);
 }
 
 // -----------------------------------------------------------------------------
@@ -229,6 +344,7 @@ auto csim::zone_vacate(
 
 auto csim::zone_connect(ZoneConnectInfo const & connectInfo) -> void
 {
+	impl_zones_version() += 1u;
 	ImplZoneData & dataA = impl_zone_data(connectInfo.zoneA);
 	ImplZoneData & dataB = impl_zone_data(connectInfo.zoneB);
 	SRAT_ASSERT(impl_zone_data_contains(dataA, connectInfo.positionA));
@@ -257,6 +373,15 @@ auto csim::zone_links(Zone const zone) -> srat::slice<ZoneLink const>
 	std::vector<ZoneLink> const & links = impl_zone_data(zone).links;
 	if (links.empty()) { return {}; }
 	return { links.data(), links.size() };
+}
+
+auto csim::zone_stairs_at(Zone const zone, i32v2 const position) -> bool
+{
+	for (ZoneLink const & link : zone_links(zone)) {
+		if (link.kind != ZoneLinkKind::Stairs) { continue; }
+		if (link.position == position) { return true; }
+	}
+	return false;
 }
 
 auto csim::zone_link_passable(ZoneLink const & link) -> bool

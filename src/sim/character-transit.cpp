@@ -1,0 +1,552 @@
+#include <sim/character-transit.hpp>
+
+#include <sim/character-conversation.hpp>
+#include <sim/character.hpp>
+#include <sim/comms.hpp>
+#include <sim/conversation-space.hpp>
+#include <sim/sampler.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <unordered_map>
+
+// -----------------------------------------------------------------------------
+// -- impl
+// -----------------------------------------------------------------------------
+
+// how long people walk everywhere after giving up on waiting
+static constexpr csim::CalendarDuration skImplTransitWalkTime = (
+	csim::calendar_hours(2u)
+);
+
+// chance of walking all the way for no good reason
+static constexpr f32 skImplTransitWalkChance = 0.05f;
+
+// times counted across every worker
+struct ImplTransitStats {
+	std::atomic<u64> boarded;
+	std::atomic<u64> gaveUp;
+	std::atomic<u64> leftBehind;
+};
+
+static
+auto impl_transit_stats() -> ImplTransitStats &
+{
+	static ImplTransitStats sStats {};
+	return sStats;
+}
+
+static
+auto impl_transit_platform(
+	csim::TransitLine const line,
+	u32 const call
+) -> csim::ZoneRegion
+{
+	return csim::transit_line_info(line).calls[call].platform;
+}
+
+// tiles off a platform people still wait at, so that crowds spill over
+static constexpr i32 skImplTransitPlatformSpill = 2;
+
+// returns true if the position is on the platform, or right beside it
+static
+auto impl_transit_near(
+	csim::ZoneRegion const platform,
+	csim::ZonePosition const & position
+) -> bool
+{
+	csim::Zone const zone = csim::zone_region_zone(platform);
+	if (zone.id != position.zone.id) { return false; }
+	i32bbox2 const bounds = csim::zone_region_bounds(platform);
+	i32 const spill = skImplTransitPlatformSpill;
+	i32v2 const at = position.position;
+	return (
+		at.x >= bounds.min.x - spill && at.x <= bounds.max.x + spill
+		&& at.y >= bounds.min.y - spill && at.y <= bounds.max.y + spill
+	);
+}
+
+static
+auto impl_transit_talking(
+	entt::registry const & registry,
+	entt::entity const character
+) -> bool
+{
+	auto const * const conversation = (
+		registry.try_get<csim::CharacterComponentConversation>(character)
+	);
+	return conversation && conversation->conversation.id != 0u;
+}
+
+// -----------------------------------------------------------------------------
+// -- character transit
+// -----------------------------------------------------------------------------
+
+auto csim::character_transit_walks(
+	entt::entity const character,
+	ZoneRegion const region,
+	CalendarTimestamp const timestamp
+) -> bool
+{
+	// told apart by where it is, as ids differ from run to run
+	i32v2 const at = zone_region_bounds(region).min;
+	u64 const place = (
+		static_cast<u64>(static_cast<u32>(at.y)) << 16u
+		| static_cast<u64>(static_cast<u32>(at.x))
+	);
+	SampleStream stream = SampleStream::create(
+		SampleStreamCreateInfo {
+			.worldSeed = place,
+			.time = calendar_day_index(timestamp),
+			.entity = entt::to_integral(character),
+			.tag = hash_tag("transit-walks"),
+		}
+	);
+	return stream.nextChance(skImplTransitWalkChance);
+}
+
+auto csim::character_transit_direct(
+	entt::registry & registry,
+	entt::entity const character,
+	ZoneRegion const region,
+	CalendarTimestamp const timestamp
+) -> std::optional<ZoneRegion>
+{
+	auto * const transit = (
+		registry.try_get<CharacterComponentTransit>(character)
+	);
+	if (!transit || transit_lines().empty()) { return region; }
+	ZonePosition const position = (
+		registry.get<CharacterComponentPosition>(character).value
+	);
+	u32 const speed = (
+		registry.get<CharacterComponentMovement>(character).speed
+	);
+	std::optional<TransitVehicle> const vehicle = (
+		transit_vehicle_of_zone(position.zone)
+	);
+
+	// -- riding, find where to get off if headed somewhere new
+	if (vehicle) {
+		if (transit->goal == region && !transit->rides.empty()) {
+			return std::nullopt;
+		}
+		transit->goal = region;
+		transit->rides = transit_trip_plan(
+			TransitTripPlanInfo {
+				.from = position,
+				.to = region,
+				.speed = speed,
+				.riding = vehicle,
+			}
+		).rides;
+		return std::nullopt;
+	}
+
+	// -- there
+	if (zone_region_contains(region, position)) {
+		transit->goal = {};
+		transit->rides.clear();
+		transit->waitingSince.reset();
+		return region;
+	}
+
+	// -- headed somewhere new
+	if (transit->goal != region) {
+		transit->goal = region;
+		transit->rides.clear();
+		transit->waitingSince.reset();
+		bool const walks = (
+			timestamp < transit->walksUntil
+			|| character_transit_walks(character, region, timestamp)
+		);
+		if (!walks) {
+			transit->rides = transit_trip_plan(
+				TransitTripPlanInfo {
+					.from = position,
+					.to = region,
+					.speed = speed,
+					.riding = std::nullopt,
+				}
+			).rides;
+		}
+	}
+	if (transit->rides.empty()) { return region; }
+
+	// -- to the stop
+	TransitRide const & ride = transit->rides.front();
+	ZoneRegion const platform = (
+		impl_transit_platform(ride.line, ride.boardCall)
+	);
+	bool const there = (
+		impl_transit_near(platform, position)
+		|| (transit->waitingSince && impl_transit_talking(registry, character))
+	);
+	if (!there) {
+		transit->waitingSince.reset();
+		return platform;
+	}
+
+	// -- wait, for one and a half times as long as it should take
+	if (!transit->waitingSince) {
+		u64 const headway = transit_line_headway(ride.line).ticks;
+		transit->waitingSince = timestamp;
+		transit->waitsUntil = (
+			timestamp + CalendarDuration { headway + headway / 2u }
+		);
+	}
+	if (timestamp < transit->waitsUntil) { return std::nullopt; }
+
+	// -- or give up and walk
+	transit->rides.clear();
+	transit->waitingSince.reset();
+	transit->walksUntil = timestamp + skImplTransitWalkTime;
+	impl_transit_stats().gaveUp += 1u;
+	return region;
+}
+
+auto csim::character_transit_target(
+	entt::registry const & registry,
+	entt::entity const character,
+	ZoneRegion const region
+) -> ZoneRegion
+{
+	auto const * const transit = (
+		registry.try_get<CharacterComponentTransit>(character)
+	);
+	bool const rides = (
+		transit && transit->goal == region && !transit->rides.empty()
+	);
+	if (!rides) { return region; }
+	TransitRide const & ride = transit->rides.front();
+	return impl_transit_platform(ride.line, ride.boardCall);
+}
+
+auto csim::character_transit_idle(
+	entt::registry const & registry,
+	entt::entity const character
+) -> bool
+{
+	ZonePosition const position = (
+		registry.get<CharacterComponentPosition>(character).value
+	);
+	if (transit_vehicle_of_zone(position.zone)) { return true; }
+	auto const * const transit = (
+		registry.try_get<CharacterComponentTransit>(character)
+	);
+	return transit && transit->waitingSince;
+}
+
+auto csim::characters_transit_stats() -> CharactersTransitStats
+{
+	ImplTransitStats const & stats = impl_transit_stats();
+	return {
+		.boarded = stats.boarded,
+		.gaveUp = stats.gaveUp,
+		.leftBehind = stats.leftBehind,
+	};
+}
+
+auto csim::characters_transit_stats_clear() -> void
+{
+	ImplTransitStats & stats = impl_transit_stats();
+	stats.boarded = 0u;
+	stats.gaveUp = 0u;
+	stats.leftBehind = 0u;
+}
+
+// -----------------------------------------------------------------------------
+// -- getting on and off
+// -----------------------------------------------------------------------------
+
+// moves the character through the doors, ending any conversation
+static
+auto impl_transit_pass_doors(
+	entt::registry & registry,
+	entt::entity const character,
+	csim::ZonePosition const & to
+) -> void
+{
+	if (impl_transit_talking(registry, character)) {
+		csim::character_conversation_exit(registry, character);
+	}
+	csim::character_place(registry, character, to);
+	registry.get<csim::CharacterComponentTransit>(character)
+		.waitingSince.reset();
+}
+
+// lets off everyone who wants to leave at the call, or everyone at the last
+static
+auto impl_transit_let_off(
+	entt::registry & registry,
+	std::vector<entt::entity> const & riders,
+	csim::TransitVehicle const vehicle,
+	csim::SampleStream & stream
+) -> void
+{
+	csim::TransitVehicleData const & data = csim::transit_vehicle_data(vehicle);
+	csim::ZoneRegion const platform = (
+		impl_transit_platform(data.line, *data.call)
+	);
+	for (entt::entity const character : riders) {
+		auto & transit = (
+			registry.get<csim::CharacterComponentTransit>(character)
+		);
+		bool const wants = (
+			!transit.rides.empty()
+			&& transit.rides.front().alightCall == *data.call
+		);
+		bool const last = (
+			*data.call + 1u == csim::transit_line_info(data.line).calls.size()
+		);
+		if (!wants && !last) { continue; }
+
+		// -- onto the platform, or close by if it is full
+		std::optional<csim::ZonePosition> tile = (
+			csim::zone_region_free_tile_pick(platform, stream)
+		);
+		if (!tile) {
+			i32bbox2 const bounds = csim::zone_region_bounds(platform);
+			tile = csim::conversation_space_nearest_unreserved(
+				csim::ZonePosition {
+					.zone = csim::zone_region_zone(platform),
+					.position = bounds.min,
+				}
+			);
+		}
+		if (!tile) { continue; }
+		impl_transit_pass_doors(registry, character, *tile);
+		if (wants) {
+			transit.rides.erase(transit.rides.begin());
+			continue;
+		}
+
+		// -- missed its stop, so has to think again
+		transit.rides.clear();
+		transit.goal = {};
+	}
+}
+
+// lets on as many of those waiting for the line at the call as fit
+static
+auto impl_transit_let_on(
+	entt::registry & registry,
+	std::vector<entt::entity> & waiting,
+	u32 const riderCount,
+	csim::TransitVehicle const vehicle,
+	csim::SampleStream & stream
+) -> void
+{
+	// -- those waiting here, longest first
+	csim::TransitVehicleData const & data = csim::transit_vehicle_data(vehicle);
+	std::vector<entt::entity> boarding {};
+	for (entt::entity const character : waiting) {
+		csim::TransitRide const & ride = (
+			registry.get<csim::CharacterComponentTransit>(character)
+			.rides.front()
+		);
+		bool const here = (
+			ride.line == data.line && ride.boardCall == *data.call
+		);
+		if (here) { boarding.emplace_back(character); }
+	}
+	std::ranges::sort(
+		boarding,
+		{},
+		[&](entt::entity const character) {
+			auto const & transit = (
+				registry.get<csim::CharacterComponentTransit>(character)
+			);
+			return std::pair {
+				transit.waitingSince->tick,
+				entt::to_integral(character),
+			};
+		}
+	);
+
+	// -- while there is room
+	u32 const seats = csim::transit_line_info(data.line).seats;
+	u32 room = seats - std::min(riderCount, seats);
+	for (entt::entity const character : boarding) {
+		std::optional<csim::ZonePosition> const tile = (
+			room > 0u
+			? csim::zone_region_free_tile_pick(data.inside, stream)
+			: std::nullopt
+		);
+		if (!tile) {
+			impl_transit_stats().leftBehind += 1u;
+			continue;
+		}
+		impl_transit_pass_doors(registry, character, *tile);
+		std::erase(waiting, character);
+		impl_transit_stats().boarded += 1u;
+		room -= 1u;
+	}
+}
+
+// returns where everyone waiting and riding wants to get on and off
+static
+auto impl_transit_demand(
+	entt::registry const & registry,
+	std::vector<entt::entity> const & waiting,
+	std::unordered_map<u64, std::vector<entt::entity>> const & riders
+) -> csim::TransitDemand
+{
+	// -- on
+	csim::TransitDemand demand {};
+	for (entt::entity const character : waiting) {
+		csim::TransitRide const & ride = (
+			registry.get<csim::CharacterComponentTransit>(character)
+			.rides.front()
+		);
+		std::vector<u32> & calls = demand.waiting[ride.line.id];
+		calls.resize(csim::transit_line_info(ride.line).calls.size(), 0u);
+		calls[ride.boardCall] += 1u;
+	}
+
+	// -- off
+	for (auto const & [vehicle, aboard] : riders) {
+		csim::TransitLine const line = (
+			csim::transit_vehicle_data({ vehicle }).line
+		);
+		csim::TransitAboard & entry = demand.aboard[vehicle];
+		entry.count = static_cast<u32>(aboard.size());
+		entry.alighting.resize(csim::transit_line_info(line).calls.size(), 0u);
+		for (entt::entity const character : aboard) {
+			auto const & transit = (
+				registry.get<csim::CharacterComponentTransit>(character)
+			);
+			bool const here = (
+				!transit.rides.empty() && transit.rides.front().line == line
+			);
+			if (!here) { continue; }
+			entry.alighting[transit.rides.front().alightCall] += 1u;
+		}
+	}
+	return demand;
+}
+
+auto csim::characters_transit_ride(
+	CharactersTransitRideInfo const & rideInfo
+) -> void
+{
+	if (transit_lines().empty()) { return; }
+	entt::registry & registry = rideInfo.registry;
+
+	// -- everyone waiting or riding, in id order
+	std::vector<entt::entity> waiting {};
+	std::unordered_map<u64, std::vector<entt::entity>> riders {};
+	for (
+		entt::entity const character
+		: registry.view<CharacterComponentTransit>()
+	) {
+		auto const & transit = registry.get<CharacterComponentTransit>(character);
+		if (transit.waitingSince && !transit.rides.empty()) {
+			waiting.emplace_back(character);
+		}
+		std::optional<TransitVehicle> const vehicle = (
+			transit_vehicle_of_zone(
+				registry.get<CharacterComponentPosition>(character).value.zone
+			)
+		);
+		if (vehicle) { riders[vehicle->id].emplace_back(character); }
+	}
+	auto const byId = [](entt::entity const character) {
+		return entt::to_integral(character);
+	};
+	std::ranges::sort(waiting, {}, byId);
+
+	// -- drive
+	TransitDemand const demand = impl_transit_demand(registry, waiting, riders);
+	transit_vehicles_move(
+		TransitVehiclesMoveInfo {
+			.timestamp = rideInfo.timestamp,
+			.demand = demand,
+			.worker = rideInfo.worker,
+		}
+	);
+
+	// -- at every stop
+	u64 number = 0u;
+	for (TransitLine const line : transit_lines()) {
+		for (TransitVehicle const vehicle : transit_line_vehicles(line)) {
+			number += 1u;
+			TransitVehicleData const & data = transit_vehicle_data(vehicle);
+
+			// doors stay shut during the tick it pulls in
+			bool const still = data.cursor == data.previousCursor;
+			if (!data.call || !still) { continue; }
+			SampleStream stream = SampleStream::create(
+				SampleStreamCreateInfo {
+					.worldSeed = rideInfo.worldSeed,
+					.time = rideInfo.timestamp.tick,
+					.entity = number,
+					.tag = hash_tag("transit-doors"),
+				}
+			);
+			std::vector<entt::entity> & inside = riders[vehicle.id];
+			std::ranges::sort(inside, {}, byId);
+			impl_transit_let_off(registry, inside, vehicle, stream);
+			u32 const left = static_cast<u32>(
+				std::ranges::count_if(
+					inside,
+					[&](entt::entity const character) {
+						return (
+							registry.get<CharacterComponentPosition>(character)
+							.value.zone.id == data.zone.id
+						);
+					}
+				)
+			);
+
+			// nobody gets on where everybody has to get off
+			bool const last = (
+				*data.call + 1u == transit_line_info(line).calls.size()
+			);
+			if (last) { continue; }
+			impl_transit_let_on(registry, waiting, left, vehicle, stream);
+		}
+	}
+}
+
+auto csim::characters_transit_schedule_add(
+	Schedule const schedule,
+	u64 const worldSeed
+) -> void
+{
+	// -- schedule sections
+	srat::array<ScheduleSection, 13> const sections {{
+		schedule_section_read<CommsChannel>(),
+		schedule_section_append<CommsMessage>(),
+		schedule_section_read<Tile>(),
+		schedule_section_write<TransitVehicle>(),
+		schedule_section_write<Occupant>(),
+		schedule_section_write<Conversation>(),
+		schedule_section_write<CharacterComponentTransit>(),
+		schedule_section_write<CharacterComponentPosition>(),
+		schedule_section_write<CharacterComponentTrail>(),
+		schedule_section_write<CharacterComponentPath>(),
+		schedule_section_write<CharacterComponentMovement>(),
+		schedule_section_write<CharacterComponentIntent>(),
+		schedule_section_write<CharacterComponentConversation>(),
+	}};
+
+	// -- add system to schedule
+	schedule_system_add(
+		schedule,
+		ScheduleSystemCreateInfo {
+			.name = "character-transit-ride",
+			.sections = { sections.ptr(), sections.size() },
+			.fn = [worldSeed](ScheduleSystemContext const & context) {
+				characters_transit_ride(
+					CharactersTransitRideInfo {
+						.registry = context.registry,
+						.timestamp = context.timestamp,
+						.worldSeed = worldSeed,
+						.worker = executor_worker_index(context.executor),
+					}
+				);
+			},
+		}
+	);
+}

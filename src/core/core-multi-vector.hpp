@@ -11,8 +11,7 @@
 // -----------------------------------------------------------------------------
 // -- multi vector
 // -----------------------------------------------------------------------------
-// REVIEW a struct of arrays, one contiguous column per type where row i is the
-// REVIEW i-th element of every column, kept the same length
+// a struct of arrays, one contiguous column per type
 
 namespace csim
 {
@@ -33,8 +32,6 @@ namespace csim
 		template <usize Column>
 		using ColumnSliceConst = srat::slice<ColumnType<Column> const>;
 
-		// -- REVIEW size
-
 		[[nodiscard]]
 		auto size() const -> usize;
 
@@ -42,24 +39,12 @@ namespace csim
 		auto empty() const -> bool;
 
 		auto reserve(usize const count) -> void;
-
 		auto clear() -> void;
 
-		// -- REVIEW rows
-
-		// REVIEW appends a row, one value per column
 		auto emplaceBack(Ts ... values) -> void;
-
-		// REVIEW removes a row, keeping the order of the rows after it
 		auto erase(usize const index) -> void;
-
-		// REVIEW exchanges two rows
 		auto swap(usize const a, usize const b) -> void;
-
-		// REVIEW removes the last row
 		auto popBack() -> void;
-
-		// -- REVIEW columns
 
 		template <usize Column>
 		[[nodiscard]]
@@ -69,7 +54,6 @@ namespace csim
 		[[nodiscard]]
 		auto column() const -> ColumnSliceConst<Column>;
 
-		// REVIEW the column holding T, which must appear once among Ts
 		template <typename T>
 		[[nodiscard]]
 		auto column() -> srat::slice<T>;

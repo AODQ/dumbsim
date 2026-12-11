@@ -1,7 +1,6 @@
 #include <render/cells.hpp>
 
-#include <sim/character.hpp>
-#include <sim/sampler.hpp>
+#include <algorithm>
 
 // -----------------------------------------------------------------------------
 // -- impl
@@ -12,39 +11,7 @@ struct ImplRenderCellColors {
 	ColorRgba8 background;
 };
 
-static constexpr ColorRgba8 skImplRenderCellCharacterBlocked {
-	150, 30, 30, 255
-};
-
-// returns a bright color unique to the character, the same every frame
-static
-auto impl_render_cell_character_color(
-	entt::entity const character
-) -> ColorRgba8
-{
-	// -- hue from the id, fixed saturation and value
-	u64 const hash = csim::hash_u64(entt::to_integral(character));
-	u32 const hue = static_cast<u32>(hash % 1536u);
-	u32 const sector = hue / 256u;
-	u8 const rising = static_cast<u8>(hue % 256u);
-	u8 const falling = static_cast<u8>(255u - rising);
-
-	// -- hue to rgb, lifted so dark hues stay readable
-	ColorRgba8 const pure = [&]() -> ColorRgba8 {
-		switch (sector) {
-			case 0u: return { 255, rising, 0, 255 };
-			case 1u: return { falling, 255, 0, 255 };
-			case 2u: return { 0, 255, rising, 255 };
-			case 3u: return { 0, falling, 255, 255 };
-			case 4u: return { rising, 0, 255, 255 };
-			default: return { 255, 0, falling, 255 };
-		}
-	}();
-	auto const lift = [](u8 const channel) {
-		return static_cast<u8>(80u + channel * 175u / 255u);
-	};
-	return { lift(pure.r), lift(pure.g), lift(pure.b), 255 };
-}
+static constexpr ColorRgba8 skImplRenderCellStairs { 240, 220, 120, 255 };
 
 // returns the colors of a material
 static
@@ -61,6 +28,10 @@ auto impl_render_cell_material_colors(
 			return { { 140, 110, 80, 255 }, { 42, 34, 26, 255 } };
 		case csim::TileMaterial::Brick:
 			return { { 190, 110, 90, 255 }, { 90, 50, 40, 255 } };
+		case csim::TileMaterial::Crosswalk:
+			return { { 210, 210, 210, 255 }, { 58, 58, 64, 255 } };
+		case csim::TileMaterial::Grass:
+			return { { 90, 140, 80, 255 }, { 30, 52, 30, 255 } };
 		case csim::TileMaterial::Glass:
 			return { { 150, 200, 230, 255 }, { 40, 60, 80, 255 } };
 	}
@@ -74,7 +45,12 @@ auto impl_render_cell_tile_glyph(csim::Tile const & tile) -> char32_t
 	switch (tile.kind) {
 		case csim::TileKind::Floor: {
 			switch (tile.height) {
-				case csim::TileHeight::Flat: return U'.';
+				case csim::TileHeight::Flat: {
+					bool const crosswalk = (
+						tile.material == csim::TileMaterial::Crosswalk
+					);
+					return crosswalk ? U'|' : U'.';
+				}
 				case csim::TileHeight::Waist: return U'=';
 				case csim::TileHeight::Full: return U'#';
 			}
@@ -83,6 +59,7 @@ auto impl_render_cell_tile_glyph(csim::Tile const & tile) -> char32_t
 		case csim::TileKind::Wall: return U'#';
 		case csim::TileKind::Door: return U'+';
 		case csim::TileKind::Window: return U'"';
+		case csim::TileKind::Gap: return U' ';
 	}
 	return U'?';
 }
@@ -102,6 +79,109 @@ auto impl_render_cell_index(
 	);
 }
 
+// a cell nothing is in
+static constexpr csim::RenderCell skImplRenderCellEmpty {
+	.glyph = U' ',
+	.foreground = { 0, 0, 0, 0 },
+	.background = { 0, 0, 0, 0 },
+};
+
+// most times a floor's opacity is halved, so deep floors stay visible
+static constexpr i32 skImplRenderCellFadeMax = 2;
+
+// places the grid over every zone, with nothing in it
+static
+auto impl_render_cell_grid_reset(
+	csim::RenderCellGrid & grid,
+	srat::slice<csim::Zone const> const zones
+) -> void
+{
+	// -- bounds of every zone
+	i32v2 min { INT32_MAX, INT32_MAX };
+	i32v2 max { INT32_MIN, INT32_MIN };
+	for (csim::Zone const zone : zones) {
+		i32v2 const origin = csim::zone_world_origin(zone);
+		u32v2 const dim = csim::zone_dim(zone);
+		min.x = std::min(min.x, origin.x);
+		min.y = std::min(min.y, origin.y);
+		max.x = std::max(max.x, origin.x + static_cast<i32>(dim.x));
+		max.y = std::max(max.y, origin.y + static_cast<i32>(dim.y));
+	}
+
+	// -- empty cells
+	grid.worldOrigin = min;
+	grid.dim = {
+		static_cast<u32>(max.x - min.x),
+		static_cast<u32>(max.y - min.y),
+	};
+	grid.cells.assign(
+		static_cast<usize>(grid.dim.x) * grid.dim.y,
+		skImplRenderCellEmpty
+	);
+	grid.levels.assign(grid.cells.size(), INT32_MIN);
+}
+
+// draws a zone's tiles and stairs over what is in the grid, faded by how
+//   many floors below the viewed one it is
+static
+auto impl_render_cell_zone_draw(
+	csim::RenderCellGrid & grid,
+	csim::Zone const zone,
+	i32 const depth
+) -> void
+{
+	auto const cellAt = [&](i32v2 const position) -> csim::RenderCell & {
+		i32v2 const world = csim::zone_local_to_world(zone, position);
+		return grid.cells[
+			impl_render_cell_index(grid, world - grid.worldOrigin)
+		];
+	};
+	i32 const width = static_cast<i32>(csim::zone_dim(zone).x);
+	i32 const height = static_cast<i32>(csim::zone_dim(zone).y);
+
+	// -- tiles
+	i32v2 const corner = csim::zone_world_origin(zone) - grid.worldOrigin;
+	for (i32 y = 0; y < height; ++y) {
+		for (i32 x = 0; x < width; ++x) {
+			// what is below shows through gaps
+			csim::Tile const tile = csim::zone_tile(zone, { x, y });
+			if (tile.kind == csim::TileKind::Gap) { continue; }
+			grid.levels[impl_render_cell_index(grid, corner + i32v2 { x, y })] = (
+				csim::zone_level(zone)
+			);
+			cellAt({ x, y }) = (
+				csim::render_cell_for_tile(tile)
+			);
+		}
+	}
+
+	// -- stairs, by whether they lead up, down or both
+	i32 const level = csim::zone_level(zone);
+	for (csim::ZoneLink const & link : csim::zone_links(zone)) {
+		if (link.kind != csim::ZoneLinkKind::Stairs) { continue; }
+		csim::RenderCell & cell = cellAt(link.position);
+		bool const up = csim::zone_level(link.target) > level;
+		char32_t const glyph = up ? U'>' : U'<';
+		bool const both = (
+			(cell.glyph == U'>' || cell.glyph == U'<') && cell.glyph != glyph
+		);
+		cell.glyph = both ? U'=' : glyph;
+		cell.foreground = skImplRenderCellStairs;
+	}
+
+	// -- fade
+	if (depth == 0) { return; }
+	for (i32 y = 0; y < height; ++y) {
+		for (i32 x = 0; x < width; ++x) {
+			csim::Tile const tile = csim::zone_tile(zone, { x, y });
+			if (tile.kind == csim::TileKind::Gap) { continue; }
+			csim::RenderCell & cell = cellAt({ x, y });
+			cell.foreground = csim::render_cell_fade(cell.foreground, depth);
+			cell.background = csim::render_cell_fade(cell.background, depth);
+		}
+	}
+}
+
 // -----------------------------------------------------------------------------
 // -- cells
 // -----------------------------------------------------------------------------
@@ -118,41 +198,37 @@ auto csim::render_cell_for_tile(Tile const & tile) -> RenderCell
 	};
 }
 
+auto csim::render_cell_fade(
+	ColorRgba8 const color,
+	i32 const depth
+) -> ColorRgba8
+{
+	i32 const halvings = std::min(depth, skImplRenderCellFadeMax);
+	return { color.r, color.g, color.b, static_cast<u8>(color.a >> halvings) };
+}
+
 auto csim::render_cell_grid_compose(
 	RenderCellGrid & grid,
 	RenderCellGridComposeInfo const & composeInfo
 ) -> void
 {
-	// -- tiles
-	u32v2 const dim = zone_dim(composeInfo.zone);
-	grid.dim = dim;
-	grid.cells.resize(static_cast<usize>(dim.x) * dim.y);
-	for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
-		for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
-			i32v2 const position { x, y };
-			grid.cells[impl_render_cell_index(grid, position)] = (
-				render_cell_for_tile(zone_tile(composeInfo.zone, position))
-			);
-		}
-	}
+	SRAT_ASSERT(composeInfo.zones.size() > 0u);
+	impl_render_cell_grid_reset(grid, composeInfo.zones);
 
-	// -- characters within the zone
-	auto const view = (
-		composeInfo.registry.view<
-			CharacterComponentPosition const,
-			CharacterComponentMovement const
-		>()
+	// -- lowest floor first, so higher ones draw over it
+	std::vector<Zone> zones(
+		composeInfo.zones.begin(),
+		composeInfo.zones.end()
 	);
-	for (auto const [character, position, movement] : view.each()) {
-		if (position.value.zone.id != composeInfo.zone.id) { continue; }
-		RenderCell & cell = (
-			grid.cells[impl_render_cell_index(grid, position.value.position)]
-		);
-		cell.glyph = U'@';
-		cell.foreground = impl_render_cell_character_color(character);
-		if (movement.blockedTicks > 0u) {
-			cell.background = skImplRenderCellCharacterBlocked;
-		}
+	std::ranges::stable_sort(
+		zones,
+		{},
+		[](Zone const zone) { return zone_level(zone); }
+	);
+	for (Zone const zone : zones) {
+		i32 const depth = composeInfo.level - zone_level(zone);
+		if (depth < 0) { break; }
+		impl_render_cell_zone_draw(grid, zone, depth);
 	}
 }
 

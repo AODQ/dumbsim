@@ -24,11 +24,10 @@ namespace csim
 
 	auto path_scratch_destroy(PathScratch const scratch) -> void;
 
-	// REVIEW workers at or above this have no scratch of their own
+	// workers at or above this have no path scratch
 	static constexpr u32 skPathScratchWorkerMax = 64u;
 
-	// REVIEW returns the scratch reserved for a worker, from
-	// REVIEW executor_worker_index, which only that worker may use
+	// returns the path scratch of a worker, only usable by that worker
 	[[nodiscard]]
 	auto path_scratch_worker(u32 const worker) -> PathScratch;
 }
@@ -43,6 +42,9 @@ namespace csim
 	static constexpr u32 skPathCostStraight = 10u;
 	// cost of a diagonal step
 	static constexpr u32 skPathCostDiagonal = 14u;
+
+	// how much more a step onto the road costs, away from crosswalks
+	static constexpr u32 skPathCostRoadScale = 50u;
 
 	struct ZonePathFindInfo {
 		Zone zone;
@@ -79,6 +81,14 @@ namespace csim
 			return zone.id == o.zone.id && position == o.position;
 		}
 	};
+
+	// returns about what walking between the positions costs, on any floor,
+	//   as if nothing were in the way
+	[[nodiscard]]
+	auto path_walk_estimate(
+		ZonePosition const & from,
+		ZonePosition const & to
+	) -> u32;
 
 	struct WorldPathFindInfo {
 		ZonePosition src;

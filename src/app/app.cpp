@@ -2,20 +2,71 @@
 
 #include <core/core-enum.hpp>
 #include <render/cells.hpp>
+#include <render/characters.hpp>
+#include <render/activity-text.hpp>
+#include <render/memory-text.hpp>
+#include <render/milestone.hpp>
+#include <render/speech-text.hpp>
+#include <render/transit.hpp>
+#include <shim/character-idle-region.hpp>
+#include <sim/calendar.hpp>
+#include <sim/character-activity.hpp>
+#include <sim/character-agenda.hpp>
+#include <sim/character-argument.hpp>
+#include <sim/character-appearance.hpp>
+#include <sim/character-name.hpp>
+#include <sim/character-household.hpp>
+#include <sim/character-inventory.hpp>
+#include <sim/character-routine.hpp>
+#include <sim/household.hpp>
+#include <sim/workplace.hpp>
+#include <sim/character-conversation.hpp>
+#include <sim/character-facing.hpp>
+#include <sim/character-perception.hpp>
+#include <sim/character-memory.hpp>
+#include <sim/conversation-space.hpp>
+#include <sim/conversation.hpp>
 #include <sim/character.hpp>
+#include <sim/comms.hpp>
 #include <sim/executor.hpp>
-#include <sim/scenario.hpp>
+#include <sim/memory-event.hpp>
+#include <sim/venue.hpp>
+#include <sim/character-casing.hpp>
+#include <sim/character-crime.hpp>
+#include <sim/crime-log.hpp>
+#include <sim/house.hpp>
+#include <sim/house-belief.hpp>
+#include <sim/character-cult.hpp>
+#include <sim/character-hearing.hpp>
+#include <sim/character-intoxication.hpp>
+#include <sim/character-mood.hpp>
+#include <sim/character-stalk.hpp>
+#include <sim/character-watch.hpp>
+#include <sim/character-transit.hpp>
+#include <sim/crosswalk.hpp>
+#include <sim/transit.hpp>
+#include <scenario/scenario.hpp>
 #include <sim/schedule.hpp>
+#include <sim/speech.hpp>
 
 #include <imgui.h>
 
 #include <entt/entity/registry.hpp>
 
+#include <algorithm>
 #include <cfloat>
+#include <cstdio>
 #include <chrono>
+#include <cmath>
+#include <format>
+#include <numbers>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 // -----------------------------------------------------------------------------
 // -- impl
@@ -24,7 +75,7 @@
 struct csim::App {
 	// -- simulation
 	entt::registry registry;
-	ScenarioDoorway scenario;
+	Scenario scenario;
 	Schedule schedule;
 	Executor serial;
 	Executor parallel;
@@ -32,31 +83,219 @@ struct csim::App {
 
 	// -- interface
 	RenderCellGrid grid;
+	// level the grid was last composed for, unset when it must be again
+	std::optional<i32> gridLevel;
+	std::vector<RenderCharacter> characters;
+	// angle each character's arrow is turned to, in radians
+	std::unordered_map<entt::entity, f32> arrowAngles;
+	// how far through the last tick the world view shows, from 0 to 1
+	f32 tickFraction;
 	bool paused;
 	bool runInParallel;
-	i32 ticksPerFrame;
+	// index into skImplAppSpeeds
+	usize speedIndex;
+	// ticks owed by real time passing, not yet run
+	f64 tickDebt;
+	std::chrono::steady_clock::time_point lastFrame;
+	// time this frame spent running ticks
+	f64 frameTickMilliseconds;
+	// time frames spend on everything but running ticks, recent worst
+	f64 frameOtherMilliseconds;
+	// time a tick takes, recent worst
+	f64 frameTickCost;
 	f32 zoom;
+	// level of the floor the world view shows
+	i32 viewLevel;
+	// middle of the world view, in cells, or unset to start mid map
+	std::optional<ImVec2> cameraCenter;
+	// character to center the world view on once
+	std::optional<entt::entity> cameraGoTo;
+	// place to center the world view on once
+	std::optional<ZonePosition> cameraGoToPlace;
+	// character the world view keeps centered on
+	std::optional<entt::entity> cameraLock;
+	// time of day to forward to, chosen in the clock panel
+	u32 forwardHour;
+	u32 forwardMinute;
+	// when forwarding, the timestamp being run to as fast as possible
+	std::optional<CalendarTimestamp> forwardTarget;
+	// when forwarding to a character's next milestone, whose it is
+	std::optional<entt::entity> forwardCharacter;
+	RenderMilestoneState forwardMilestone;
+	// when forwarding to the next step of a crime
+	bool forwardCrime;
+	// any step, or anyone's, when unset
+	std::optional<CrimeStep> forwardCrimeStep;
+	std::optional<entt::entity> forwardCrimeWho;
+	// entries in the crime log already there
+	usize forwardCrimeSeen;
+	bool crimesSelectedOnly;
+	// what the last one turned out to be
+	std::string forwardResult;
 	std::optional<entt::entity> selected;
 	f64 lastStepMilliseconds;
 	u32 lastStepTicks;
+	bool speechSelectedOnly;
+	// zero when no channel is selected
+	CommsChannel selectedChannel;
+	// zero when no event is selected
+	MemoryEvent selectedEvent;
+
+	// ticks people spent on each tile, row-major, by zone id
+	std::unordered_map<u64, std::vector<u32>> heat;
+
+	// -- what the world view draws over the tiles
+	struct {
+		bool regions = false;
+		bool conversations = true;
+		bool facing = true;
+		bool activities = true;
+		bool speech = true;
+		bool selectedPath = true;
+		bool selectedSight = true;
+		bool selectedAgenda = true;
+		bool selectedKnown = false;
+		bool selectedEvent = true;
+		bool heat = false;
+		bool transit = false;
+		bool crosswalks = false;
+		bool selectedTrip = true;
+		bool selectedFeelings = false;
+		bool selectedHearing = false;
+		bool selectedSenses = false;
+		bool stalking = false;
+		bool watching = false;
+	} layers;
+
+	// -- perf, smoothed over recent frames
+	// milliseconds per tick of each system, in schedule order
+	std::vector<f64> perfSystemMilliseconds;
+	f64 perfTicksPerSecond;
+	// ticks run since the last perf update
+	u32 perfFrameTicks;
 };
+
+// weight of the latest frame in smoothed perf numbers
+static constexpr f64 skImplAppPerfSmoothing = 0.05;
 
 static constexpr ImGuiTableFlags skImplAppTableFlags = (
 	ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders
 );
 
-// replaces the running scenario with a freshly created one
+// simulation speeds, in ticks per real second
+static constexpr srat::array<u32, 9> skImplAppSpeeds {{
+	1u, 2u, 4u, 8u, 30u, 60u, 300u, 1200u, 3600u,
+}};
+
+// most ticks run in a single frame, so a slow frame can't snowball
+static constexpr f64 skImplAppTicksPerFrameMax = 600.0;
+
+// real time a frame may take to keep 60 frames per second, and how much of it
+//   is left spare for what can't be measured, such as the gpu
+static constexpr f64 skImplAppFrameMilliseconds = 1000.0 / 60.0;
+static constexpr f64 skImplAppFrameSpareMilliseconds = 4.0;
+
+// how much of a recent worst time is kept each frame
+static constexpr f64 skImplAppFrameWorstDecay = 0.95;
+
+// creates the scenario along with a schedule of its systems
 static
-auto impl_app_scenario_reset(csim::App & app) -> void
+auto impl_app_scenario_start(
+	csim::App & app,
+	csim::ScenarioKind const kind
+) -> void
 {
-	csim::scenario_doorway_destroy(app.registry, app.scenario);
-	app.registry.clear();
-	app.scenario = csim::scenario_doorway_create(
-		app.registry,
-		csim::ScenarioDoorwayCreateInfo { .worldSeed = 1u, .crowdSize = 48u }
+	app.schedule = csim::schedule_create();
+	app.scenario = csim::scenario_create(
+		csim::ScenarioCreateInfo {
+			.kind = kind,
+			.registry = app.registry,
+			.schedule = app.schedule,
+			.worldSeed = 1u,
+		}
 	);
 	app.timestamp = {};
 	app.selected.reset();
+	app.selectedEvent = {};
+	app.cameraGoToPlace.reset();
+	app.arrowAngles.clear();
+	app.heat.clear();
+	app.gridLevel.reset();
+	app.viewLevel = csim::zone_level(csim::scenario_zone(app.scenario));
+	app.cameraCenter.reset();
+	app.cameraGoTo.reset();
+	app.cameraLock.reset();
+	app.forwardTarget.reset();
+	app.forwardCharacter.reset();
+	app.forwardResult.clear();
+	app.paused = true;
+	app.tickDebt = 0.0;
+	app.perfSystemMilliseconds.assign(
+		csim::schedule_system_count(app.schedule),
+		0.0
+	);
+	app.perfTicksPerSecond = 0.0;
+	app.perfFrameTicks = 0u;
+}
+
+// folds the time spent since the last frame into the smoothed perf numbers
+static
+auto impl_app_perf_update(csim::App & app, f64 const frameSeconds) -> void
+{
+	// -- per system
+	u32 const count = csim::schedule_system_count(app.schedule);
+	for (u32 index = 0u; index < count; ++index) {
+		csim::ScheduleSystemTime const time = (
+			csim::schedule_system_time(app.schedule, index)
+		);
+		if (time.runCount == 0u) { continue; }
+		f64 const milliseconds = (
+			static_cast<f64>(time.nanoseconds)
+			/ static_cast<f64>(time.runCount)
+			/ 1'000'000.0
+		);
+		f64 & smoothed = app.perfSystemMilliseconds[index];
+		smoothed += (milliseconds - smoothed) * skImplAppPerfSmoothing;
+	}
+	csim::schedule_time_reset(app.schedule);
+
+	// -- ticks actually run per real second
+	if (frameSeconds <= 0.0) { return; }
+	f64 const ticksPerSecond = (
+		static_cast<f64>(app.perfFrameTicks) / frameSeconds
+	);
+	app.perfTicksPerSecond += (
+		(ticksPerSecond - app.perfTicksPerSecond) * skImplAppPerfSmoothing
+	);
+	app.perfFrameTicks = 0u;
+}
+
+static
+auto impl_app_scenario_stop(csim::App & app) -> void
+{
+	csim::scenario_destroy(app.scenario);
+	csim::schedule_destroy(app.schedule);
+	app.registry.clear();
+}
+
+// counts where everyone is
+static
+auto impl_app_heat_update(csim::App & app) -> void
+{
+	auto const view = (
+		app.registry.view<csim::CharacterComponentPosition const>()
+	);
+	for (auto const [character, position] : view.each()) {
+		csim::Zone const zone = position.value.zone;
+		u32v2 const dim = csim::zone_dim(zone);
+		std::vector<u32> & counts = app.heat[zone.id];
+		if (counts.empty()) { counts.resize(dim.x * dim.y, 0u); }
+		i32v2 const tile = position.value.position;
+		u32 const index = (
+			static_cast<u32>(tile.y) * dim.x + static_cast<u32>(tile.x)
+		);
+		counts[index] += 1u;
+	}
 }
 
 // advances the simulation by a number of ticks
@@ -77,12 +316,185 @@ auto impl_app_step(csim::App & app, u32 const tickCount) -> void
 		app.timestamp = (
 			app.timestamp + csim::CalendarDuration { 1u }
 		);
+		impl_app_heat_update(app);
 	}
 	std::chrono::duration<f64, std::milli> const elapsed = (
 		std::chrono::steady_clock::now() - start
 	);
 	app.lastStepMilliseconds = elapsed.count();
+	app.frameTickMilliseconds += elapsed.count();
 	app.lastStepTicks = tickCount;
+	app.tickFraction = 1.0f;
+	app.perfFrameTicks += tickCount;
+}
+
+// stops forwarding, to anything
+static
+auto impl_app_forward_stop(csim::App & app) -> void
+{
+	app.forwardTarget.reset();
+	app.forwardCharacter.reset();
+	app.forwardCrime = false;
+}
+
+// longest to forward for without a milestone, or anything of a crime
+static constexpr csim::CalendarDuration skImplAppMilestoneLongest = (
+	csim::calendar_days(1u)
+);
+static constexpr csim::CalendarDuration skImplAppCrimeLongest = (
+	csim::calendar_days(10u)
+);
+
+// returns what a step of a crime is called
+static
+auto impl_app_crime_step_label(csim::CrimeStep const step) -> char const *
+{
+	switch (step) {
+		case csim::CrimeStep::Tailing: return "tails";
+		case csim::CrimeStep::LostThem: return "lost";
+		case csim::CrimeStep::LearnedAddress: return "found the home of";
+		case csim::CrimeStep::WatchingHouse: return "watches the house of";
+		case csim::CrimeStep::LearnedSomething: return "learned about";
+		case csim::CrimeStep::PeekedIn: return "peeked in on";
+		case csim::CrimeStep::AskedAround: return "asked about";
+		case csim::CrimeStep::PickedTime: return "picked when to rob";
+		case csim::CrimeStep::FinalLook: return "takes a final look at";
+		case csim::CrimeStep::BackedOff: return "backed off from";
+		case csim::CrimeStep::BrokeIn: return "broke in on";
+		case csim::CrimeStep::GotAway: return "got away from";
+		case csim::CrimeStep::GaveUp: return "gave up on";
+		case csim::CrimeStep::SeenActingOddly: return "was found odd by";
+		case csim::CrimeStep::Caught: return "was caught by";
+		case csim::CrimeStep::Discovered: return "was robbed by";
+		case csim::CrimeStep::Accused: return "accuses";
+	}
+	return "";
+}
+
+// forwards to the next step of a crime, or any when unset
+static
+auto impl_app_forward_crime(
+	csim::App & app,
+	std::optional<csim::CrimeStep> const step
+) -> void
+{
+	impl_app_forward_stop(app);
+	app.forwardTarget = app.timestamp + skImplAppCrimeLongest;
+	app.forwardCrime = true;
+	app.forwardCrimeStep = step;
+	app.forwardCrimeWho = (
+		app.crimesSelectedOnly ? app.selected : std::nullopt
+	);
+	app.forwardCrimeSeen = csim::crime_log().size();
+	app.forwardResult.clear();
+	app.paused = true;
+}
+
+// stops forwarding once there is a step of a crime like it
+static
+auto impl_app_forward_crime_update(csim::App & app) -> void
+{
+	if (!app.forwardCrime) { return; }
+	srat::slice<csim::CrimeLogEntry const> const log = csim::crime_log();
+	for (usize index = app.forwardCrimeSeen; index < log.size(); ++index) {
+		csim::CrimeLogEntry const & entry = log[index];
+		bool const fits = (
+			(!app.forwardCrimeStep || entry.step == *app.forwardCrimeStep)
+			&& (!app.forwardCrimeWho || entry.who == *app.forwardCrimeWho)
+		);
+		if (!fits) { continue; }
+		impl_app_forward_stop(app);
+		app.selected = entry.who;
+		app.cameraGoTo = entry.who;
+		return;
+	}
+	app.forwardCrimeSeen = log.size();
+}
+
+// forwards to the character's next milestone
+static
+auto impl_app_forward_milestone(
+	csim::App & app,
+	entt::entity const character
+) -> void
+{
+	app.forwardTarget = app.timestamp + skImplAppMilestoneLongest;
+	app.forwardCharacter = character;
+	app.forwardMilestone = csim::render_milestone_state(
+		app.registry,
+		character,
+		app.timestamp,
+		{}
+	);
+	app.forwardResult.clear();
+	app.paused = true;
+}
+
+// stops forwarding once the character being forwarded for has a milestone
+static
+auto impl_app_forward_milestone_update(csim::App & app) -> void
+{
+	if (!app.forwardCharacter) { return; }
+	if (!app.registry.valid(*app.forwardCharacter)) {
+		impl_app_forward_stop(app);
+		return;
+	}
+	csim::RenderMilestoneState const state = csim::render_milestone_state(
+		app.registry,
+		*app.forwardCharacter,
+		app.timestamp,
+		app.forwardMilestone
+	);
+	std::string const text = (
+		csim::render_milestone_text(app.forwardMilestone, state)
+	);
+	app.forwardMilestone = state;
+	if (text.empty()) { return; }
+	app.forwardResult = text;
+	impl_app_forward_stop(app);
+}
+
+// runs up to a number of ticks, stopping early to keep the frame rate, or at
+//   the milestone being forwarded to
+// always runs at least one, returns how many were run
+static
+auto impl_app_step_budgeted(csim::App & app, u64 const tickCount) -> u32
+{
+	f64 const budget = (
+		skImplAppFrameMilliseconds
+		- skImplAppFrameSpareMilliseconds
+		- app.frameOtherMilliseconds
+	);
+	f64 worst = 0.0;
+	u32 ran = 0u;
+	while (ran < tickCount) {
+		// -- stop unless another tick is likely to fit
+		f64 const likely = std::max(worst, app.frameTickCost);
+		bool const fits = app.frameTickMilliseconds + likely <= budget;
+		if (ran > 0u && !fits) { break; }
+
+		// -- run it
+		impl_app_step(app, 1u);
+		worst = std::max(worst, app.lastStepMilliseconds);
+		ran += 1u;
+
+		// -- stop at whatever it is forwarding to
+		bool const forwarding = app.forwardTarget.has_value();
+		impl_app_forward_milestone_update(app);
+		impl_app_forward_crime_update(app);
+		if (forwarding && !app.forwardTarget) { break; }
+	}
+
+	// -- remember how long ticks take
+	app.frameTickCost = (
+		std::max(
+			worst,
+			app.frameTickCost * skImplAppFrameWorstDecay
+		)
+	);
+	app.lastStepMilliseconds = app.frameTickMilliseconds;
+	app.lastStepTicks = ran;
+	return ran;
 }
 
 // -----------------------------------------------------------------------------
@@ -92,14 +504,11 @@ auto impl_app_step(csim::App & app, u32 const tickCount) -> void
 auto csim::app_create() -> App *
 {
 	App * const app = new App {};
-	app->scenario = scenario_doorway_create(
-		app->registry,
-		ScenarioDoorwayCreateInfo { .worldSeed = 1u, .crowdSize = 48u }
-	);
-	app->schedule = schedule_create();
-	characters_schedule_add(app->schedule);
-	app->serial = executor_create(
-		ExecutorCreateInfo { .workerCount = 1u, .minChunkSize = 16u }
+	impl_app_scenario_start(*app, ScenarioKind::Plaza);
+	app->serial = (
+		executor_create(
+			ExecutorCreateInfo { .workerCount = 1u, .minChunkSize = 16u }
+		)
 	);
 	app->parallel = executor_create(
 		ExecutorCreateInfo {
@@ -109,23 +518,128 @@ auto csim::app_create() -> App *
 	);
 	app->paused = true;
 	app->runInParallel = true;
-	app->ticksPerFrame = 1;
-	app->zoom = 1.5f;
+	app->speedIndex = 0u;
+	app->tickDebt = 0.0;
+	app->lastFrame = std::chrono::steady_clock::now();
+	app->zoom = 1.0f;
 	return app;
 }
 
 auto csim::app_destroy(App * const app) -> void
 {
-	scenario_doorway_destroy(app->registry, app->scenario);
+	impl_app_scenario_stop(*app);
 	executor_destroy(app->parallel);
 	executor_destroy(app->serial);
-	schedule_destroy(app->schedule);
 	delete app;
 }
 
 // -----------------------------------------------------------------------------
 // -- panels
 // -----------------------------------------------------------------------------
+
+// returns the next timestamp after `now` at the hour and minute
+static
+auto impl_app_forward_target(
+	csim::CalendarTimestamp const now,
+	u32 const hour,
+	u32 const minute
+) -> csim::CalendarTimestamp
+{
+	u64 const dayStart = now.tick - now.tick % csim::skCalendarTicksPerDay;
+	csim::CalendarTimestamp const today {
+		dayStart
+		+ hour * csim::skCalendarTicksPerHour
+		+ minute * csim::skCalendarTicksPerMinute
+	};
+	if (today > now) { return today; }
+	return today + csim::calendar_days(1u);
+}
+
+// lets a number be picked from [0, count) in a drop down
+static
+auto impl_app_combo_number(
+	char const * const id,
+	u32 & value,
+	u32 const count
+) -> void
+{
+	char preview[16];
+	std::snprintf(preview, sizeof(preview), "%02u", value);
+	ImGui::SetNextItemWidth(60.0f);
+	if (!ImGui::BeginCombo(id, preview)) { return; }
+	for (u32 option = 0u; option < count; ++option) {
+		char label[16];
+		std::snprintf(label, sizeof(label), "%02u", option);
+		if (ImGui::Selectable(label, option == value)) { value = option; }
+	}
+	ImGui::EndCombo();
+}
+
+static
+auto impl_app_panel_clock(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Clock")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- time of day
+	csim::CalendarDate const date = csim::calendar_date(app.timestamp);
+	ImGui::Text("%02u:%02u:%02u", date.hour, date.minute, date.second);
+
+	// -- date, counted from one
+	ImGui::Text(
+		"day %u of month %u, year %llu",
+		date.day + 1u,
+		date.month + 1u,
+		static_cast<unsigned long long>(date.year + 1u)
+	);
+	ImGui::TextUnformatted(csim::calendar_weekday_name(date.weekday));
+	ImGui::TextDisabled(
+		"tick %llu",
+		static_cast<unsigned long long>(app.timestamp.tick)
+	);
+
+	// -- forward to a time of day
+	ImGui::Separator();
+	ImGui::TextUnformatted("hour");
+	ImGui::SameLine(80.0f);
+	ImGui::TextUnformatted("minute");
+	impl_app_combo_number(
+		"##forward-hour",
+		app.forwardHour,
+		static_cast<u32>(csim::skCalendarHoursPerDay)
+	);
+	ImGui::SameLine(80.0f);
+	impl_app_combo_number(
+		"##forward-minute",
+		app.forwardMinute,
+		static_cast<u32>(csim::skCalendarMinutesPerHour)
+	);
+
+	// -- start, or show progress and allow cancelling
+	if (!app.forwardTarget) {
+		if (ImGui::Button("forward")) {
+			app.forwardTarget = (
+				impl_app_forward_target(
+					app.timestamp,
+					app.forwardHour,
+					app.forwardMinute
+				)
+			);
+		}
+		ImGui::End();
+		return;
+	}
+	u64 const remaining = (*app.forwardTarget - app.timestamp).ticks;
+	ImGui::Text(
+		"forwarding, %llu ticks left",
+		static_cast<unsigned long long>(remaining)
+	);
+	if (ImGui::Button("cancel")) { impl_app_forward_stop(app); }
+
+	ImGui::End();
+}
 
 static
 auto impl_app_panel_controls(csim::App & app) -> void
@@ -149,14 +663,32 @@ auto impl_app_panel_controls(csim::App & app) -> void
 	if (ImGui::Button("+10")) { impl_app_step(app, 10u); }
 	ImGui::SameLine();
 	if (ImGui::Button("+60")) { impl_app_step(app, 60u); }
-	ImGui::SliderInt(
-		"ticks per frame",
-		&app.ticksPerFrame,
-		1,
-		240,
-		"%d",
-		ImGuiSliderFlags_Logarithmic
+
+
+	// -- jumps ahead without anything happening in between
+	ImGui::SameLine();
+	if (ImGui::Button("skip a day")) {
+		app.timestamp = app.timestamp + csim::calendar_days(1u);
+		impl_app_forward_stop(app);
+	}
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip("only sets the clock, nothing happens in between");
+	}
+
+	// -- speed
+	ImGui::TextUnformatted("speed");
+	std::string const speedName = (
+		std::to_string(skImplAppSpeeds[app.speedIndex]) + "x"
 	);
+	if (ImGui::BeginCombo("##speed", speedName.c_str())) {
+		for (usize index = 0u; index < skImplAppSpeeds.size(); ++index) {
+			std::string const name = std::to_string(skImplAppSpeeds[index]) + "x";
+			if (ImGui::Selectable(name.c_str(), index == app.speedIndex)) {
+				app.speedIndex = index;
+			}
+		}
+		ImGui::EndCombo();
+	}
 
 	// -- execution
 	ImGui::Checkbox("run in parallel", &app.runInParallel);
@@ -177,7 +709,35 @@ auto impl_app_panel_controls(csim::App & app) -> void
 			csim::characters_state_hash(app.registry)
 		)
 	);
-	if (ImGui::Button("Reset scenario")) { impl_app_scenario_reset(app); }
+	// -- scenario
+	// enum names aren't null terminated, so they are copied into strings
+	ImGui::TextUnformatted("scenario");
+	csim::ScenarioKind const current = csim::scenario_kind(app.scenario);
+	std::string const currentName { csim::enum_name(current) };
+	std::optional<csim::ScenarioKind> next;
+	if (ImGui::BeginCombo("##scenario", currentName.c_str())) {
+		srat::array<csim::ScenarioKind, 7> const kinds {{
+			csim::ScenarioKind::Doorway,
+			csim::ScenarioKind::Eavesdrop,
+			csim::ScenarioKind::Plaza,
+			csim::ScenarioKind::SmallTown,
+			csim::ScenarioKind::MediumTown,
+			csim::ScenarioKind::LargeTown,
+			csim::ScenarioKind::HugeTown,
+		}};
+		for (csim::ScenarioKind const kind : kinds) {
+			std::string const name { csim::enum_name(kind) };
+			if (ImGui::Selectable(name.c_str(), kind == current)) {
+				next = kind;
+			}
+		}
+		ImGui::EndCombo();
+	}
+	if (ImGui::Button("Restart scenario")) { next = current; }
+	if (next) {
+		impl_app_scenario_stop(app);
+		impl_app_scenario_start(app, *next);
+	}
 
 	ImGui::End();
 }
@@ -196,6 +756,2085 @@ auto impl_app_text_enum(char const * const label, auto const value) -> void
 	ImGui::Text("%s %.*s", label, static_cast<int>(name.size()), name.data());
 }
 
+// returns true if the zone is on the floor being viewed
+static
+auto impl_app_view_shows(
+	csim::App const & app,
+	csim::Zone const zone
+) -> bool
+{
+	return csim::zone_level(zone) == app.viewLevel;
+}
+
+// returns the cell of the world view the position is drawn in
+static
+auto impl_app_view_cell(
+	csim::App const & app,
+	csim::ZonePosition const & position
+) -> i32v2
+{
+	i32v2 const world = (
+		csim::zone_local_to_world(position.zone, position.position)
+	);
+	return world - app.grid.worldOrigin;
+}
+
+// returns where the character is drawn in the world view, in cells, if it is
+//   on the floor being viewed
+static
+auto impl_app_view_character(
+	csim::App const & app,
+	entt::entity const character
+) -> std::optional<ImVec2>
+{
+	csim::RenderCharacterPlace const place = (
+		csim::render_character_place(
+			app.registry,
+			character,
+			app.tickFraction
+		)
+	);
+	if (!impl_app_view_shows(app, place.zone)) { return std::nullopt; }
+	return ImVec2(
+		place.world.x - static_cast<f32>(app.grid.worldOrigin.x),
+		place.world.y - static_cast<f32>(app.grid.worldOrigin.y)
+	);
+}
+
+// returns the character drawn at the point in the world view, in cells
+static
+auto impl_app_view_pick_character(
+	csim::App const & app,
+	ImVec2 const point
+) -> std::optional<entt::entity>
+{
+	for (csim::RenderCharacter const & character : app.characters) {
+		f32 const x = point.x - character.cell.x;
+		f32 const y = point.y - character.cell.y;
+		bool const inside = x >= 0.0f && x < 1.0f && y >= 0.0f && y < 1.0f;
+		if (inside) { return character.entity; }
+	}
+	return std::nullopt;
+}
+
+// returns the position seen in a cell of the world view, which is on a lower
+//   floor where the viewed one has nothing
+static
+auto impl_app_view_pick(
+	csim::App const & app,
+	i32v2 const cell
+) -> std::optional<csim::ZonePosition>
+{
+	i32v2 const world = cell + app.grid.worldOrigin;
+	std::optional<csim::ZonePosition> picked {};
+	for (csim::Zone const zone : csim::scenario_zones(app.scenario)) {
+		// -- check if visible in the cell
+		i32 const level = csim::zone_level(zone);
+		if (level > app.viewLevel) { continue; }
+		i32v2 const position = csim::zone_world_to_local(zone, world);
+		if (!csim::zone_contains(zone, position)) { continue; }
+		csim::Tile const tile = csim::zone_tile(zone, position);
+		if (tile.kind == csim::TileKind::Gap) { continue; }
+
+		// -- keep the highest
+		if (picked && level < csim::zone_level(picked->zone)) { continue; }
+		picked = csim::ZonePosition { .zone = zone, .position = position };
+	}
+	return picked;
+}
+
+// longest line that can still be on screen
+static constexpr u64 skImplAppSpeechLongestTicks = 120u;
+
+// returns a line as text, with where and when for an invitation
+static
+auto impl_app_speech_plain_text(
+	csim::CommunicationContent const & content
+) -> std::string
+{
+	csim::CommunicationPlan const & plan = content.plan;
+	bool const invitation = (
+		(
+			content.kind == csim::CommunicationKind::Gathering
+			|| content.kind == csim::CommunicationKind::Invitation
+		)
+		&& csim::zone_region_valid(plan.region)
+	);
+	if (!invitation) {
+		return std::string { csim::render_speech_text(content.kind) };
+	}
+	csim::CalendarDate const start = csim::calendar_date(plan.start);
+	return std::format(
+		"{} at {:02}:{:02}?",
+		csim::zone_region_name(plan.region),
+		start.hour,
+		start.minute
+	);
+}
+
+// returns what a line says
+static
+auto impl_app_speech_line_text(
+	csim::CommunicationContent const & content
+) -> std::string
+{
+	if (content.kind == csim::CommunicationKind::Gossip) {
+		return csim::render_memory_report_text(content.report);
+	}
+	if (content.kind == csim::CommunicationKind::Opinion) {
+		return csim::render_memory_opinion_text(
+			content.report,
+			content.opinion
+		);
+	}
+	bool const question = (
+		content.kind == csim::CommunicationKind::Question
+		|| content.kind == csim::CommunicationKind::Answer
+		|| content.kind == csim::CommunicationKind::Account
+	);
+	if (question) { return csim::render_memory_question_text(content); }
+	return impl_app_speech_plain_text(content);
+}
+
+// drawn bubbles, how drunk it takes for each, and ticks one takes to rise
+static constexpr u32 skImplAppBubbleDrunk = 15u;
+static constexpr f32 skImplAppBubbleRise = 6.0f;
+
+// draws bubbles rising from the heads of anyone who had too much to drink
+static
+auto impl_app_world_bubbles_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	f32 const time = (
+		static_cast<f32>(app.timestamp.tick % 1000u) + app.tickFraction
+	) / skImplAppBubbleRise;
+	auto const view = (
+		app.registry.view<csim::CharacterComponentIntoxication const>()
+	);
+	for (auto const [character, intoxication] : view.each()) {
+		u32 const count = intoxication.level / 10u / skImplAppBubbleDrunk;
+		if (count == 0u) { continue; }
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, character)
+		);
+		if (!cell) { continue; }
+		for (u32 bubble = 0u; bubble < count; ++bubble) {
+			// -- each a little later than the one before
+			f32 const offset = static_cast<f32>(bubble) / static_cast<f32>(count);
+			f32 const phase = time + offset;
+			f32 const rise = phase - std::floor(phase);
+			f32 const sway = std::sin(phase * 5.0f) * 0.15f;
+			f32 const side = (bubble % 2u == 0u) ? 0.15f : -0.15f;
+			ImVec2 const at = origin + ImVec2(
+				cell->x + 0.5f + side + sway,
+				cell->y - rise * 0.9f
+			) * cellSize;
+			u32 const alpha = static_cast<u32>((1.0f - rise) * 220.0f);
+			drawList->AddCircle(
+				at,
+				cellSize * (0.06f + 0.08f * rise),
+				IM_COL32(255, 210, 120, alpha)
+			);
+		}
+	}
+}
+
+// draws each speaker's latest recent line as small text above its head
+static
+auto impl_app_world_speech_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	ImFont * const font = ImGui::GetFont();
+	f32 const textSize = cellSize * 0.6f;
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	std::vector<entt::entity> drawn;
+
+	// -- lines still being said
+	for (usize index = log.size(); index > 0u; --index) {
+		csim::SpeechAction const & action = log[index - 1u];
+		u64 const age = app.timestamp.tick - action.timestamp.tick;
+		if (age > skImplAppSpeechLongestTicks) { break; }
+		if (age > action.duration.ticks) { continue; }
+
+		// -- nothing but pleasantries
+		bool const noise = (
+			action.content.kind == csim::CommunicationKind::Greet
+			|| action.content.kind == csim::CommunicationKind::MakeWay
+		);
+		if (noise) { continue; }
+		if (std::ranges::contains(drawn, action.speaker)) { continue; }
+		drawn.emplace_back(action.speaker);
+
+		// -- follow the speaker
+		if (!app.registry.valid(action.speaker)) { continue; }
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, action.speaker)
+		);
+		if (!cell) { continue; }
+
+		// -- text centred above the speaker's tile
+		std::string const text = impl_app_speech_line_text(action.content);
+		ImVec2 const size = (
+			font->CalcTextSizeA(
+				textSize,
+				FLT_MAX,
+				0.0f,
+				text.data(),
+				text.data() + text.size()
+			)
+		);
+		ImVec2 const anchor = (
+			origin
+			+ ImVec2(cell->x + 0.5f, cell->y) * cellSize
+		);
+		ImVec2 const padding { 2.0f, 1.0f };
+		ImVec2 const min = anchor - ImVec2(size.x * 0.5f, size.y) - padding;
+		drawList->AddRectFilled(
+			min,
+			min + size + padding * 2.0f,
+			IM_COL32(0, 0, 0, 200),
+			3.0f
+		);
+		drawList->AddText(
+			font,
+			textSize,
+			min + padding,
+			IM_COL32(255, 255, 255, 255),
+			text.data(),
+			text.data() + text.size()
+		);
+	}
+}
+
+// returns the color a region is outlined in, by the kind of site it is part
+//   of, grey when it belongs to no site
+static
+auto impl_app_region_color(csim::ZoneRegion const region) -> ImU32
+{
+	std::optional<csim::WorldSite> const site = (
+		csim::world_site_of_region(region)
+	);
+	if (!site) { return IM_COL32(200, 200, 200, 160); }
+	switch (csim::world_site_kind(*site)) {
+		case csim::WorldSiteKind::Store: return IM_COL32(255, 160, 60, 220);
+		case csim::WorldSiteKind::Meeting: return IM_COL32(200, 120, 255, 220);
+		case csim::WorldSiteKind::Vehicle: return IM_COL32(255, 220, 80, 220);
+		case csim::WorldSiteKind::Workplace:
+			return IM_COL32(110, 170, 255, 220);
+		case csim::WorldSiteKind::Home: return IM_COL32(120, 220, 140, 160);
+	}
+	return IM_COL32(200, 200, 200, 160);
+}
+
+// draws an outline and the name of every region, colored by its site
+static
+auto impl_app_world_regions_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	ImFont * const font = ImGui::GetFont();
+	f32 const textSize = std::max(cellSize * 0.6f, 9.0f);
+	for (
+		csim::ZoneRegion const region
+		: csim::scenario_zone_regions(app.scenario)
+	) {
+		csim::Zone const zone = csim::zone_region_zone(region);
+		if (!impl_app_view_shows(app, zone)) { continue; }
+
+		// -- outline over the region's tiles
+		i32bbox2 const bounds = csim::zone_region_bounds(region);
+		i32v2 const cellMin = impl_app_view_cell(app, { zone, bounds.min });
+		i32v2 const cellMax = impl_app_view_cell(app, { zone, bounds.max });
+		ImVec2 const min = origin + ImVec2(
+			static_cast<f32>(cellMin.x),
+			static_cast<f32>(cellMin.y)
+		) * cellSize;
+		ImVec2 const max = origin + ImVec2(
+			static_cast<f32>(cellMax.x + 1),
+			static_cast<f32>(cellMax.y + 1)
+		) * cellSize;
+		ImU32 const color = impl_app_region_color(region);
+		drawList->AddRect(min, max, color, 0.0f, 0, 1.5f);
+
+		// -- name in the top left corner
+		std::string_view const name = csim::zone_region_name(region);
+		drawList->AddText(
+			font,
+			textSize,
+			min + ImVec2(2.0f, 1.0f),
+			color,
+			name.data(),
+			name.data() + name.size()
+		);
+	}
+}
+
+// returns the color a line is shown in, by how well it was made out
+static
+auto impl_app_clarity_color(
+	csim::CharacterHearingClarity const clarity
+) -> ImVec4
+{
+	switch (clarity) {
+		case csim::CharacterHearingClarity::Clear:
+			return ImVec4(0.5f, 1.0f, 0.6f, 1.0f);
+		case csim::CharacterHearingClarity::Partial:
+			return ImVec4(1.0f, 0.85f, 0.4f, 1.0f);
+		case csim::CharacterHearingClarity::Muffled:
+			return ImVec4(0.55f, 0.55f, 0.6f, 1.0f);
+	}
+	return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+// draws text centred above a point, on a dark background
+static
+auto impl_app_text_above(
+	ImDrawList * const drawList,
+	ImVec2 const anchor,
+	f32 const textSize,
+	std::string const & text,
+	ImU32 const color
+) -> void
+{
+	ImFont * const font = ImGui::GetFont();
+	ImVec2 const size = font->CalcTextSizeA(
+		textSize,
+		FLT_MAX,
+		0.0f,
+		text.data(),
+		text.data() + text.size()
+	);
+	ImVec2 const padding { 2.0f, 1.0f };
+	ImVec2 const min = anchor - ImVec2(size.x * 0.5f, size.y) - padding;
+	drawList->AddRectFilled(
+		min,
+		min + size + padding * 2.0f,
+		IM_COL32(0, 0, 0, 210),
+		3.0f
+	);
+	drawList->AddText(
+		font,
+		textSize,
+		min + padding,
+		color,
+		text.data(),
+		text.data() + text.size()
+	);
+}
+
+// returns what the selected character makes of something said to it or others
+static
+auto impl_app_heard_text(
+	entt::entity const listener,
+	csim::CharacterHearingEntry const & entry
+) -> std::string
+{
+	csim::SpeechAction const & action = csim::speech_log()[entry.speech];
+	switch (entry.clarity) {
+		case csim::CharacterHearingClarity::Clear:
+			return impl_app_speech_line_text(action.content);
+		case csim::CharacterHearingClarity::Partial:
+			return "~ " + impl_app_speech_line_text(
+				csim::character_hearing_distort(
+					action.content,
+					listener,
+					entry.speech
+				)
+			);
+		case csim::CharacterHearingClarity::Muffled:
+			return "garble garble garble";
+	}
+	return {};
+}
+
+// someone who is after someone else
+struct ImplAppStalking {
+	entt::entity stalker;
+	entt::entity target;
+	// for a cult, rather than for the fun of it
+	bool cult;
+	// walking after them right now, or waiting where they might turn up
+	bool following;
+	bool lurking;
+	csim::CalendarTimestamp since;
+};
+
+// returns everyone who is after someone else
+static
+auto impl_app_stalking(
+	csim::App const & app
+) -> std::vector<ImplAppStalking>
+{
+	std::vector<ImplAppStalking> all {};
+	auto const add = [&](
+		entt::entity const character,
+		entt::entity const target,
+		bool const cult,
+		csim::CalendarTimestamp const since
+	) {
+		if (!app.registry.valid(target)) { return; }
+		auto const * const agenda = (
+			app.registry.try_get<csim::CharacterComponentAgenda>(character)
+		);
+		std::optional<csim::CharacterAgendaEntry> const entry = (
+			agenda ? agenda->agendaAtTimestamp(app.timestamp) : std::nullopt
+		);
+		all.emplace_back(
+			ImplAppStalking {
+				.stalker = character,
+				.target = target,
+				.cult = cult,
+				.following = csim::character_following(app.registry, character),
+				.lurking = (
+					entry
+					&& entry->purpose == csim::CharacterAgendaPurpose::Follow
+				),
+				.since = since,
+			}
+		);
+	};
+
+	// -- for a cult
+	auto const members = (
+		app.registry.view<csim::CharacterComponentCult const>()
+	);
+	for (auto const [character, member] : members.each()) {
+		if (member.cult.id == 0u) { continue; }
+		add(character, member.target, true, member.targetSince);
+	}
+
+	// -- or for the fun of it
+	auto const stalkers = (
+		app.registry.view<csim::CharacterComponentStalker const>()
+	);
+	for (auto const [character, stalker] : stalkers.each()) {
+		add(character, stalker.target, false, stalker.since);
+	}
+	return all;
+}
+
+// draws a line from everyone who is after someone else to whoever that is
+static
+auto impl_app_world_stalking_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	for (ImplAppStalking const & stalking : impl_app_stalking(app)) {
+		std::optional<ImVec2> const from = (
+			impl_app_view_character(app, stalking.stalker)
+		);
+		std::optional<ImVec2> const to = (
+			impl_app_view_character(app, stalking.target)
+		);
+		if (!from || !to) { continue; }
+
+		// -- bright while at it, with a circle around the target
+		bool const active = stalking.following || stalking.lurking;
+		i32 const alpha = active ? 230 : 70;
+		ImU32 const color = (
+			stalking.cult
+			? IM_COL32(255, 90, 90, alpha)
+			: IM_COL32(210, 120, 255, alpha)
+		);
+		ImVec2 const half { 0.5f, 0.5f };
+		ImVec2 const target = origin + (*to + half) * cellSize;
+		drawList->AddLine(
+			origin + (*from + half) * cellSize,
+			target,
+			color,
+			active ? 2.5f : 1.0f
+		);
+		drawList->AddCircle(target, cellSize * 0.7f, color, 0, 2.0f);
+	}
+}
+
+// draws a line from everyone watching someone to whoever that is, with how
+//   many watch them and how much each has made out
+static
+auto impl_app_world_watching_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	f32 const textSize = std::max(cellSize * 0.45f, 10.0f);
+	ImVec2 const half { 0.5f, 0.5f };
+	ImU32 const color = IM_COL32(90, 220, 255, 190);
+	std::unordered_map<entt::entity, u32> watchers {};
+	auto const view = app.registry.view<csim::CharacterComponentWatch const>();
+	for (auto const [character, watch] : view.each()) {
+		if (!app.registry.valid(watch.subject)) { continue; }
+		watchers[watch.subject] += 1u;
+		std::optional<ImVec2> const from = (
+			impl_app_view_character(app, character)
+		);
+		std::optional<ImVec2> const to = (
+			impl_app_view_character(app, watch.subject)
+		);
+		if (!from || !to) { continue; }
+		ImVec2 const start = origin + (*from + half) * cellSize;
+		ImVec2 const end = origin + (*to + half) * cellSize;
+		drawList->AddLine(start, end, color, 1.5f);
+
+		// -- an arrow halfway, so that it is clear who watches whom
+		ImVec2 const along = end - start;
+		f32 const length = std::sqrt(along.x * along.x + along.y * along.y);
+		if (length > 1.0f) {
+			ImVec2 const forward = along / length;
+			ImVec2 const side { -forward.y, forward.x };
+			ImVec2 const tip = start + along * 0.5f + forward * cellSize * 0.2f;
+			drawList->AddTriangleFilled(
+				tip,
+				tip - forward * cellSize * 0.4f + side * cellSize * 0.2f,
+				tip - forward * cellSize * 0.4f - side * cellSize * 0.2f,
+				color
+			);
+		}
+
+		// -- what it has made out so far
+		auto const * const memory = (
+			app.registry.try_get<csim::CharacterComponentMemory>(character)
+		);
+		if (!memory) { continue; }
+		for (csim::MemoryInView const & seen : memory->inView()) {
+			if (seen.entity != watch.subject) { continue; }
+			impl_app_text_above(
+				drawList,
+				origin + ImVec2(from->x + 0.5f, from->y) * cellSize,
+				textSize,
+				std::format(
+					"watching: {} traits{}",
+					seen.traits.count(),
+					seen.guess ? "" : ", face"
+				),
+				IM_COL32(90, 220, 255, 255)
+			);
+		}
+	}
+
+	// -- and how many watch each
+	for (auto const [subject, count] : watchers) {
+		std::optional<ImVec2> const cell = impl_app_view_character(app, subject);
+		if (!cell) { continue; }
+		ImVec2 const at = origin + (*cell + half) * cellSize;
+		drawList->AddCircle(at, cellSize * 0.75f, color, 0, 2.0f);
+		impl_app_text_above(
+			drawList,
+			origin + ImVec2(cell->x + 0.5f, cell->y + 1.7f) * cellSize,
+			textSize,
+			std::format("watched by {}", count),
+			IM_COL32(90, 220, 255, 255)
+		);
+	}
+}
+
+// shows what the selected character makes of everyone it sees and hears
+static
+auto impl_app_world_senses_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- whoever it is, with where it looks
+	if (!app.selected || !app.registry.valid(*app.selected)) { return; }
+	entt::entity const character = *app.selected;
+	auto const * const memory = (
+		app.registry.try_get<csim::CharacterComponentMemory>(character)
+	);
+	std::optional<ImVec2> const eye = impl_app_view_character(app, character);
+	if (!memory || !eye) { return; }
+	auto const * const activity = (
+		app.registry.try_get<csim::CharacterComponentActivity>(character)
+	);
+	bool const unconscious = (
+		activity && csim::character_activity_unconscious(activity->kind)
+	);
+	if (unconscious) { return; }
+	i32v2 const facing = (
+		app.registry.get<csim::CharacterComponentFacing>(character).direction
+	);
+	ImVec2 const center = origin + (*eye + ImVec2(0.5f, 0.5f)) * cellSize;
+	f32 const radius = (
+		static_cast<f32>(csim::skCharacterSightRadius) * cellSize
+	);
+	bool const turned = facing.x != 0 || facing.y != 0;
+	f32 const angle = std::atan2(
+		static_cast<f32>(facing.y),
+		static_cast<f32>(facing.x)
+	);
+	f32 const pi = std::numbers::pi_v<f32>;
+	f32 const half = turned ? pi * 0.5f : pi;
+	drawList->PathArcTo(center, radius, angle - half, angle + half, 48);
+	drawList->PathStroke(IM_COL32(120, 220, 255, 120), ImDrawFlags_Closed, 1.5f);
+
+	// -- and how close it makes out clothes and faces
+	struct Range { i32 tiles; ImU32 color; };
+	srat::array<Range, 2> const ranges {{
+		{ csim::skMemoryClothesRange, IM_COL32(255, 200, 90, 150) },
+		{ csim::skMemoryFaceRange, IM_COL32(100, 255, 130, 200) },
+	}};
+	for (Range const & range : ranges) {
+		drawList->PathArcTo(
+			center,
+			(static_cast<f32>(range.tiles) + 0.5f) * cellSize,
+			angle - half,
+			angle + half,
+			32
+		);
+		drawList->PathStroke(range.color, 0, 1.5f);
+	}
+
+	// -- everyone in view, and what it can make out of them
+	f32 const textSize = std::max(cellSize * 0.5f, 10.0f);
+	csim::MemoryPersonaTable const & table = memory->personas();
+	std::vector<entt::entity> seen {};
+	for (csim::MemoryInView const & view : memory->inView()) {
+		seen.emplace_back(view.entity);
+		if (!app.registry.valid(view.entity)) { continue; }
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, view.entity)
+		);
+		if (!cell || !table.valid(view.persona)) { continue; }
+		csim::MemoryPersonaData const & data = table.data(view.persona);
+		bool const voice = (
+			(data.cues & static_cast<u8>(csim::MemoryPersonaCue::Voice)) != 0u
+		);
+		std::string last = "";
+		for (u32 index = 0u; index < csim::skCharacterTraitCount; ++index) {
+			auto const trait = static_cast<csim::CharacterTrait>(index);
+			if (view.traits.get(trait) == 0u) { continue; }
+			last += std::format(
+				"{}{}",
+				last.empty() ? "" : ", ",
+				csim::character_trait_value_name(trait, view.traits.get(trait))
+			);
+		}
+		std::string const text = std::format(
+			"{}{} ({} traits{}{})",
+			csim::render_memory_persona_text(table, view.persona),
+			view.guess ? "?" : "",
+			view.traits.count(),
+			view.guess ? "" : ", face",
+			voice ? ", voice" : ""
+		);
+		impl_app_text_above(
+			drawList,
+			origin + ImVec2(cell->x + 0.5f, cell->y + 2.4f) * cellSize,
+			textSize * 0.8f,
+			last.empty() ? "nothing yet" : last,
+			IM_COL32(200, 200, 200, 255)
+		);
+
+		// -- where their face can be made out from, green from here
+		i32v2 const turned = (
+			app.registry.get<csim::CharacterComponentFacing>(view.entity)
+			.direction
+		);
+		bool const watched = (
+			csim::character_watch_subject(app.registry, character)
+			== view.entity
+		);
+		f32 const range = static_cast<f32>(
+			csim::skMemoryFaceRange * (watched ? 2 : 1)
+		);
+		if (turned.x != 0 || turned.y != 0) {
+			ImVec2 const at = (
+				origin + (*cell + ImVec2(0.5f, 0.5f)) * cellSize
+			);
+			f32 const towards = std::atan2(
+				static_cast<f32>(turned.y),
+				static_cast<f32>(turned.x)
+			);
+			bool const shown = csim::memory_front_shown(
+				turned,
+				(
+					app.registry.get<csim::CharacterComponentPosition>(character)
+						.value.position
+					- app.registry.get<csim::CharacterComponentPosition>(
+						view.entity
+					).value.position
+				)
+			);
+			drawList->PathLineTo(at);
+			drawList->PathArcTo(
+				at,
+				(range + 0.5f) * cellSize,
+				towards - pi * 0.25f,
+				towards + pi * 0.25f,
+				12
+			);
+			drawList->PathFillConvex(
+				shown ? IM_COL32(100, 255, 130, 60) : IM_COL32(255, 255, 255, 30)
+			);
+		}
+
+		// yellow for a guess, red for a wrong one
+		bool const wrong = (
+			app.registry.valid(data.believed) && data.believed != view.entity
+		);
+		ImU32 const sure = IM_COL32(140, 255, 160, 255);
+		ImU32 const unsure = (
+			wrong ? IM_COL32(255, 110, 100, 255) : IM_COL32(255, 230, 120, 255)
+		);
+		impl_app_text_above(
+			drawList,
+			origin + ImVec2(cell->x + 0.5f, cell->y + 1.0f + 0.7f) * cellSize,
+			textSize,
+			text,
+			view.guess ? unsure : sure
+		);
+	}
+
+	// -- and everything being said that it hears
+	auto const * const hearing = (
+		app.registry.try_get<csim::CharacterComponentHearing>(character)
+	);
+	if (!hearing) { return; }
+	std::vector<entt::entity> heard {};
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	for (usize index = hearing->entries.size(); index > 0u; --index) {
+		csim::CharacterHearingEntry const & entry = hearing->entries[index - 1u];
+		if (entry.speech >= log.size()) { continue; }
+		csim::SpeechAction const & action = log[entry.speech];
+		u64 const age = app.timestamp.tick - action.timestamp.tick;
+		if (age > action.duration.ticks + 2u) { continue; }
+		if (!app.registry.valid(action.speaker)) { continue; }
+		if (std::ranges::contains(heard, action.speaker)) { continue; }
+		heard.emplace_back(action.speaker);
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, action.speaker)
+		);
+		if (!cell) { continue; }
+		bool const visible = std::ranges::contains(seen, action.speaker);
+		std::string const text = (
+			(visible ? "" : "[voice] ") + impl_app_heard_text(character, entry)
+		);
+		impl_app_text_above(
+			drawList,
+			origin + ImVec2(cell->x + 0.5f, cell->y - 0.1f) * cellSize,
+			textSize,
+			text,
+			ImGui::GetColorU32(impl_app_clarity_color(entry.clarity))
+		);
+	}
+}
+
+static
+auto impl_app_panel_layers(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Layers")) {
+		ImGui::End();
+		return;
+	}
+	ImGui::SeparatorText("world");
+	ImGui::Checkbox("sites", &app.layers.regions);
+	ImGui::Checkbox("conversations", &app.layers.conversations);
+	ImGui::Checkbox("facing", &app.layers.facing);
+	ImGui::Checkbox("activities", &app.layers.activities);
+	ImGui::Checkbox("speech", &app.layers.speech);
+	ImGui::Checkbox("stalking", &app.layers.stalking);
+	ImGui::Checkbox("watching", &app.layers.watching);
+	ImGui::Checkbox("transit", &app.layers.transit);
+	ImGui::Checkbox("crosswalk locks", &app.layers.crosswalks);
+	ImGui::Checkbox("heatmap", &app.layers.heat);
+	if (app.layers.heat && ImGui::Button("reset heatmap")) {
+		app.heat.clear();
+	}
+	ImGui::SeparatorText("selected character");
+	ImGui::Checkbox("path", &app.layers.selectedPath);
+	ImGui::Checkbox("sight", &app.layers.selectedSight);
+	ImGui::Checkbox("agenda", &app.layers.selectedAgenda);
+	ImGui::Checkbox("trip", &app.layers.selectedTrip);
+	ImGui::Checkbox("feelings", &app.layers.selectedFeelings);
+	ImGui::Checkbox("hearing", &app.layers.selectedHearing);
+	ImGui::Checkbox("senses", &app.layers.selectedSenses);
+	ImGui::Checkbox("known people", &app.layers.selectedKnown);
+	ImGui::SeparatorText("selected event");
+	ImGui::Checkbox("who knows", &app.layers.selectedEvent);
+	ImGui::End();
+}
+
+// how a character knows of an event
+struct ImplAppRumor {
+	entt::entity character;
+	// when it saw it or was first told
+	csim::CalendarTimestamp timestamp;
+	csim::MemoryClaim claim;
+	u8 confidence;
+	// takes someone in it for someone else
+	bool mistaken;
+	// who told it, in order, empty when it saw for itself
+	std::vector<entt::entity> tellers;
+};
+
+// returns everyone who knows of the event, in the order they learned of it
+static
+auto impl_app_event_rumors(
+	csim::App const & app,
+	csim::MemoryEvent const event
+) -> std::vector<ImplAppRumor>
+{
+	std::vector<ImplAppRumor> rumors {};
+	auto const mistaken = [&](
+		entt::entity const character,
+		csim::CharacterComponentMemory const & memory,
+		csim::MemoryClaim const & claim
+	) {
+		return csim::render_memory_claim_mistaken(
+			app.registry,
+			claim,
+			memory.personas(),
+			character,
+			csim::memory_event_info(event)
+		);
+	};
+	auto const view = app.registry.view<csim::CharacterComponentMemory const>();
+	for (auto const [character, memory] : view.each()) {
+		// -- saw it
+		bool saw = false;
+		for (csim::MemoryEpisode const & episode : memory.episodes()) {
+			if (episode.event != event) { continue; }
+			saw = true;
+			rumors.emplace_back(
+				ImplAppRumor {
+					.character = character,
+					.timestamp = episode.createdAt,
+					.claim = episode.claim,
+					.confidence = episode.confidence,
+					.mistaken = mistaken(character, memory, episode.claim),
+					.tellers = {},
+				}
+			);
+		}
+		if (saw) { continue; }
+
+		// -- heard about it, the first account only
+		for (csim::MemoryHearsay const & hearsay : memory.hearsay()) {
+			if (hearsay.event != event) { continue; }
+			std::vector<entt::entity> tellers {};
+			for (csim::MemoryHearsaySource const & source : hearsay.sources) {
+				tellers.emplace_back(source.entity);
+			}
+			rumors.emplace_back(
+				ImplAppRumor {
+					.character = character,
+					.timestamp = hearsay.sources.front().timestamp,
+					.claim = hearsay.claim,
+					.confidence = hearsay.confidence,
+					.mistaken = mistaken(character, memory, hearsay.claim),
+					.tellers = tellers,
+				}
+			);
+			break;
+		}
+	}
+	std::ranges::sort(
+		rumors,
+		{},
+		[](ImplAppRumor const & rumor) {
+			return std::pair {
+				rumor.timestamp.tick,
+				entt::to_integral(rumor.character),
+			};
+		}
+	);
+	return rumors;
+}
+
+// draws a line from anyone telling about the event to everyone listening
+static
+auto impl_app_world_telling_draw(
+	csim::App const & app,
+	csim::MemoryEvent const event,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	for (usize index = log.size(); index > 0u; --index) {
+		// -- lines about it still being said
+		csim::SpeechAction const & action = log[index - 1u];
+		u64 const age = app.timestamp.tick - action.timestamp.tick;
+		if (age > skImplAppSpeechLongestTicks) { break; }
+		if (age > action.duration.ticks) { continue; }
+		bool const telling = (
+			action.content.kind == csim::CommunicationKind::Gossip
+			&& action.content.report.event == event
+			&& csim::conversation_valid(action.conversation)
+		);
+		if (!telling || !app.registry.valid(action.speaker)) { continue; }
+		std::optional<ImVec2> const from = (
+			impl_app_view_character(app, action.speaker)
+		);
+		if (!from) { continue; }
+
+		// -- flash to each listener
+		f32 const wave = std::sin(static_cast<f32>(ImGui::GetTime()) * 8.0f);
+		u8 const alpha = static_cast<u8>(180.0f + wave * 70.0f);
+		ImVec2 const half { 0.5f, 0.5f };
+		for (
+			entt::entity const listener
+			: csim::conversation_participants(action.conversation)
+		) {
+			if (listener == action.speaker) { continue; }
+			std::optional<ImVec2> const to = (
+				impl_app_view_character(app, listener)
+			);
+			if (!to) { continue; }
+			ImVec2 const end = origin + (*to + half) * cellSize;
+			ImU32 const color = IM_COL32(255, 220, 60, alpha);
+			drawList->AddLine(
+				origin + (*from + half) * cellSize,
+				end,
+				color,
+				3.0f
+			);
+			drawList->AddCircleFilled(end, cellSize * 0.15f, color);
+		}
+	}
+}
+
+// marks where the selected event happened and tints everyone who knows of it,
+//   green if they saw it, yellow if they heard, red when they got it wrong
+static
+auto impl_app_world_event_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- selected event
+	csim::MemoryEvent const event = app.selectedEvent;
+	if (event.id == 0u || !csim::memory_event_valid(event)) { return; }
+
+	// -- place
+	csim::ZonePosition const place = csim::memory_event_info(event).place;
+	if (impl_app_view_shows(app, place.zone)) {
+		i32v2 const cell = impl_app_view_cell(app, place);
+		ImVec2 const center = origin + ImVec2(
+			static_cast<f32>(cell.x) + 0.5f,
+			static_cast<f32>(cell.y) + 0.5f
+		) * cellSize;
+		ImU32 const marker = IM_COL32(255, 120, 255, 255);
+		drawList->AddCircle(center, cellSize * 0.8f, marker, 0, 2.0f);
+		drawList->AddCircle(center, cellSize * 0.3f, marker, 0, 2.0f);
+	}
+
+	// -- everyone who knows
+	for (ImplAppRumor const & rumor : impl_app_event_rumors(app, event)) {
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, rumor.character)
+		);
+		if (!cell) { continue; }
+		ImVec2 const min = origin + *cell * cellSize;
+		ImVec2 const max = min + ImVec2(cellSize, cellSize);
+		ImU32 const known = (
+			rumor.tellers.empty()
+			? IM_COL32(80, 255, 120, 110)
+			: IM_COL32(255, 220, 60, 110)
+		);
+		ImU32 const color = (
+			rumor.mistaken ? IM_COL32(255, 70, 70, 130) : known
+		);
+		drawList->AddRectFilled(min, max, color);
+	}
+
+	// -- passing it on
+	impl_app_world_telling_draw(app, event, drawList, origin, cellSize);
+}
+
+// draws each conversation's reserved footprint, its spots, and a line from
+//   each participant to its middle
+static
+auto impl_app_world_conversation_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	auto const tileMin = [&](csim::ZonePosition const & position) {
+		i32v2 const cell = impl_app_view_cell(app, position);
+		return origin + ImVec2(
+			static_cast<f32>(cell.x),
+			static_cast<f32>(cell.y)
+		) * cellSize;
+	};
+	for (csim::Conversation const conversation : csim::conversations_active()) {
+		// -- footprint
+		csim::ConversationFootprint const footprint = (
+			csim::conversation_footprint(conversation)
+		);
+		if (!impl_app_view_shows(app, footprint.zone)) { continue; }
+
+		// those in vehicles would have to turn with them
+		if (csim::transit_vehicle_of_zone(footprint.zone)) { continue; }
+		bool const argument = (
+			csim::conversation_kind(conversation)
+			== csim::ConversationKind::Argument
+		);
+		ImU32 const fill = (
+			argument ? IM_COL32(255, 60, 60, 80) : IM_COL32(120, 200, 255, 30)
+		);
+		ImU32 const edge = (
+			argument ? IM_COL32(255, 80, 80, 255) : IM_COL32(120, 200, 255, 160)
+		);
+		ImVec2 const min = tileMin({ footprint.zone, footprint.bounds.min });
+		ImVec2 const max = (
+			tileMin({ footprint.zone, footprint.bounds.max })
+			+ ImVec2(cellSize, cellSize)
+		);
+		drawList->AddRectFilled(min, max, fill);
+		drawList->AddRect(min, max, edge, 0.0f, 0, 1.0f);
+
+		// -- spots
+		for (
+			csim::ZonePosition const & spot
+			: csim::conversation_space_spots(footprint)
+		) {
+			ImVec2 const spotMin = tileMin(spot);
+			drawList->AddRect(
+				spotMin + ImVec2(2.0f, 2.0f),
+				spotMin + ImVec2(cellSize - 2.0f, cellSize - 2.0f),
+				edge,
+				2.0f
+			);
+		}
+
+		// -- participants to the middle
+		ImVec2 const center = (min + max) * 0.5f;
+		for (
+			entt::entity const participant
+			: csim::conversation_participants(conversation)
+		) {
+			std::optional<ImVec2> const cell = (
+				impl_app_view_character(app, participant)
+			);
+			if (!cell) { continue; }
+			ImVec2 const tileCenter = (
+				origin + (*cell + ImVec2(0.5f, 0.5f)) * cellSize
+			);
+			drawList->AddLine(tileCenter, center, edge, 1.0f);
+		}
+	}
+}
+
+// draws how far everything being said carries, and lines to the selected
+//   character from whatever it hears, by how well
+static
+auto impl_app_world_hearing_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- how far it carries
+	ImVec2 const half { 0.5f, 0.5f };
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	for (usize index = log.size(); index > 0u; --index) {
+		csim::SpeechAction const & action = log[index - 1u];
+		u64 const age = app.timestamp.tick - action.timestamp.tick;
+		if (age > skImplAppSpeechLongestTicks) { break; }
+		if (age > action.duration.ticks) { continue; }
+		if (!app.registry.valid(action.speaker)) { continue; }
+		std::optional<ImVec2> const speaker = (
+			impl_app_view_character(app, action.speaker)
+		);
+		if (!speaker) { continue; }
+		drawList->AddCircle(
+			origin + (*speaker + half) * cellSize,
+			static_cast<f32>(action.range) * cellSize,
+			IM_COL32(255, 255, 255, 60),
+			0,
+			1.0f
+		);
+	}
+
+	// -- what the selected character hears
+	if (!app.selected || !app.registry.valid(*app.selected)) { return; }
+	auto const * const hearing = (
+		app.registry.try_get<csim::CharacterComponentHearing>(*app.selected)
+	);
+	std::optional<ImVec2> const listener = (
+		impl_app_view_character(app, *app.selected)
+	);
+	if (!hearing || !listener) { return; }
+	for (csim::CharacterHearingEntry const & entry : hearing->entries) {
+		if (entry.speech >= log.size()) { continue; }
+		csim::SpeechAction const & action = log[entry.speech];
+		u64 const age = app.timestamp.tick - action.timestamp.tick;
+		if (age > action.duration.ticks) { continue; }
+		if (!app.registry.valid(action.speaker)) { continue; }
+		std::optional<ImVec2> const speaker = (
+			impl_app_view_character(app, action.speaker)
+		);
+		if (!speaker) { continue; }
+		drawList->AddLine(
+			origin + (*speaker + half) * cellSize,
+			origin + (*listener + half) * cellSize,
+			ImGui::GetColorU32(impl_app_clarity_color(entry.clarity)),
+			2.0f
+		);
+	}
+}
+
+// draws a line from the selected character to everyone it feels anything for,
+//   green for liking and red for disliking, thicker the stronger
+static
+auto impl_app_world_feelings_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- the selected character
+	if (!app.selected || !app.registry.valid(*app.selected)) { return; }
+	auto const * const memory = (
+		app.registry.try_get<csim::CharacterComponentMemory>(*app.selected)
+	);
+	std::optional<ImVec2> const from = (
+		impl_app_view_character(app, *app.selected)
+	);
+	if (!memory || !from) { return; }
+
+	// -- everyone on this floor it feels anything for
+	ImVec2 const half { 0.5f, 0.5f };
+	for (csim::MemoryPersona const persona : memory->personas().personas()) {
+		i32 const liking = memory->liking(persona);
+		entt::entity const believed = (
+			memory->personas().data(persona).believed
+		);
+		if (liking == 0 || !app.registry.valid(believed)) { continue; }
+		std::optional<ImVec2> const to = impl_app_view_character(app, believed);
+		if (!to) { continue; }
+		f32 const weight = static_cast<f32>(std::abs(liking)) / 100.0f;
+		drawList->AddLine(
+			origin + (*from + half) * cellSize,
+			origin + (*to + half) * cellSize,
+			liking > 0
+				? IM_COL32(90, 255, 120, 200)
+				: IM_COL32(255, 80, 80, 200),
+			1.0f + weight * 3.0f
+		);
+	}
+}
+
+// outlines everyone the selected character knows, brighter the more familiar,
+//   with the name it knows them by
+static
+auto impl_app_world_known_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- the selected character's memory
+	if (!app.selected || !app.registry.valid(*app.selected)) { return; }
+	auto const * const memory = (
+		app.registry.try_get<csim::CharacterComponentMemory>(*app.selected)
+	);
+	if (!memory) { return; }
+	csim::MemoryPersonaTable const & table = memory->personas();
+	ImFont * const font = ImGui::GetFont();
+	f32 const textSize = std::max(cellSize * 0.5f, 9.0f);
+
+	for (csim::MemoryPersona const persona : table.personas()) {
+		// -- where the person believed to be them is
+		csim::MemoryPersonaData const & data = table.data(persona);
+		if (!app.registry.valid(data.believed)) { continue; }
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, data.believed)
+		);
+		if (!cell) { continue; }
+
+		// -- outline, brighter the more familiar
+		u32 const percent = (
+			csim::memory_persona_familiarity_percent(data.familiarity)
+		);
+		u8 const alpha = static_cast<u8>(60u + percent * 195u / 100u);
+		ImU32 const color = IM_COL32(120, 255, 160, alpha);
+		ImVec2 const min = origin + *cell * cellSize;
+		drawList->AddRect(
+			min,
+			min + ImVec2(cellSize, cellSize),
+			color,
+			0.0f,
+			0,
+			1.5f
+		);
+
+		// -- the name they are known by
+		std::string const label = (
+			data.name ? csim::character_name_text(*data.name) : "?"
+		);
+		drawList->AddText(
+			font,
+			textSize,
+			min + ImVec2(0.0f, -textSize),
+			color,
+			label.c_str()
+		);
+	}
+}
+
+// returns every zone anyone can be in, inside vehicles included
+static
+auto impl_app_zones_occupied(csim::App const & app) -> std::vector<csim::Zone>
+{
+	std::vector<csim::Zone> zones = csim::scenario_zones(app.scenario);
+	for (csim::TransitLine const line : csim::transit_lines()) {
+		for (
+			csim::TransitVehicle const vehicle
+			: csim::transit_line_vehicles(line)
+		) {
+			zones.emplace_back(csim::transit_vehicle_data(vehicle).zone);
+		}
+	}
+	return zones;
+}
+
+// returns the color of a line, the same every frame
+static
+auto impl_app_line_color(u32 const index, u8 const alpha) -> ImU32
+{
+	srat::array<ImVec4, 6> const colors {{
+		ImVec4(0.95f, 0.45f, 0.35f, 1.0f), ImVec4(0.40f, 0.70f, 1.00f, 1.0f),
+		ImVec4(0.50f, 0.85f, 0.45f, 1.0f), ImVec4(0.95f, 0.80f, 0.30f, 1.0f),
+		ImVec4(0.75f, 0.55f, 1.00f, 1.0f), ImVec4(0.35f, 0.85f, 0.85f, 1.0f),
+	}};
+	ImVec4 const color = colors[index % colors.size()];
+	return IM_COL32(
+		static_cast<u8>(color.x * 255.0f),
+		static_cast<u8>(color.y * 255.0f),
+		static_cast<u8>(color.z * 255.0f),
+		alpha
+	);
+}
+
+// returns where a point in world tiles is drawn
+static
+auto impl_app_world_point(
+	csim::App const & app,
+	ImVec2 const origin,
+	f32 const cellSize,
+	f32v2 const world
+) -> ImVec2
+{
+	return origin + ImVec2(
+		world.x - static_cast<f32>(app.grid.worldOrigin.x),
+		world.y - static_cast<f32>(app.grid.worldOrigin.y)
+	) * cellSize;
+}
+
+// returns how solid a line looks, from 0 to 1, with one hanging over the
+//   viewed floor seen through
+static
+auto impl_app_line_opacity(
+	csim::App const & app,
+	csim::TransitLineCreateInfo const & info
+) -> f32
+{
+	i32 const level = csim::zone_level(info.zone);
+	if (level == app.viewLevel) { return 1.0f; }
+	bool const above = (
+		info.kind == csim::TransitKind::Suspended
+		&& level == app.viewLevel + 1
+	);
+	return above ? 0.3f : 0.0f;
+}
+
+// draws a suspended line's rails and, from below, its platforms
+static
+auto impl_app_world_rail_draw(
+	csim::App const & app,
+	csim::TransitLineCreateInfo const & info,
+	f32 const opacity,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- rails, along the middle of the cars
+	i32v2 const corner = csim::zone_world_origin(info.zone);
+	f32 const half = static_cast<f32>(csim::skTransitCarSize) * 0.5f;
+	ImU32 const rail = IM_COL32(170, 170, 180, opacity * 255.0f);
+	usize const length = info.route.size();
+	usize start = 0u;
+	for (usize at = 1u; at <= length; ++at) {
+		// straight stretches as a single line
+		i32v2 const before = info.route[at - 1u];
+		i32v2 const here = info.route[at % length];
+		i32v2 const after = info.route[(at + 1u) % length];
+		bool const straight = (
+			at < length
+			&& here.x - before.x == after.x - here.x
+			&& here.y - before.y == after.y - here.y
+		);
+		if (straight) { continue; }
+		auto const point = [&](i32v2 const tile) {
+			return impl_app_world_point(
+				app,
+				origin,
+				cellSize,
+				{
+					static_cast<f32>(corner.x + tile.x) + half,
+					static_cast<f32>(corner.y + tile.y) + half,
+				}
+			);
+		};
+		drawList->AddLine(point(info.route[start]), point(here), rail, 2.0f);
+		start = at % length;
+	}
+
+	// -- platforms
+	if (opacity >= 1.0f) { return; }
+	for (csim::TransitCall const & call : info.calls) {
+		i32bbox2 const bounds = csim::zone_region_bounds(call.platform);
+		auto const point = [&](i32v2 const tile) {
+			return impl_app_world_point(
+				app,
+				origin,
+				cellSize,
+				{
+					static_cast<f32>(corner.x + tile.x),
+					static_cast<f32>(corner.y + tile.y),
+				}
+			);
+		};
+		drawList->AddRectFilled(
+			point(bounds.min),
+			point(bounds.max + i32v2 { 1, 1 }),
+			IM_COL32(120, 120, 130, 60)
+		);
+	}
+}
+
+// draws the vehicles on the viewed floor, and those hanging over it
+static
+auto impl_app_world_vehicles_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	u32 index = 0u;
+	for (csim::TransitLine const line : csim::transit_lines()) {
+		// -- lines that can be seen
+		u32 const colorIndex = index;
+		index += 1u;
+		csim::TransitLineCreateInfo const & info = csim::transit_line_info(line);
+		f32 const opacity = impl_app_line_opacity(app, info);
+		if (opacity <= 0.0f) { continue; }
+		u8 const alpha = static_cast<u8>(opacity * 255.0f);
+		ImU32 const edge = impl_app_line_color(colorIndex, alpha);
+		if (info.kind == csim::TransitKind::Suspended) {
+			impl_app_world_rail_draw(
+				app,
+				info,
+				opacity,
+				drawList,
+				origin,
+				cellSize
+			);
+		}
+
+		// -- depot, at the start of the route
+		u32 parked = 0u;
+		for (
+			csim::TransitVehicle const vehicle
+			: csim::transit_line_vehicles(line)
+		) {
+			parked += csim::transit_vehicle_data(vehicle).parked ? 1u : 0u;
+		}
+		i32v2 const depot = csim::zone_world_origin(info.zone) + info.route[0];
+		f32 const size = static_cast<f32>(csim::skTransitCarSize);
+		ImVec2 const depotMin = impl_app_world_point(
+			app,
+			origin,
+			cellSize,
+			{ static_cast<f32>(depot.x), static_cast<f32>(depot.y) }
+		);
+		ImVec2 const depotMax = depotMin + ImVec2(size, size) * cellSize;
+		std::string const depotText = std::format("depot {}", parked);
+		drawList->AddRectFilled(
+			depotMin,
+			depotMax,
+			IM_COL32(40, 40, 50, alpha)
+		);
+		drawList->AddRect(depotMin, depotMax, edge, 0.0f, 0, 2.0f);
+		drawList->AddText(depotMin, edge, depotText.c_str());
+
+		// -- vehicles out on the line
+		for (
+			csim::TransitVehicle const vehicle
+			: csim::transit_line_vehicles(line)
+		) {
+			if (csim::transit_vehicle_data(vehicle).parked) { continue; }
+
+			// -- each car as a box turned the way it heads
+			for (u32 car = 0u; car < info.cars; ++car) {
+				csim::RenderTransitCar const place = (
+					csim::render_transit_car(vehicle, car, app.tickFraction)
+				);
+				if (place.hidden) { continue; }
+				f32 const half = size * 0.5f;
+				ImVec2 const middle = (
+					impl_app_world_point(app, origin, cellSize, place.middle)
+				);
+				ImVec2 const ahead = (
+					ImVec2(place.heading.x, place.heading.y) * (half * cellSize)
+				);
+				ImVec2 const side { -ahead.y, ahead.x };
+				ImVec2 const a = middle + ahead + side;
+				ImVec2 const b = middle + ahead - side;
+				ImVec2 const c = middle - ahead - side;
+				ImVec2 const d = middle - ahead + side;
+				drawList->AddQuadFilled(a, b, c, d, IM_COL32(25, 25, 32, alpha));
+				drawList->AddQuad(a, b, c, d, edge, 2.0f);
+
+				// -- front
+				if (car != 0u) { continue; }
+				drawList->AddLine(a, b, IM_COL32(255, 255, 200, alpha), 3.0f);
+			}
+		}
+	}
+}
+
+// draws the routes and stops on the viewed floor
+static
+auto impl_app_world_transit_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	u32 index = 0u;
+	for (csim::TransitLine const line : csim::transit_lines()) {
+		u32 const colorIndex = index;
+		index += 1u;
+		csim::TransitLineCreateInfo const & info = csim::transit_line_info(line);
+		if (impl_app_line_opacity(app, info) <= 0.0f) { continue; }
+
+		// -- route, through the middle of the cars
+		i32v2 const corner = csim::zone_world_origin(info.zone);
+		f32 const half = static_cast<f32>(csim::skTransitCarSize) * 0.5f;
+		auto const point = [&](i32v2 const at) {
+			return impl_app_world_point(
+				app,
+				origin,
+				cellSize,
+				{
+					static_cast<f32>(corner.x + at.x) + half,
+					static_cast<f32>(corner.y + at.y) + half,
+				}
+			);
+		};
+		usize const length = info.route.size();
+		usize start = 0u;
+		for (usize at = 1u; at <= length; ++at) {
+			// straight stretches as a single line
+			i32v2 const before = info.route[at - 1u];
+			i32v2 const here = info.route[at % length];
+			i32v2 const after = info.route[(at + 1u) % length];
+			bool const straight = (
+				at < length
+				&& here.x - before.x == after.x - here.x
+				&& here.y - before.y == after.y - here.y
+			);
+			if (straight) { continue; }
+			drawList->AddLine(
+				point(info.route[start]),
+				point(here),
+				impl_app_line_color(colorIndex, 160u),
+				3.0f
+			);
+			start = at % length;
+		}
+
+		// -- stops
+		for (csim::TransitCall const & call : info.calls) {
+			i32bbox2 const bounds = csim::zone_region_bounds(call.platform);
+			ImVec2 const min = impl_app_world_point(
+				app,
+				origin,
+				cellSize,
+				{
+					static_cast<f32>(corner.x + bounds.min.x),
+					static_cast<f32>(corner.y + bounds.min.y),
+				}
+			);
+			ImVec2 const max = impl_app_world_point(
+				app,
+				origin,
+				cellSize,
+				{
+					static_cast<f32>(corner.x + bounds.max.x + 1),
+					static_cast<f32>(corner.y + bounds.max.y + 1),
+				}
+			);
+			ImU32 const color = impl_app_line_color(colorIndex, 255u);
+			drawList->AddRectFilled(
+				min,
+				max,
+				impl_app_line_color(colorIndex, 50u)
+			);
+			drawList->AddRect(min, max, color, 0.0f, 0, 1.5f);
+			drawList->AddText(min, color, call.name.c_str());
+		}
+	}
+}
+
+// tints crosswalks red while traffic has them, green while people do
+static
+auto impl_app_world_crosswalks_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	for (csim::Crosswalk const crosswalk : csim::crosswalks()) {
+		csim::CrosswalkCreateInfo const & info = csim::crosswalk_info(crosswalk);
+		if (!impl_app_view_shows(app, info.zone)) { continue; }
+		i32v2 const cell = impl_app_view_cell(
+			app,
+			{ .zone = info.zone, .position = info.bounds.min }
+		);
+		i32v2 const extent = info.bounds.max - info.bounds.min;
+		ImVec2 const min = origin + ImVec2(
+			static_cast<f32>(cell.x),
+			static_cast<f32>(cell.y)
+		) * cellSize;
+		ImVec2 const size = ImVec2(
+			static_cast<f32>(extent.x + 1),
+			static_cast<f32>(extent.y + 1)
+		) * cellSize;
+		bool const locked = csim::crosswalk_locked(crosswalk);
+		drawList->AddRectFilled(
+			min,
+			min + size,
+			locked ? IM_COL32(255, 60, 60, 110) : IM_COL32(60, 255, 100, 40)
+		);
+	}
+}
+
+// draws the rides ahead of the selected character, stop by stop
+static
+auto impl_app_world_trip_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- its trip
+	if (!app.selected || !app.registry.valid(*app.selected)) { return; }
+	auto const * const transit = (
+		app.registry.try_get<csim::CharacterComponentTransit>(*app.selected)
+	);
+	if (!transit || transit->rides.empty()) { return; }
+	auto const middle = [&](csim::ZoneRegion const region) {
+		i32v2 const corner = (
+			csim::zone_world_origin(csim::zone_region_zone(region))
+		);
+		i32bbox2 const bounds = csim::zone_region_bounds(region);
+		return impl_app_world_point(
+			app,
+			origin,
+			cellSize,
+			{
+				static_cast<f32>(corner.x)
+					+ static_cast<f32>(bounds.min.x + bounds.max.x + 1) * 0.5f,
+				static_cast<f32>(corner.y)
+					+ static_cast<f32>(bounds.min.y + bounds.max.y + 1) * 0.5f,
+			}
+		);
+	};
+
+	// -- from where it is, over every stop, to where it is going
+	csim::RenderCharacterPlace const place = (
+		csim::render_character_place(
+			app.registry,
+			*app.selected,
+			app.tickFraction
+		)
+	);
+	bool const riding = csim::transit_vehicle_of_zone(place.zone).has_value();
+	ImU32 const walk = IM_COL32(120, 255, 255, 150);
+	ImU32 const ride = IM_COL32(120, 255, 255, 255);
+	ImVec2 from = impl_app_world_point(
+		app,
+		origin,
+		cellSize,
+		{ place.world.x + 0.5f, place.world.y + 0.5f }
+	);
+	bool first = true;
+	for (csim::TransitRide const & leg : transit->rides) {
+		csim::TransitLineCreateInfo const & info = (
+			csim::transit_line_info(leg.line)
+		);
+		ImVec2 const board = middle(info.calls[leg.boardCall].platform);
+		ImVec2 const alight = middle(info.calls[leg.alightCall].platform);
+		if (!first || !riding) {
+			drawList->AddLine(from, board, walk, 1.0f);
+			drawList->AddCircle(board, cellSize * 0.8f, ride, 0, 2.0f);
+			from = board;
+		}
+		drawList->AddLine(from, alight, ride, 3.0f);
+		drawList->AddCircleFilled(alight, cellSize * 0.5f, ride);
+		from = alight;
+		first = false;
+	}
+	if (!csim::zone_region_valid(transit->goal)) { return; }
+	drawList->AddLine(from, middle(transit->goal), walk, 1.0f);
+}
+
+// tints the tiles people spend the most time on, from blue to red
+static
+auto impl_app_world_heat_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	for (csim::Zone const zone : csim::scenario_zones(app.scenario)) {
+		// -- what was counted on this floor
+		if (!impl_app_view_shows(app, zone)) { continue; }
+		auto const found = app.heat.find(zone.id);
+		if (found == app.heat.end()) { continue; }
+		std::vector<u32> const & counts = found->second;
+		u32 const most = std::ranges::max(counts);
+		if (most == 0u) { continue; }
+		f32 const scale = std::log1p(static_cast<f32>(most));
+
+		// -- tint, on a log scale so that paths show up beside beds
+		u32v2 const dim = csim::zone_dim(zone);
+		for (u32 index = 0u; index < counts.size(); ++index) {
+			if (counts[index] == 0u) { continue; }
+			f32 const heat = std::log1p(static_cast<f32>(counts[index])) / scale;
+			i32v2 const cell = (
+				impl_app_view_cell(
+					app,
+					csim::ZonePosition {
+						.zone = zone,
+						.position = {
+							static_cast<i32>(index % dim.x),
+							static_cast<i32>(index / dim.x),
+						},
+					}
+				)
+			);
+			ImVec2 const min = origin + ImVec2(
+				static_cast<f32>(cell.x),
+				static_cast<f32>(cell.y)
+			) * cellSize;
+			drawList->AddRectFilled(
+				min,
+				min + ImVec2(cellSize, cellSize),
+				IM_COL32(
+					static_cast<u8>(heat * 255.0f),
+					40,
+					static_cast<u8>((1.0f - heat) * 255.0f),
+					static_cast<u8>(30.0f + heat * 130.0f)
+				)
+			);
+		}
+	}
+}
+
+// draws what each busy character is doing as small text below its tile
+static
+auto impl_app_world_activity_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	ImFont * const font = ImGui::GetFont();
+	f32 const textSize = cellSize * 0.6f;
+	auto const view = (
+		app.registry.view<csim::CharacterComponentActivity const>()
+	);
+	for (auto const [character, activity] : view.each()) {
+		std::string_view const text = csim::render_activity_text(activity.kind);
+		if (text.empty()) { continue; }
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, character)
+		);
+		if (!cell) { continue; }
+
+		// -- centred under the character's tile
+		ImVec2 const size = (
+			font->CalcTextSizeA(
+				textSize,
+				FLT_MAX,
+				0.0f,
+				text.data(),
+				text.data() + text.size()
+			)
+		);
+		ImVec2 const anchor = (
+			origin + ImVec2(cell->x + 0.5f, cell->y + 1.0f) * cellSize
+		);
+		drawList->AddText(
+			font,
+			textSize,
+			anchor - ImVec2(size.x * 0.5f, 0.0f),
+			IM_COL32(255, 210, 120, 255),
+			text.data(),
+			text.data() + text.size()
+		);
+	}
+}
+
+// how quickly arrows turn, higher is quicker
+static constexpr f32 skImplAppArrowTurnRate = 12.0f;
+
+// draws a small arrow on the edge of each character's tile, turning towards
+//   the way it faces
+static
+auto impl_app_world_facing_draw(
+	csim::App & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- share of the way arrows turn this frame, at any frame rate
+	f32 const turn = (
+		1.0f - std::exp(-skImplAppArrowTurnRate * ImGui::GetIO().DeltaTime)
+	);
+	auto const view = (
+		app.registry.view<csim::CharacterComponentFacing const>()
+	);
+	for (entt::entity const character : view) {
+		// -- turn towards the way it faces
+		f32v2 const facing = (
+			csim::render_character_facing(
+				app.registry,
+				character,
+				app.tickFraction
+			)
+		);
+		if (facing.x == 0.0f && facing.y == 0.0f) { continue; }
+		f32 const target = std::atan2(facing.y, facing.x);
+		auto const [arrow, isNew] = (
+			app.arrowAngles.try_emplace(character, target)
+		);
+		arrow->second = csim::render_angle_turn(arrow->second, target, turn);
+
+		// -- check if in view
+		std::optional<ImVec2> const cell = (
+			impl_app_view_character(app, character)
+		);
+		if (!cell) { continue; }
+
+		// -- unit direction and its perpendicular
+		f32 const angle = arrow->second;
+		ImVec2 const forward { std::cos(angle), std::sin(angle) };
+		ImVec2 const side { -forward.y, forward.x };
+
+		// -- triangle from just inside the tile edge to just past it
+		ImVec2 const center = (
+			origin + (*cell + ImVec2(0.5f, 0.5f)) * cellSize
+		);
+		ImVec2 const tip = center + forward * (cellSize * 0.6f);
+		ImVec2 const base = center + forward * (cellSize * 0.4f);
+		drawList->AddTriangleFilled(
+			tip,
+			base + side * (cellSize * 0.15f),
+			base - side * (cellSize * 0.15f),
+			IM_COL32(240, 240, 240, 230)
+		);
+	}
+}
+
+// returns what a level is called
+static
+auto impl_app_level_label(i32 const level) -> std::string
+{
+	if (level == 0) { return "ground"; }
+	if (level < 0) { return std::format("basement {}", -level); }
+	return std::format("floor {}", level);
+}
+
+// shows another floor, which lets go of a lock
+static
+auto impl_app_view_level_set(csim::App & app, i32 const level) -> void
+{
+	if (level == app.viewLevel) { return; }
+	app.viewLevel = level;
+	app.cameraLock.reset();
+}
+
+// picks the floor to view, from a drop down or with W and S
+static
+auto impl_app_world_floor_controls(
+	csim::App & app,
+	std::vector<csim::Zone> const & zones
+) -> void
+{
+	// -- floors there are
+	auto const [bottom, top] = (
+		std::ranges::minmax(zones, {}, csim::zone_level)
+	);
+	i32 const lowest = csim::zone_level(bottom);
+	i32 const highest = csim::zone_level(top);
+
+	// -- drop down, highest first
+	ImGui::SetNextItemWidth(220.0f);
+	std::string const viewing = impl_app_level_label(app.viewLevel);
+	if (ImGui::BeginCombo("##floor", viewing.c_str())) {
+		for (i32 level = highest; level >= lowest; --level) {
+			std::string const label = impl_app_level_label(level);
+			if (ImGui::Selectable(label.c_str(), level == app.viewLevel)) {
+				impl_app_view_level_set(app, level);
+			}
+		}
+		ImGui::EndCombo();
+	}
+
+	// -- keys
+	if (ImGui::GetIO().WantTextInput) { return; }
+	i32 const up = ImGui::IsKeyPressed(ImGuiKey_W, false) ? 1 : 0;
+	i32 const down = ImGui::IsKeyPressed(ImGuiKey_S, false) ? 1 : 0;
+	impl_app_view_level_set(
+		app,
+		std::clamp(app.viewLevel + up - down, lowest, highest)
+	);
+}
+
+// zoom limits of the world view
+static constexpr f32 skImplAppZoomMin = 0.05f;
+static constexpr f32 skImplAppZoomMax = 4.0f;
+
+static
+auto impl_app_character_label(
+	csim::App const & app,
+	entt::entity const character
+) -> std::string;
+
+static
+auto impl_app_whereabouts(
+	csim::App const & app,
+	entt::entity const character
+) -> std::string_view;
+
+static
+auto impl_app_shift_text(csim::WorkShift const & shift) -> std::string;
+
+// returns the size of a cell in the world view, in pixels
+static
+auto impl_app_view_cell_size(csim::App const & app) -> f32
+{
+	return ImGui::GetFontSize() * app.zoom;
+}
+
+// pans, zooms and follows characters within the current world view window
+// returns the new middle of the view, in cells
+static
+auto impl_app_world_camera(
+	csim::App & app,
+	ImVec2 const viewMiddle
+) -> ImVec2
+{
+	// -- start mid map
+	ImGuiIO const & io = ImGui::GetIO();
+	bool const hovered = ImGui::IsWindowHovered();
+	ImVec2 const mapSize {
+		static_cast<f32>(app.grid.dim.x),
+		static_cast<f32>(app.grid.dim.y),
+	};
+	ImVec2 center = app.cameraCenter.value_or(mapSize * 0.5f);
+
+	// -- pan with the right mouse button, which lets go of a lock
+	if (hovered && ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f)) {
+		center -= io.MouseDelta / impl_app_view_cell_size(app);
+		app.cameraLock.reset();
+	}
+
+	// -- zoom towards the cursor with the mouse wheel
+	if (hovered && io.MouseWheel != 0.0f) {
+		f32 const zoom = (
+			std::clamp(
+				app.zoom * std::pow(1.1f, io.MouseWheel),
+				skImplAppZoomMin,
+				skImplAppZoomMax
+			)
+		);
+		ImVec2 const cursor = io.MousePos - viewMiddle;
+		center += cursor / impl_app_view_cell_size(app);
+		app.zoom = zoom;
+		center -= cursor / impl_app_view_cell_size(app);
+	}
+
+	// -- keep some of the map in view
+	center.x = std::clamp(center.x, 0.0f, mapSize.x);
+	center.y = std::clamp(center.y, 0.0f, mapSize.y);
+
+	// -- center on a place, which lets go of a lock
+	if (app.cameraGoToPlace) {
+		csim::ZonePosition const place = *app.cameraGoToPlace;
+		app.cameraGoToPlace.reset();
+		app.cameraLock.reset();
+		app.viewLevel = csim::zone_level(place.zone);
+		i32v2 const cell = impl_app_view_cell(app, place);
+		return ImVec2(
+			static_cast<f32>(cell.x) + 0.5f,
+			static_cast<f32>(cell.y) + 0.5f
+		);
+	}
+
+	// -- center on a character
+	std::optional<entt::entity> const target = (
+		app.cameraGoTo ? app.cameraGoTo : app.cameraLock
+	);
+	app.cameraGoTo.reset();
+	if (!target || !app.registry.valid(*target)) { return center; }
+	csim::RenderCharacterPlace const place = (
+		csim::render_character_place(
+			app.registry,
+			*target,
+			app.tickFraction
+		)
+	);
+	app.viewLevel = csim::zone_level(place.zone);
+	std::optional<ImVec2> const cell = impl_app_view_character(app, *target);
+	if (!cell) { return center; }
+	return *cell + ImVec2(0.5f, 0.5f);
+}
+
+// pixels a cell must be for its glyph to be drawn, more so for bare floor
+static constexpr f32 skImplAppGlyphSizeMin = 6.0f;
+static constexpr f32 skImplAppFloorSizeMin = 10.0f;
+
+// draws a cell's glyph
+static
+auto impl_app_world_text_draw(
+	ImDrawList * const drawList,
+	ImVec2 const min,
+	f32 const cellSize,
+	csim::RenderCell const & cell
+) -> void
+{
+	// glyphs are ascii for now
+	ImVec2 const extent { cellSize, cellSize };
+	SRAT_ASSERT(cell.glyph < 0x80u);
+	ImFont * const font = ImGui::GetFont();
+	char const text[2] { static_cast<char>(cell.glyph), '\0' };
+	ImVec2 const textSize = (
+		font->CalcTextSizeA(cellSize, FLT_MAX, 0.0f, text)
+	);
+	drawList->AddText(
+		font,
+		cellSize,
+		min + (extent - textSize) * 0.5f,
+		impl_app_color(cell.foreground),
+		text
+	);
+}
+
+// draws a cell's glyph over its background
+static
+auto impl_app_world_glyph_draw(
+	ImDrawList * const drawList,
+	ImVec2 const min,
+	f32 const cellSize,
+	csim::RenderCell const & cell
+) -> void
+{
+	drawList->AddRectFilled(
+		min,
+		min + ImVec2(cellSize, cellSize),
+		impl_app_color(cell.background)
+	);
+	impl_app_world_text_draw(drawList, min, cellSize, cell);
+}
+
+// shows who a character is, in brief
+static
+auto impl_app_character_tooltip(
+	csim::App const & app,
+	entt::entity const character
+) -> void
+{
+	entt::registry const & registry = app.registry;
+	ImGui::BeginTooltip();
+
+	// -- name, and what it is up to
+	std::string const name = impl_app_character_label(app, character);
+	ImGui::TextUnformatted(name.c_str());
+	std::string const whereabouts { impl_app_whereabouts(app, character) };
+	ImGui::TextDisabled("%s", whereabouts.c_str());
+
+	// -- job and home
+	auto const * const job = (
+		registry.try_get<csim::CharacterComponentJob>(character)
+	);
+	if (job && csim::workplace_valid(job->workplace)) {
+		std::string const workplace {
+			csim::workplace_name(job->workplace)
+		};
+		std::string const shift = impl_app_shift_text(job->shift);
+		ImGui::Text("works at %s, %s", workplace.c_str(), shift.c_str());
+	}
+	auto const * const home = (
+		registry.try_get<csim::CharacterComponentHousehold>(character)
+	);
+	if (home && csim::household_valid(home->household)) {
+		std::string const household {
+			csim::household_name(home->household)
+		};
+		usize const count = csim::household_members(home->household).size();
+		ImGui::Text("lives at %s, %zu people", household.c_str(), count);
+	}
+
+	// -- faith, and anything odd
+	auto const * const faith = (
+		registry.try_get<csim::CharacterComponentFaith>(character)
+	);
+	if (faith && faith->faith != csim::Faith::None) {
+		std::string const text { csim::faith_name(faith->faith) };
+		ImGui::Text("faith: %s", text.c_str());
+	}
+	auto const * const burglar = (
+		registry.try_get<csim::CharacterComponentBurglar>(character)
+	);
+	if (burglar && burglar->stage != csim::BurglarStage::None) {
+		ImGui::TextUnformatted("burglar");
+	}
+	if (registry.all_of<csim::CharacterComponentStalker>(character)) {
+		ImGui::TextUnformatted("stalker");
+	}
+	ImGui::EndTooltip();
+}
+
 static
 auto impl_app_panel_world(csim::App & app) -> void
 {
@@ -203,14 +2842,42 @@ auto impl_app_panel_world(csim::App & app) -> void
 		ImGui::End();
 		return;
 	}
-	ImGui::SliderFloat("zoom", &app.zoom, 0.5f, 4.0f, "%.2f");
+	// -- floor and zoom
+	std::vector<csim::Zone> const zones = csim::scenario_zones(app.scenario);
+	ImGui::TextUnformatted("floor (W up, S down)");
+	ImGui::SameLine(240.0f);
+	ImGui::TextUnformatted("zoom");
+	impl_app_world_floor_controls(app, zones);
+	ImGui::SameLine(240.0f);
+	ImGui::SetNextItemWidth(160.0f);
+	ImGui::SliderFloat(
+		"##zoom",
+		&app.zoom,
+		skImplAppZoomMin,
+		skImplAppZoomMax,
+		"%.2f"
+	);
 
 	// -- compose
-	csim::render_cell_grid_compose(
-		app.grid,
-		csim::RenderCellGridComposeInfo {
-			.zone = app.scenario.zone,
+	// tiles never change, so only when the floor does
+	if (app.gridLevel != app.viewLevel) {
+		csim::render_cell_grid_compose(
+			app.grid,
+			csim::RenderCellGridComposeInfo {
+				.zones = { zones.data(), zones.size() },
+				.level = app.viewLevel,
+			}
+		);
+		app.gridLevel = app.viewLevel;
+	}
+	std::vector<csim::Zone> const occupied = impl_app_zones_occupied(app);
+	app.characters = csim::render_characters_compose(
+		csim::RenderCharactersComposeInfo {
+			.grid = app.grid,
+			.zones = { occupied.data(), occupied.size() },
+			.level = app.viewLevel,
 			.registry = app.registry,
+			.tickFraction = app.tickFraction,
 		}
 	);
 	csim::RenderCellGrid const & grid = app.grid;
@@ -220,113 +2887,332 @@ auto impl_app_panel_world(csim::App & app) -> void
 		"world-view",
 		ImVec2(0.0f, 0.0f),
 		ImGuiChildFlags_None,
-		ImGuiWindowFlags_HorizontalScrollbar
+		ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
 	);
-	f32 const cellSize = ImGui::GetFontSize() * app.zoom;
-	ImVec2 const cellExtent { cellSize, cellSize };
-	ImVec2 const origin = ImGui::GetCursorScreenPos();
 	ImDrawList * const drawList = ImGui::GetWindowDrawList();
-	ImFont * const font = ImGui::GetFont();
-	for (u32 y = 0u; y < grid.dim.y; ++y) {
-		for (u32 x = 0u; x < grid.dim.x; ++x) {
-			csim::RenderCell const & cell = grid.cells[y * grid.dim.x + x];
-			ImVec2 const cellIndex {
-				static_cast<f32>(x),
-				static_cast<f32>(y),
-			};
-			ImVec2 const min = origin + cellIndex * cellSize;
-			drawList->AddRectFilled(
-				min,
-				min + cellExtent,
-				impl_app_color(cell.background)
+
+	// -- camera
+	ImVec2 const viewMin = ImGui::GetCursorScreenPos();
+	ImVec2 const viewSize = ImGui::GetContentRegionAvail();
+	ImVec2 const viewMiddle = viewMin + viewSize * 0.5f;
+	ImVec2 const cameraCenter = impl_app_world_camera(app, viewMiddle);
+	app.cameraCenter = cameraCenter;
+
+	// -- where the first cell is, on a whole pixel so glyphs stay sharp
+	f32 const cellSize = impl_app_view_cell_size(app);
+	ImVec2 const cellExtent { cellSize, cellSize };
+	ImVec2 const exact = viewMiddle - cameraCenter * cellSize;
+	ImVec2 const origin { std::floor(exact.x), std::floor(exact.y) };
+
+	// -- visible cells
+	ImVec2 const visibleMin = (drawList->GetClipRectMin() - origin) / cellSize;
+	ImVec2 const visibleMax = (drawList->GetClipRectMax() - origin) / cellSize;
+	u32 const beginX = static_cast<u32>(std::max(visibleMin.x, 0.0f));
+	u32 const beginY = static_cast<u32>(std::max(visibleMin.y, 0.0f));
+	u32 const endX = (
+		std::min(
+			static_cast<u32>(std::max(visibleMax.x + 1.0f, 0.0f)),
+			grid.dim.x
+		)
+	);
+	u32 const endY = (
+		std::min(
+			static_cast<u32>(std::max(visibleMax.y + 1.0f, 0.0f)),
+			grid.dim.y
+		)
+	);
+	for (u32 y = beginY; y < endY; ++y) {
+		// -- backgrounds, with neighbours of the same color as one
+		csim::RenderCell const * const row = grid.cells.data() + y * grid.dim.x;
+		for (u32 x = beginX; x < endX;) {
+			ImU32 const color = impl_app_color(row[x].background);
+			u32 end = x + 1u;
+			while (
+				end < endX && impl_app_color(row[end].background) == color
+			) {
+				end += 1u;
+			}
+			if (row[x].background.a != 0u) {
+				ImVec2 const from { static_cast<f32>(x), static_cast<f32>(y) };
+				ImVec2 const to { static_cast<f32>(end), static_cast<f32>(y + 1u) };
+				drawList->AddRectFilled(
+					origin + from * cellSize,
+					origin + to * cellSize,
+					color
+				);
+			}
+			x = end;
+		}
+
+		// -- glyphs, as long as they can be made out
+		if (cellSize < skImplAppGlyphSizeMin) { continue; }
+		for (u32 x = beginX; x < endX; ++x) {
+			csim::RenderCell const & cell = row[x];
+			bool const plain = (
+				cell.glyph == U'.' && cellSize < skImplAppFloorSizeMin
 			);
-			// glyphs are ascii for now
-			SRAT_ASSERT(cell.glyph < 0x80u);
-			char const text[2] { static_cast<char>(cell.glyph), '\0' };
-			ImVec2 const textSize = (
-				font->CalcTextSizeA(cellSize, FLT_MAX, 0.0f, text)
-			);
-			drawList->AddText(
-				font,
+			if (cell.background.a == 0u || plain) { continue; }
+			ImVec2 const at { static_cast<f32>(x), static_cast<f32>(y) };
+			impl_app_world_text_draw(
+				drawList,
+				origin + at * cellSize,
 				cellSize,
-				min + (cellExtent - textSize) * 0.5f,
-				impl_app_color(cell.foreground),
-				text
+				cell
 			);
 		}
 	}
 
+	// -- vehicles, with everyone aboard on top
+	impl_app_world_vehicles_draw(app, drawList, origin, cellSize);
+
+	// -- characters
+	for (csim::RenderCharacter const & character : app.characters) {
+		ImVec2 const cellIndex { character.cell.x, character.cell.y };
+		impl_app_world_glyph_draw(
+			drawList,
+			origin + cellIndex * cellSize,
+			cellSize,
+			csim::RenderCell {
+				.glyph = character.glyph,
+				.foreground = character.foreground,
+				.background = character.background,
+			}
+		);
+	}
+
 	// -- selected character and its remaining path
 	if (app.selected && app.registry.valid(*app.selected)) {
-		auto const & position = (
-			app.registry.get<csim::CharacterComponentPosition>(*app.selected)
+		std::optional<ImVec2> const selectedCell = (
+			impl_app_view_character(app, *app.selected)
 		);
 		auto const & path = (
 			app.registry.get<csim::CharacterComponentPath>(*app.selected)
 		);
 		ImU32 const highlight = IM_COL32(250, 220, 90, 255);
-		auto const tileMin = [&](i32v2 const tile) {
+		auto const tileMin = [&](csim::ZonePosition const & tile) {
+			i32v2 const cell = impl_app_view_cell(app, tile);
 			return origin + ImVec2(
-				static_cast<f32>(tile.x),
-				static_cast<f32>(tile.y)
+				static_cast<f32>(cell.x),
+				static_cast<f32>(cell.y)
 			) * cellSize;
 		};
-		if (position.value.zone.id == app.scenario.zone.id) {
-			ImVec2 const min = tileMin(position.value.position);
+		if (selectedCell) {
+			ImVec2 const min = origin + *selectedCell * cellSize;
 			drawList->AddRect(min, min + cellExtent, highlight, 0.0f, 0, 2.0f);
 		}
+
+		// -- remaining path
 		for (usize step = path.cursor; step < path.steps.size(); ++step) {
+			if (!app.layers.selectedPath) { break; }
 			csim::ZonePosition const & next = path.steps[step];
-			if (next.zone.id != app.scenario.zone.id) { continue; }
-			ImVec2 const center = tileMin(next.position) + cellExtent * 0.5f;
+			if (!impl_app_view_shows(app, next.zone)) { continue; }
+			ImVec2 const center = tileMin(next) + cellExtent * 0.5f;
 			drawList->AddCircleFilled(center, cellSize * 0.12f, highlight);
 		}
+
+		// -- where the agenda takes it next, numbered in order
+		auto const * const agenda = (
+			app.registry.try_get<csim::CharacterComponentAgenda>(*app.selected)
+		);
+		if (agenda && app.layers.selectedAgenda) {
+			ImU32 const destination = IM_COL32(250, 220, 90, 160);
+			u32 number = 1u;
+			for (csim::CharacterAgendaEntry const & entry : agenda->entries()) {
+				csim::Zone const zone = csim::zone_region_zone(entry.region);
+				if (!impl_app_view_shows(app, zone)) {
+					number += 1u;
+					continue;
+				}
+				i32bbox2 const bounds = csim::zone_region_bounds(entry.region);
+				ImVec2 const min = tileMin({ zone, bounds.min });
+				ImVec2 const max = tileMin({ zone, bounds.max }) + cellExtent;
+				drawList->AddRect(min, max, destination, 0.0f, 0, 2.0f);
+				char const label[4] {
+					static_cast<char>('0' + std::min(number, 9u)),
+					'\0',
+				};
+				drawList->AddText(min + ImVec2(2.0f, 2.0f), destination, label);
+				number += 1u;
+			}
+		}
+
+		// -- characters the selected one can see
+		auto const * const perception = (
+			app.registry.try_get<csim::CharacterComponentPerception>(
+				*app.selected
+			)
+		);
+		if (perception && app.layers.selectedSight) {
+			ImU32 const seen = IM_COL32(90, 200, 250, 255);
+			for (entt::entity const other : perception->visibleCharacters()) {
+				std::optional<ImVec2> const otherCell = (
+					impl_app_view_character(app, other)
+				);
+				if (!otherCell) { continue; }
+				ImVec2 const min = origin + *otherCell * cellSize;
+				drawList->AddRect(min, min + cellExtent, seen, 0.0f, 0, 1.0f);
+			}
+		}
+	}
+
+	// -- layers, with recent speech on top
+	if (app.layers.transit) {
+		impl_app_world_transit_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.crosswalks) {
+		impl_app_world_crosswalks_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.selectedHearing) {
+		impl_app_world_hearing_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.selectedFeelings) {
+		impl_app_world_feelings_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.selectedTrip) {
+		impl_app_world_trip_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.heat) {
+		impl_app_world_heat_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.regions) {
+		impl_app_world_regions_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.conversations) {
+		impl_app_world_conversation_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.facing) {
+		impl_app_world_facing_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.selectedKnown) {
+		impl_app_world_known_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.selectedEvent) {
+		impl_app_world_event_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.activities) {
+		impl_app_world_activity_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.speech) {
+		impl_app_world_bubbles_draw(app, drawList, origin, cellSize);
+		impl_app_world_speech_draw(app, drawList, origin, cellSize);
+	}
+
+	if (app.layers.stalking) {
+		impl_app_world_stalking_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.watching) {
+		impl_app_world_watching_draw(app, drawList, origin, cellSize);
+	}
+	if (app.layers.selectedSenses) {
+		impl_app_world_senses_draw(app, drawList, origin, cellSize);
 	}
 
 	// -- hover and select
 	ImGui::InvisibleButton(
 		"world-canvas",
-		ImVec2(
-			static_cast<f32>(grid.dim.x) * cellSize,
-			static_cast<f32>(grid.dim.y) * cellSize
-		)
+		ImVec2(std::max(viewSize.x, 1.0f), std::max(viewSize.y, 1.0f))
 	);
 	if (ImGui::IsItemHovered()) {
 		ImVec2 const local = (ImGui::GetMousePos() - origin) / cellSize;
-		i32v2 const tile {
-			static_cast<i32>(local.x),
-			static_cast<i32>(local.y),
+		i32v2 const cell {
+			static_cast<i32>(std::floor(local.x)),
+			static_cast<i32>(std::floor(local.y)),
 		};
-		csim::Occupant const occupant = (
-			csim::zone_occupant(app.scenario.zone, tile)
+		std::optional<csim::ZonePosition> const picked = (
+			impl_app_view_pick(app, cell)
 		);
-		if (csim::zone_contains(app.scenario.zone, tile)) {
+		std::optional<entt::entity> const character = (
+			impl_app_view_pick_character(app, local)
+		);
+		if (character) { impl_app_character_tooltip(app, *character); }
+		if (picked && !character) {
 			csim::Tile const tileData = (
-				csim::zone_tile(app.scenario.zone, tile)
+				csim::zone_tile(picked->zone, picked->position)
 			);
+			std::string const zoneName { csim::zone_name(picked->zone) };
 			ImGui::BeginTooltip();
-			ImGui::Text("tile %d %d", tile.x, tile.y);
+			ImGui::Text(
+				"%s, tile %d %d",
+				zoneName.c_str(),
+				picked->position.x,
+				picked->position.y
+			);
 			impl_app_text_enum("kind", tileData.kind);
 			impl_app_text_enum("material", tileData.material);
 			impl_app_text_enum("height", tileData.height);
-			if (occupant != csim::skOccupantSentinel) {
-				ImGui::Text("occupant %u", occupant.entity);
-			}
 			ImGui::EndTooltip();
 		}
-		if (ImGui::IsItemClicked()) {
-			app.selected.reset();
-			entt::entity const entity { occupant.entity };
-			bool const isCharacter = (
-				occupant != csim::skOccupantSentinel
-				&& app.registry.valid(entity)
-				&& app.registry.all_of<csim::CharacterComponentPosition>(entity)
-			);
-			if (isCharacter) { app.selected = entity; }
-		}
+		if (ImGui::IsItemClicked()) { app.selected = character; }
 	}
 
 	ImGui::EndChild();
+	ImGui::End();
+}
+
+static
+auto impl_app_panel_perf(csim::App const & app) -> void
+{
+	if (!ImGui::Begin("Perf")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- totals
+	f64 total = 0.0;
+	for (f64 const milliseconds : app.perfSystemMilliseconds) {
+		total += milliseconds;
+	}
+	f64 const target = (
+		app.paused ? 0.0 : static_cast<f64>(skImplAppSpeeds[app.speedIndex])
+	);
+	ImGui::Text(
+		"ticks per second %.1f of %.0f",
+		app.perfTicksPerSecond,
+		target
+	);
+	ImGui::Text(
+		"frame %.1f ms: %.1f on ticks, up to %.1f on the rest",
+		1000.0 / static_cast<f64>(ImGui::GetIO().Framerate),
+		app.frameTickMilliseconds,
+		app.frameOtherMilliseconds
+	);
+	f64 const ceiling = total > 0.0 ? 1000.0 / total : 0.0;
+	ImGui::Text(
+		"tick %.3f ms, at most %.0f ticks per second",
+		total,
+		ceiling
+	);
+	usize const characterCount = (
+		app.registry.view<csim::CharacterComponentPosition const>().size()
+	);
+	ImGui::Text("characters %zu", characterCount);
+
+	// -- one row per system
+	if (ImGui::BeginTable("perf", 3, skImplAppTableFlags)) {
+		ImGui::TableSetupColumn("system");
+		ImGui::TableSetupColumn("ms per tick");
+		ImGui::TableSetupColumn("share");
+		ImGui::TableHeadersRow();
+		u32 const count = csim::schedule_system_count(app.schedule);
+		for (u32 index = 0u; index < count; ++index) {
+			f64 const milliseconds = app.perfSystemMilliseconds[index];
+			std::string_view const name = (
+				csim::schedule_system_name(app.schedule, index)
+			);
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(name.data(), name.data() + name.size());
+			ImGui::TableNextColumn();
+			ImGui::Text("%.4f", milliseconds);
+			ImGui::TableNextColumn();
+			f32 const share = (
+				total > 0.0 ? static_cast<f32>(milliseconds / total) : 0.0f
+			);
+			ImGui::ProgressBar(share, ImVec2(-1.0f, 0.0f));
+		}
+		ImGui::EndTable();
+	}
+
 	ImGui::End();
 }
 
@@ -388,6 +3274,828 @@ auto impl_app_panel_systems(csim::App & app) -> void
 	ImGui::End();
 }
 
+// button selecting the entity when it is valid, plain text otherwise
+static
+auto impl_app_entity_button(
+	csim::App & app,
+	entt::entity const entity,
+	std::optional<entt::entity> & select
+) -> void
+{
+	if (entity == entt::null) {
+		ImGui::TextDisabled("-");
+		return;
+	}
+	ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
+	char label[16];
+	std::snprintf(label, sizeof(label), "%u", entt::to_integral(entity));
+	if (app.registry.valid(entity) && ImGui::SmallButton(label)) {
+		select = entity;
+	}
+	ImGui::PopID();
+}
+
+// returns the shift's hours as text, such as "09:00-17:00"
+static
+auto impl_app_shift_text(csim::WorkShift const & shift) -> std::string
+{
+	csim::CalendarDate const start = csim::calendar_date({ shift.start.ticks });
+	csim::CalendarDate const end = (
+		csim::calendar_date({ shift.start.ticks + shift.length.ticks })
+	);
+	return std::format(
+		"{:02}:{:02}-{:02}:{:02}",
+		start.hour,
+		start.minute,
+		end.hour,
+		end.minute
+	);
+}
+
+static
+auto impl_app_panel_workplaces(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Workplaces")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- one row per workplace
+	std::optional<entt::entity> select;
+	if (ImGui::BeginTable("workplaces", 3, skImplAppTableFlags)) {
+		ImGui::TableSetupColumn("workplace");
+		ImGui::TableSetupColumn("workers");
+		ImGui::TableSetupColumn("working now");
+		ImGui::TableHeadersRow();
+		for (csim::Workplace const workplace : csim::workplaces()) {
+			// -- count who is at work
+			srat::slice<entt::entity const> const workers = (
+				csim::workplace_workers(workplace)
+			);
+			usize working = 0u;
+			for (entt::entity const worker : workers) {
+				auto const * const activity = (
+					app.registry.try_get<csim::CharacterComponentActivity>(worker)
+				);
+				bool const atWork = (
+					activity
+					&& activity->kind == csim::CharacterActivityKind::Working
+				);
+				working += atWork ? 1u : 0u;
+			}
+
+			// -- columns
+			ImGui::TableNextRow();
+			ImGui::PushID(static_cast<int>(workplace.id));
+			ImGui::TableNextColumn();
+			std::string const name { csim::workplace_name(workplace) };
+			ImGui::TextUnformatted(name.c_str());
+			ImGui::TableNextColumn();
+			ImGui::Text("%zu", workers.size());
+			ImGui::TableNextColumn();
+			ImGui::Text("%zu", working);
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+
+	// -- workers of each workplace, by shift
+	for (csim::Workplace const workplace : csim::workplaces()) {
+		std::string const name { csim::workplace_name(workplace) };
+		ImGui::PushID(static_cast<int>(workplace.id));
+		if (ImGui::CollapsingHeader(name.c_str())) {
+			srat::slice<entt::entity const> const workers = (
+				csim::workplace_workers(workplace)
+			);
+
+			// -- each desk area, with how many of its workers are there
+			for (
+				csim::WorldSiteArea const & area
+				: csim::world_site_areas(csim::workplace_site(workplace))
+			) {
+				if (area.role != csim::WorldSiteAreaRole::Desks) { continue; }
+				usize assigned = 0u;
+				usize present = 0u;
+				for (entt::entity const worker : workers) {
+					auto const & job = (
+						app.registry.get<csim::CharacterComponentJob>(worker)
+					);
+					if (!(job.desks == area.region)) { continue; }
+					assigned += 1u;
+					csim::ZonePosition const position = (
+						app.registry.get<csim::CharacterComponentPosition>(worker)
+						.value
+					);
+					bool const there = (
+						csim::zone_region_contains(area.region, position)
+					);
+					present += there ? 1u : 0u;
+				}
+				std::string_view const areaName = (
+					csim::zone_region_name(area.region)
+				);
+				ImGui::Text(
+					"%.*s: %zu of %zu there",
+					static_cast<int>(areaName.size()),
+					areaName.data(),
+					present,
+					assigned
+				);
+			}
+
+			// -- every worker and their shift
+			if (ImGui::TreeNode("workers")) {
+				for (entt::entity const worker : workers) {
+					auto const & job = (
+						app.registry.get<csim::CharacterComponentJob>(worker)
+					);
+					impl_app_entity_button(app, worker, select);
+					ImGui::SameLine();
+					std::string const shift = impl_app_shift_text(job.shift);
+					ImGui::TextUnformatted(shift.c_str());
+				}
+				ImGui::TreePop();
+			}
+		}
+		ImGui::PopID();
+	}
+	if (select) { app.selected = select; }
+
+	ImGui::End();
+}
+
+// returns a moment as text, such as "day 3 09:41"
+static
+auto impl_app_time_text(csim::CalendarTimestamp const time) -> std::string
+{
+	csim::CalendarDate const date = csim::calendar_date(time);
+	return std::format(
+		"day {} {:02}:{:02}",
+		csim::calendar_day_index(time),
+		date.hour,
+		date.minute
+	);
+}
+
+// returns the character's real name
+static
+auto impl_app_character_label(
+	csim::App const & app,
+	entt::entity const character
+) -> std::string
+{
+	auto const * const name = (
+		app.registry.valid(character)
+		? app.registry.try_get<csim::CharacterComponentName>(character)
+		: nullptr
+	);
+	if (name) { return csim::character_name_text(name->value); }
+	return std::format("entity {}", entt::to_integral(character));
+}
+
+// returns where something happened as text, such as " at square", empty when
+//   it was nowhere in particular
+static
+auto impl_app_site_text(
+	std::optional<csim::WorldSite> const site
+) -> std::string
+{
+	if (!site || !csim::world_site_valid(*site)) { return {}; }
+	return std::format(" at {}", csim::world_site_name(*site));
+}
+
+// returns a fact as text, such as "WorksAt office 1 (3 days)"
+static
+auto impl_app_fact_text(csim::MemoryFact const & fact) -> std::string
+{
+	return std::format(
+		"{} {} ({} days)",
+		csim::enum_name(fact.kind),
+		csim::world_site_name(fact.site),
+		fact.days
+	);
+}
+
+// lists every trait, those not known greyed out
+static
+auto impl_app_traits_list(csim::CharacterTraits const & traits) -> void
+{
+	ImGui::TextWrapped("%s", csim::render_traits_text(traits).c_str());
+	ImGui::Text("%u of %u traits", traits.count(), csim::skCharacterTraitCount);
+	for (u32 index = 0u; index < csim::skCharacterTraitCount; ++index) {
+		auto const trait = static_cast<csim::CharacterTrait>(index);
+		std::string const name { csim::enum_name(trait) };
+		std::string const value {
+			csim::character_trait_value_name(trait, traits.get(trait))
+		};
+		if (traits.get(trait) == 0u) {
+			ImGui::TextDisabled("%s: ?", name.c_str());
+		} else {
+			ImGui::Text("%s: %s", name.c_str(), value.c_str());
+		}
+	}
+}
+
+// shows what is known of someone's appearance, only the cues observed
+static
+auto impl_app_persona_appearance(
+	csim::MemoryPersonaData const & data
+) -> void
+{
+	auto const has = [&](csim::MemoryPersonaCue const cue) {
+		return (data.cues & static_cast<u8>(cue)) != 0u;
+	};
+	csim::CharacterAppearance const & seen = data.appearance;
+	if (has(csim::MemoryPersonaCue::Face)) {
+		ImGui::Text("face %04x", seen.face);
+	}
+	if (has(csim::MemoryPersonaCue::Voice)) {
+		ImGui::Text("voice %04x", seen.voice);
+	}
+	impl_app_traits_list(seen.traits);
+}
+
+// a tree node for one person the character knows, holding everything it
+//   knows about them
+static
+auto impl_app_memory_persona_node(
+	csim::App & app,
+	csim::CharacterComponentMemory const & memory,
+	csim::MemoryPersona const persona,
+	std::optional<entt::entity> & select
+) -> void
+{
+	// -- header
+	csim::MemoryPersonaTable const & table = memory.personas();
+	csim::MemoryPersonaData const & data = table.data(persona);
+	std::optional<csim::MemoryExchange> const exchange = (
+		memory.exchangeWith(persona)
+	);
+	std::string const header = (
+		std::format(
+			"{}  familiar {}%  talked {}###persona{}",
+			csim::render_memory_persona_text(table, persona),
+			csim::memory_persona_familiarity_percent(data.familiarity),
+			exchange ? exchange->count : 0u,
+			persona.index
+		)
+	);
+	if (!ImGui::TreeNode(header.c_str())) { return; }
+
+	// -- who they are believed to be, and when last seen
+	ImGui::TextUnformatted("believed to be");
+	ImGui::SameLine();
+	impl_app_entity_button(app, data.believed, select);
+	csim::CalendarDate const seen = csim::calendar_date(data.lastSeen);
+	ImGui::Text(
+		"last seen day %llu %02u:%02u",
+		static_cast<unsigned long long>(csim::calendar_day_index(data.lastSeen)),
+		seen.hour,
+		seen.minute
+	);
+	ImGui::Text("familiarity %u", data.familiarity);
+
+	// -- appearance as remembered
+	if (ImGui::TreeNode("appearance")) {
+		impl_app_persona_appearance(data);
+		ImGui::TreePop();
+	}
+
+	// -- talking
+	if (exchange) {
+		csim::CalendarDate const last = csim::calendar_date(exchange->last);
+		ImGui::Text(
+			"talked %u times, last %02u:%02u",
+			exchange->count,
+			last.hour,
+			last.minute
+		);
+	}
+
+	// -- places and facts
+	std::vector<csim::MemorySighting> const sightings = (
+		memory.sightingsOf(persona)
+	);
+	if (!sightings.empty() && ImGui::TreeNode("seen at")) {
+		for (csim::MemorySighting const & sighting : sightings) {
+			std::string_view const place = (
+				csim::world_site_name(sighting.site)
+			);
+			ImGui::Text(
+				"%.*s, %u days",
+				static_cast<int>(place.size()),
+				place.data(),
+				sighting.days
+			);
+		}
+		ImGui::TreePop();
+	}
+	for (csim::MemoryFact const & fact : memory.factsAbout(persona)) {
+		std::string const text = impl_app_fact_text(fact);
+		ImGui::BulletText("%s", text.c_str());
+	}
+	ImGui::TreePop();
+}
+
+// a tree node for something the character was told, holding who told it
+static
+auto impl_app_memory_hearsay_node(
+	csim::App & app,
+	csim::CharacterComponentMemory const & memory,
+	csim::MemoryHearsay const & hearsay,
+	std::optional<entt::entity> & select
+) -> void
+{
+	// -- header
+	csim::MemoryPersonaTable const & table = memory.personas();
+	std::string const header = (
+		std::format(
+			"{} {}{}  {}% sure",
+			impl_app_time_text(hearsay.claim.timestamp),
+			csim::render_memory_claim_text(hearsay.claim, table),
+			impl_app_site_text(hearsay.claim.site),
+			hearsay.confidence
+		)
+	);
+	bool const open = ImGui::TreeNode("hearsay", "%s", header.c_str());
+	if (ImGui::IsItemClicked()) { app.selectedEvent = hearsay.event; }
+	if (!open) { return; }
+
+	// -- who told it
+	for (csim::MemoryHearsaySource const & source : hearsay.sources) {
+		std::string const text = (
+			std::format(
+				"told by {}, {}",
+				csim::render_memory_persona_text(table, source.persona),
+				impl_app_time_text(source.timestamp)
+			)
+		);
+		impl_app_entity_button(app, source.entity, select);
+		ImGui::SameLine();
+		ImGui::TextUnformatted(text.c_str());
+	}
+	ImGui::TreePop();
+}
+
+// a tree node for a tie between two people, holding why it is how it is
+static
+auto impl_app_memory_tie_node(
+	csim::CharacterComponentMemory const & memory,
+	csim::MemoryTie const & tie
+) -> void
+{
+	// -- header, green for liking and red for disliking
+	csim::MemoryPersonaTable const & table = memory.personas();
+	std::string const from = (
+		tie.from == csim::skMemoryPersonaSelf
+		? std::string {}
+		: csim::render_memory_persona_text(table, tie.from) + " "
+	);
+	std::string const header = (
+		std::format(
+			"{}{} {}  {:+}",
+			from,
+			csim::render_memory_tie_text(tie.kind, tie.strength),
+			csim::render_memory_subject_text(table, tie.to),
+			tie.strength
+		)
+	);
+	ImVec4 const color = (
+		tie.kind == csim::MemoryTieKind::Irritation
+		? ImVec4(1.0f, 0.7f, 0.3f, 1.0f)
+		: tie.strength >= 0
+		? ImVec4(0.5f, 1.0f, 0.6f, 1.0f)
+		: ImVec4(1.0f, 0.45f, 0.4f, 1.0f)
+	);
+	ImGui::PushID(static_cast<int>(tie.from.index));
+	ImGui::PushID(static_cast<int>(tie.to.persona.index));
+	ImGui::PushID(static_cast<int>(tie.to.id));
+	ImGui::PushID(static_cast<int>(tie.kind));
+	ImGui::PushStyleColor(ImGuiCol_Text, color);
+	bool const open = ImGui::TreeNode("tie", "%s", header.c_str());
+	ImGui::PopStyleColor();
+
+	// -- why, latest first
+	for (u32 index = tie.reasonCount; open && index > 0u; --index) {
+		csim::MemoryTieReason const & reason = tie.reasons[index - 1u];
+		bool const toFace = (
+			reason.action == csim::MemoryAction::Opinion
+			&& csim::MemorySubject { reason.source } == tie.to
+		);
+		std::string const text = (
+			std::format(
+				"{:+} {}, {}",
+				reason.change,
+				(
+					toFace
+					? std::string { "said what they think of me" }
+					: csim::render_memory_reason_text(reason, table)
+				),
+				impl_app_time_text(reason.timestamp)
+			)
+		);
+		ImGui::BulletText("%s", text.c_str());
+	}
+	if (open) { ImGui::TreePop(); }
+	ImGui::PopID();
+	ImGui::PopID();
+	ImGui::PopID();
+	ImGui::PopID();
+}
+
+// shows what everyone else really feels about the character
+static
+auto impl_app_character_reputation(
+	csim::App const & app,
+	entt::entity const character,
+	std::optional<entt::entity> & select
+) -> void
+{
+	if (!ImGui::TreeNode("what others feel")) { return; }
+
+	// -- everyone who knows them
+	struct Feeling { entt::entity who; i32 strength; };
+	std::vector<Feeling> feelings {};
+	auto const view = app.registry.view<csim::CharacterComponentMemory const>();
+	for (auto const [other, memory] : view.each()) {
+		std::optional<csim::MemoryPersona> const persona = (
+			memory.personas().believedPersona(character)
+		);
+		i32 const strength = persona ? memory.liking(*persona) : 0;
+		if (strength == 0) { continue; }
+		feelings.emplace_back(Feeling { .who = other, .strength = strength });
+	}
+	std::ranges::stable_sort(
+		feelings,
+		std::greater {},
+		[](Feeling const & feeling) { return std::abs(feeling.strength); }
+	);
+	if (feelings.empty()) { ImGui::TextDisabled("nobody cares"); }
+
+	// -- strongest first
+	for (Feeling const & feeling : feelings) {
+		std::string const name = impl_app_character_label(app, feeling.who);
+		ImGui::PushID(static_cast<int>(entt::to_integral(feeling.who)));
+		if (ImGui::SmallButton(name.c_str())) { select = feeling.who; }
+		ImGui::SameLine();
+		ImGui::TextColored(
+			feeling.strength >= 0
+				? ImVec4(0.5f, 1.0f, 0.6f, 1.0f)
+				: ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
+			"%+d",
+			feeling.strength
+		);
+		ImGui::PopID();
+	}
+	ImGui::TreePop();
+}
+
+// draws where a character was, what it expects of those close to it, and what
+//   it keeps from others
+static
+auto impl_app_memory_whereabouts(
+	csim::CharacterComponentMemory const & memory
+) -> void
+{
+	csim::MemoryWhereabouts const & whereabouts = memory.whereabouts();
+	csim::MemoryPersonaTable const & table = memory.personas();
+	auto const place = [&](std::optional<csim::WorldSite> const site) {
+		return (
+			site
+			? csim::render_memory_subject_text(table, *site)
+			: std::string { "out and about" }
+		);
+	};
+
+	// -- diary, latest first
+	if (ImGui::TreeNode("diary")) {
+		srat::slice<csim::MemoryStay const> const stays = whereabouts.own();
+		for (usize index = stays.size(); index > 0u; --index) {
+			csim::MemoryStay const & stay = stays[index - 1u];
+			std::string const text = std::format(
+				"{} - {} {}",
+				impl_app_time_text(stay.from),
+				impl_app_time_text(stay.to),
+				place(stay.site)
+			);
+			ImGui::BulletText("%s", text.c_str());
+		}
+		ImGui::TreePop();
+	}
+
+	// -- those closest
+	std::string const closeLabel = (
+		std::format("close to ({})###close", whereabouts.close().size())
+	);
+	srat::array<char const *, csim::skMemoryDayParts> const parts {{
+		"nights", "mornings", "afternoons", "evenings",
+	}};
+	if (ImGui::TreeNode(closeLabel.c_str())) {
+		for (csim::MemoryPersona const persona : whereabouts.close()) {
+			std::string const name = (
+				csim::render_memory_persona_text(table, persona)
+			);
+			ImGui::PushID(static_cast<int>(persona.index));
+			if (ImGui::TreeNode(name.c_str())) {
+				for (csim::MemoryRoutine const & routine : whereabouts.routines()) {
+					if (routine.persona != persona) { continue; }
+					std::string const text = std::format(
+						"{} {}: {} ({}x)",
+						csim::calendar_weekday_name(routine.weekday),
+						parts[routine.part],
+						place(routine.site),
+						routine.days
+					);
+					ImGui::BulletText("%s", text.c_str());
+				}
+				ImGui::TreePop();
+			}
+			ImGui::PopID();
+		}
+		ImGui::TreePop();
+	}
+
+	// -- secrets, and what was made up
+	std::string const secretsLabel = std::format(
+		"secrets ({})###secrets",
+		whereabouts.secrets().size()
+	);
+	if (ImGui::TreeNode(secretsLabel.c_str())) {
+		for (csim::MemorySecret const & secret : whereabouts.secrets()) {
+			bool const everyone = (
+				secret.hiddenFrom == csim::skMemoryPersonaSentinel
+			);
+			std::string const text = std::format(
+				"{} {}, kept from {}",
+				impl_app_time_text(secret.from),
+				csim::enum_name(secret.kind),
+				(
+					everyone
+					? std::string { "everyone" }
+					: csim::render_memory_persona_text(table, secret.hiddenFrom)
+				)
+			);
+			ImGui::BulletText("%s", text.c_str());
+		}
+		for (csim::MemoryLie const & lie : whereabouts.lies()) {
+			std::string const text = std::format(
+				"{} claims to have been {}",
+				impl_app_time_text(lie.at),
+				place(lie.site)
+			);
+			ImGui::BulletText("%s", text.c_str());
+		}
+		ImGui::TreePop();
+	}
+
+	// -- wondering about
+	std::string const wondersLabel = std::format(
+		"wonders about ({})###wonders",
+		whereabouts.inquiries().size()
+	);
+	if (ImGui::TreeNode(wondersLabel.c_str())) {
+		for (csim::MemoryInquiry const & inquiry : whereabouts.inquiries()) {
+			std::string const text = std::format(
+				"{} at {}, {}% sure it's a lie",
+				csim::render_memory_persona_text(table, inquiry.persona),
+				impl_app_time_text(inquiry.at),
+				memory.distrust(inquiry.persona)
+			);
+			ImGui::BulletText("%s", text.c_str());
+		}
+		ImGui::TreePop();
+	}
+}
+
+// shows everything a character remembers, as a tree to dig into
+static
+auto impl_app_character_memory(
+	csim::App & app,
+	csim::CharacterComponentMemory const & memory,
+	std::optional<entt::entity> & select
+) -> void
+{
+	// -- people, most familiar first
+	csim::MemoryPersonaTable const & table = memory.personas();
+	std::vector<csim::MemoryPersona> personas = table.personas();
+	std::ranges::sort(
+		personas,
+		std::greater {},
+		[&](csim::MemoryPersona const persona) {
+			return table.data(persona).familiarity;
+		}
+	);
+	ImGui::SeparatorText("memory");
+	std::string const peopleLabel = (
+		std::format(
+			"people ({})###people",
+			personas.size()
+		)
+	);
+	if (ImGui::TreeNode(peopleLabel.c_str())) {
+		for (csim::MemoryPersona const persona : personas) {
+			impl_app_memory_persona_node(app, memory, persona, select);
+		}
+		ImGui::TreePop();
+	}
+
+	// -- in view right now
+	std::string const viewLabel = (
+		std::format(
+			"in view ({})###in-view",
+			memory.inView().size()
+		)
+	);
+	if (ImGui::TreeNode(viewLabel.c_str())) {
+		for (csim::MemoryInView const & seen : memory.inView()) {
+			ImGui::PushID(static_cast<int>(entt::to_integral(seen.entity)));
+			impl_app_entity_button(app, seen.entity, select);
+			ImGui::SameLine();
+			std::string const label = (
+				csim::render_memory_persona_text(table, seen.persona)
+			);
+			ImGui::TextUnformatted(label.c_str());
+			ImGui::PopID();
+		}
+		ImGui::TreePop();
+	}
+
+	// -- events seen, newest first, each selecting the event
+	srat::slice<csim::MemoryEpisode const> const episodes = memory.episodes();
+	std::string const sawLabel = std::format("saw ({})###saw", episodes.size());
+	if (ImGui::TreeNode(sawLabel.c_str())) {
+		for (usize index = episodes.size(); index > 0u; --index) {
+			csim::MemoryEpisode const & episode = episodes[index - 1u];
+			std::string const text = (
+				std::format(
+					"{} {}{}",
+					impl_app_time_text(episode.claim.timestamp),
+					csim::render_memory_claim_text(episode.claim, table),
+					impl_app_site_text(episode.claim.site)
+				)
+			);
+			ImGui::PushID(static_cast<int>(index));
+			bool const isSelected = episode.event == app.selectedEvent;
+			if (ImGui::Selectable(text.c_str(), isSelected)) {
+				app.selectedEvent = episode.event;
+			}
+			ImGui::PopID();
+		}
+		ImGui::TreePop();
+	}
+
+	// -- things told, newest first, each selecting the event
+	srat::slice<csim::MemoryHearsay const> const told = memory.hearsay();
+	std::string const heardLabel = (
+		std::format(
+			"heard ({})###heard",
+			told.size()
+		)
+	);
+	if (ImGui::TreeNode(heardLabel.c_str())) {
+		for (usize index = told.size(); index > 0u; --index) {
+			ImGui::PushID(static_cast<int>(index));
+			impl_app_memory_hearsay_node(app, memory, told[index - 1u], select);
+			ImGui::PopID();
+		}
+		ImGui::TreePop();
+	}
+
+	// -- feelings, strongest first, and what others are believed to feel
+	std::vector<csim::MemoryTie> feelings {};
+	std::vector<csim::MemoryTie> beliefs {};
+	for (csim::MemoryTie const & tie : memory.ties().ties()) {
+		bool const own = tie.from == csim::skMemoryPersonaSelf;
+		(own ? feelings : beliefs).emplace_back(tie);
+	}
+	auto const strength = [](csim::MemoryTie const & tie) {
+		return std::abs(static_cast<i32>(tie.strength));
+	};
+	std::ranges::stable_sort(feelings, std::greater {}, strength);
+	std::ranges::stable_sort(beliefs, std::greater {}, strength);
+	std::string const feelsLabel = (
+		std::format("feels ({})###feels", feelings.size())
+	);
+	if (ImGui::TreeNode(feelsLabel.c_str())) {
+		for (csim::MemoryTie const & tie : feelings) {
+			impl_app_memory_tie_node(memory, tie);
+		}
+		ImGui::TreePop();
+	}
+	std::string const believesLabel = (
+		std::format("believes of others ({})###believes", beliefs.size())
+	);
+	if (ImGui::TreeNode(believesLabel.c_str())) {
+		for (csim::MemoryTie const & tie : beliefs) {
+			impl_app_memory_tie_node(memory, tie);
+		}
+		ImGui::TreePop();
+	}
+
+	// -- where it was, where others tend to be, and what it keeps quiet
+	impl_app_memory_whereabouts(memory);
+
+	// -- everything believed about people
+	std::string const factsLabel = (
+		std::format(
+			"facts ({})###facts",
+			memory.facts().size()
+		)
+	);
+	if (ImGui::TreeNode(factsLabel.c_str())) {
+		for (csim::MemoryFact const & fact : memory.facts()) {
+			std::string const about = (
+				csim::render_memory_persona_text(table, fact.subject)
+			);
+			std::string const text = impl_app_fact_text(fact);
+			ImGui::BulletText("%s: %s", about.c_str(), text.c_str());
+		}
+		ImGui::TreePop();
+	}
+}
+
+// a button starting an argument with someone the character is talking with
+static
+auto impl_app_argument_button(
+	csim::App & app,
+	entt::entity const character
+) -> void
+{
+	// -- whoever it talks with, unless already arguing
+	csim::Conversation const conversation = (
+		app.registry.get<csim::CharacterComponentConversation>(character)
+		.conversation
+	);
+	if (csim::conversation_kind(conversation) != csim::ConversationKind::Talk) {
+		ImGui::TextUnformatted("arguing");
+		return;
+	}
+	srat::slice<entt::entity const> const participants = (
+		csim::conversation_participants(conversation)
+	);
+	auto const target = (
+		std::ranges::find_if(
+			participants,
+			[&](entt::entity const other) { return other != character; }
+		)
+	);
+	if (target == participants.end()) { return; }
+
+	// -- start it
+	if (!ImGui::Button("start argument")) { return; }
+	csim::character_argument_start(
+		csim::CharacterArgumentStartInfo {
+			.registry = app.registry,
+			.instigator = character,
+			.target = *target,
+			.timestamp = app.timestamp,
+			.worldSeed = 1u,
+		}
+	);
+}
+
+// draws a bar of everything from 0 to 100, what is comfortable, and a marker
+static
+auto impl_app_range_bar(
+	char const * const id,
+	u32 const value,
+	u32 const low,
+	u32 const high
+) -> void
+{
+	ImVec2 const min = ImGui::GetCursorScreenPos();
+	ImVec2 const size {
+		std::max(ImGui::GetContentRegionAvail().x, 50.0f),
+		ImGui::GetFrameHeight(),
+	};
+	ImGui::Dummy(size);
+	ImDrawList * const drawList = ImGui::GetWindowDrawList();
+	auto const at = [&](u32 const percent) {
+		return min.x + size.x * static_cast<f32>(percent) / 100.0f;
+	};
+	drawList->AddRectFilled(min, min + size, IM_COL32(50, 50, 60, 255), 3.0f);
+	drawList->AddRectFilled(
+		ImVec2(at(low), min.y),
+		ImVec2(at(high), min.y + size.y),
+		IM_COL32(70, 140, 80, 255)
+	);
+	bool const comfortable = value >= low && value <= high;
+	drawList->AddRectFilled(
+		ImVec2(at(value) - 2.0f, min.y),
+		ImVec2(at(value) + 2.0f, min.y + size.y),
+		comfortable ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 140, 90, 255)
+	);
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip(
+			"%s: %u%%, happy from %u%% to %u%%",
+			id,
+			value,
+			low,
+			high
+		);
+	}
+}
+
 static
 auto impl_app_panel_character(csim::App & app) -> void
 {
@@ -415,7 +4123,41 @@ auto impl_app_panel_character(csim::App & app) -> void
 	);
 
 	// -- identity and position
+	auto const * const characterName = (
+		registry.try_get<csim::CharacterComponentName>(character)
+	);
+	if (characterName) {
+		std::string const text = (
+			csim::character_name_text(characterName->value)
+		);
+		ImGui::TextUnformatted(text.c_str());
+	}
 	ImGui::Text("entity %u", entt::to_integral(character));
+
+	// -- camera
+	if (ImGui::Button("go to")) { app.cameraGoTo = character; }
+	ImGui::SameLine();
+	bool locked = app.cameraLock == character;
+	if (ImGui::Checkbox("lock", &locked)) {
+		app.cameraLock = locked ? std::optional { character } : std::nullopt;
+	}
+
+	// -- forward to its next milestone
+	ImGui::SameLine();
+	if (app.forwardCharacter) {
+		if (ImGui::Button("cancel skip")) { impl_app_forward_stop(app); }
+	} else {
+		ImGui::BeginDisabled(!locked);
+		if (ImGui::Button("skip to next event")) {
+			impl_app_forward_milestone(app, character);
+		}
+		ImGui::EndDisabled();
+	}
+	bool const finished = (
+		!app.forwardCharacter && !app.forwardResult.empty()
+	);
+	if (finished) { ImGui::TextUnformatted(app.forwardResult.c_str()); }
+
 	ImGui::Text(
 		"position %d %d level %d",
 		position.value.position.x,
@@ -426,6 +4168,19 @@ auto impl_app_panel_character(csim::App & app) -> void
 	// -- path
 	ImGui::SeparatorText("path");
 	ImGui::Text("step %u of %zu", path.cursor, path.steps.size());
+	if (!path.steps.empty() && ImGui::TreeNode("steps")) {
+		for (usize step = 0u; step < path.steps.size(); ++step) {
+			i32v2 const tile = path.steps[step].position;
+			ImGui::Text(
+				"%s%zu: %d %d",
+				step == path.cursor ? "> " : "  ",
+				step,
+				tile.x,
+				tile.y
+			);
+		}
+		ImGui::TreePop();
+	}
 
 	// -- movement
 	ImGui::SeparatorText("movement");
@@ -433,8 +4188,2248 @@ auto impl_app_panel_character(csim::App & app) -> void
 	ImGui::Text("progress %u", movement.progress);
 	ImGui::Text("blocked ticks %u", movement.blockedTicks);
 	ImGui::Text("ready %s", intent.ready ? "yes" : "no");
+	i32v2 const facing = (
+		registry.get<csim::CharacterComponentFacing>(character).direction
+	);
+	ImGui::Text("facing %d, %d", facing.x, facing.y);
+
+	// -- agenda
+	auto const * const agenda = (
+		registry.try_get<csim::CharacterComponentAgenda>(character)
+	);
+	if (agenda) {
+		ImGui::SeparatorText("agenda");
+		if (agenda->entries().empty()) { ImGui::TextDisabled("empty"); }
+		std::optional<u64> shown {};
+		for (csim::CharacterAgendaEntry const & entry : agenda->entries()) {
+			// -- each day once
+			u64 const today = csim::calendar_day_index(app.timestamp);
+			u64 const day = std::max(
+				csim::calendar_day_index(entry.start),
+				today
+			);
+			if (shown != day) {
+				shown = day;
+				csim::CalendarDate const date = (
+					csim::calendar_date(csim::calendar_day_start(day))
+				);
+				char const * const when = (
+					day == today ? ", today" : day == today + 1u ? ", tomorrow" : ""
+				);
+				ImGui::TextDisabled(
+					"%s the %u.%s",
+					csim::calendar_weekday_name(date.weekday),
+					date.day + 1u,
+					when
+				);
+			}
+			std::string_view const name = csim::zone_region_name(entry.region);
+			std::string_view const purpose = csim::enum_name(entry.purpose);
+			csim::CalendarDate const start = csim::calendar_date(entry.start);
+			csim::CalendarDate const end = csim::calendar_date(entry.end);
+			ImGui::Text(
+				"%02u:%02u - %02u:%02u  %.*s at %.*s",
+				start.hour,
+				start.minute,
+				end.hour,
+				end.minute,
+				static_cast<int>(purpose.size()),
+				purpose.data(),
+				static_cast<int>(name.size()),
+				name.data()
+			);
+		}
+	}
+
+	// -- trip
+	auto const * const transit = (
+		registry.try_get<csim::CharacterComponentTransit>(character)
+	);
+	if (transit && !transit->rides.empty()) {
+		ImGui::SeparatorText("trip");
+		if (csim::transit_vehicle_of_zone(position.value.zone)) {
+			std::string const vehicle {
+				csim::zone_name(position.value.zone)
+			};
+			ImGui::Text("riding %s", vehicle.c_str());
+		} else if (transit->waitingSince) {
+			u64 const waited = (
+				(app.timestamp - *transit->waitingSince).ticks
+				/ csim::skCalendarTicksPerMinute
+			);
+			ImGui::Text(
+				"waiting for %llu min",
+				static_cast<unsigned long long>(waited)
+			);
+		}
+		for (csim::TransitRide const & ride : transit->rides) {
+			csim::TransitLineCreateInfo const & line = (
+				csim::transit_line_info(ride.line)
+			);
+			ImGui::BulletText(
+				"%s to %s",
+				line.calls[ride.boardCall].name.c_str(),
+				line.calls[ride.alightCall].name.c_str()
+			);
+		}
+	}
+
+	// -- appearance
+	auto const * const appearance = (
+		registry.try_get<csim::CharacterComponentAppearance>(character)
+	);
+	if (appearance) {
+		ImGui::SeparatorText("appearance");
+		csim::CharacterAppearance const & value = appearance->value;
+		ImGui::Text("face %04x  voice %04x", value.face, value.voice);
+		if (ImGui::TreeNode("traits")) {
+			impl_app_traits_list(value.traits);
+			ImGui::TreePop();
+		}
+	}
+
+	// -- faith and team
+	auto const * const faith = (
+		registry.try_get<csim::CharacterComponentFaith>(character)
+	);
+	if (faith) {
+		std::string const name { csim::faith_name(faith->faith) };
+		ImGui::Text("faith: %s", name.c_str());
+	}
+	auto const * const athlete = (
+		registry.try_get<csim::CharacterComponentAthlete>(character)
+	);
+	if (athlete) {
+		ImGui::Text(
+			"plays for the %s",
+			csim::team_data(athlete->team).name.c_str()
+		);
+	}
+
+	// -- who it watches
+	entt::entity const watched = (
+		csim::character_watch_subject(registry, character)
+	);
+	if (registry.valid(watched)) {
+		std::optional<entt::entity> select {};
+		ImGui::TextUnformatted("watching");
+		ImGui::SameLine();
+		impl_app_entity_button(app, watched, select);
+		if (select) { app.selected = select; }
+	}
+
+	// -- quirks
+	auto const * const stalker = (
+		registry.try_get<csim::CharacterComponentStalker>(character)
+	);
+	if (stalker) {
+		ImGui::TextColored(ImVec4(0.9f, 0.5f, 1.0f, 1.0f), "stalker");
+	}
+	if (stalker && registry.valid(stalker->target)) {
+		std::optional<entt::entity> select {};
+		ImGui::SameLine();
+		ImGui::TextUnformatted("of");
+		ImGui::SameLine();
+		impl_app_entity_button(app, stalker->target, select);
+		if (select) { app.selected = select; }
+	}
+
+	auto const watches = registry.view<csim::CharacterComponentWatch const>();
+	for (auto const [watcher, watch] : watches.each()) {
+		if (watch.subject != character) { continue; }
+		std::optional<entt::entity> select {};
+		ImGui::PushID(static_cast<int>(entt::to_integral(watcher)));
+		ImGui::TextColored(ImVec4(0.4f, 0.85f, 1.0f, 1.0f), "watched by");
+		ImGui::SameLine();
+		impl_app_entity_button(app, watcher, select);
+		ImGui::PopID();
+		if (select) { app.selected = select; }
+	}
+	for (ImplAppStalking const & stalking : impl_app_stalking(app)) {
+		if (stalking.target != character) { continue; }
+		std::optional<entt::entity> select {};
+		ImGui::PushID(static_cast<int>(entt::to_integral(stalking.stalker)));
+		ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "stalked by");
+		ImGui::SameLine();
+		impl_app_entity_button(app, stalking.stalker, select);
+		ImGui::PopID();
+		if (select) { app.selected = select; }
+	}
+
+	// -- mood
+	if (registry.all_of<csim::CharacterComponentMood>(character)) {
+		csim::CharacterComfort const comfort = (
+			csim::character_comfort(registry, character)
+		);
+		ImGui::SeparatorText("mood");
+		ImGui::TextUnformatted("company, with what is comfortable in green");
+		impl_app_range_bar(
+			"company-bar",
+			csim::character_company(registry, character),
+			comfort.low,
+			comfort.high
+		);
+		ImGui::TextUnformatted("happiness");
+		u32 const happiness = csim::character_happiness(registry, character);
+		std::string const happy = std::format("{}%", happiness);
+		ImGui::ProgressBar(
+			static_cast<f32>(happiness) / 100.0f,
+			ImVec2(-FLT_MIN, 0.0f),
+			happy.c_str()
+		);
+	}
+
+	// -- personality
+	if (registry.all_of<csim::CharacterComponentPersonality>(character)) {
+		csim::CharacterPersonality const personality = (
+			csim::character_personality(registry, character)
+		);
+		ImGui::SeparatorText("personality");
+		ImGui::Text(
+			"patience %u  bluntness %u  outspokenness %u",
+			personality.patience,
+			personality.bluntness,
+			personality.outspokenness
+		);
+		ImGui::Text(
+			"tolerance %u  forgiveness %u  loyalty %u",
+			personality.tolerance,
+			personality.forgiveness,
+			personality.loyalty
+		);
+		ImGui::Text(
+			"sociability %u  resistance %u",
+			personality.sociability,
+			personality.resistance
+		);
+		u32 const drunk = csim::character_intoxication(registry, character);
+		if (csim::character_hungover(registry, character)) {
+			ImGui::TextDisabled("hungover");
+		}
+		if (drunk > 0u) {
+			ImGui::TextColored(
+				ImVec4(1.0f, 0.7f, 0.3f, 1.0f),
+				"%u%% drunk",
+				drunk
+			);
+		}
+	}
+
+	// -- job
+	auto const * const job = (
+		registry.try_get<csim::CharacterComponentJob>(character)
+	);
+	if (job) {
+		ImGui::SeparatorText("job");
+		std::string const workplace { csim::workplace_name(job->workplace) };
+		std::string const shift = impl_app_shift_text(job->shift);
+		ImGui::Text("%s, %s", workplace.c_str(), shift.c_str());
+		std::string_view const desks = csim::zone_region_name(job->desks);
+		ImGui::Text(
+			"desk at %.*s",
+			static_cast<int>(desks.size()),
+			desks.data()
+		);
+	}
+
+	// -- household, hunger, activity and what is carried
+	auto const * const householdMember = (
+		registry.try_get<csim::CharacterComponentHousehold>(character)
+	);
+	if (householdMember) {
+		ImGui::SeparatorText("household");
+		csim::Household const household = householdMember->household;
+		std::string const name { csim::household_name(household) };
+		bool const leader = csim::household_leader(household) == character;
+		ImGui::Text(
+			"%s, food %u%s",
+			name.c_str(),
+			csim::household_food(household),
+			leader ? ", leader today" : ""
+		);
+		csim::CalendarTimestamp const hungryAt = (
+			registry.get<csim::CharacterComponentHunger>(character).hungryAt
+		);
+		if (hungryAt <= app.timestamp) {
+			ImGui::TextUnformatted("hungry");
+		} else {
+			u64 const minutes = (
+				(hungryAt - app.timestamp).ticks / csim::skCalendarTicksPerMinute
+			);
+			ImGui::Text(
+				"hungry in %llu min",
+				static_cast<unsigned long long>(minutes)
+			);
+		}
+		auto const & activity = (
+			registry.get<csim::CharacterComponentActivity>(character)
+		);
+		impl_app_text_enum("activity", activity.kind);
+		auto const & inventory = (
+			registry.get<csim::CharacterComponentInventory>(character)
+		);
+		for (csim::InventoryItem const & item : inventory.items()) {
+			std::string_view const kind = csim::enum_name(item.kind);
+			ImGui::Text(
+				"carrying %u %.*s",
+				item.count,
+				static_cast<int>(kind.size()),
+				kind.data()
+			);
+		}
+	}
+
+	// -- idle region
+	auto const * const idle = (
+		registry.try_get<csim::shim::CharacterComponentIdleRegion>(character)
+	);
+	if (idle) {
+		std::string_view const name = csim::zone_region_name(idle->region);
+		ImGui::Text(
+			"idle region %.*s",
+			static_cast<int>(name.size()),
+			name.data()
+		);
+	}
+
+	// -- perception
+	auto const * const perception = (
+		registry.try_get<csim::CharacterComponentPerception>(character)
+	);
+	if (perception) {
+		ImGui::SeparatorText("sees");
+		if (perception->visibleCharacters().empty()) {
+			ImGui::TextDisabled("nobody");
+		}
+		std::optional<entt::entity> select;
+		for (entt::entity const other : perception->visibleCharacters()) {
+			ImGui::PushID(static_cast<int>(entt::to_integral(other)));
+			if (ImGui::SmallButton("select")) { select = other; }
+			ImGui::SameLine();
+			ImGui::Text("entity %u", entt::to_integral(other));
+			ImGui::PopID();
+		}
+		if (select) { app.selected = select; }
+	}
+
+	// -- conversation
+	std::optional<entt::entity> select;
+	auto const * const conversation = (
+		registry.try_get<csim::CharacterComponentConversation>(character)
+	);
+	if (conversation) {
+		ImGui::SeparatorText("conversation");
+		csim::Conversation const handle = conversation->conversation;
+		if (handle.id == 0u) {
+			ImGui::TextDisabled("not talking");
+		} else {
+			ImGui::Text(
+				"turn %u, wants %u",
+				csim::conversation_turn_count(handle),
+				conversation->turnBudget
+			);
+			csim::CalendarTimestamp const deadline = conversation->placeDeadline;
+			u64 const placeLeft = (
+				deadline > app.timestamp ? (deadline - app.timestamp).ticks : 0u
+			);
+			ImGui::Text(
+				"place within %llus",
+				static_cast<unsigned long long>(placeLeft)
+			);
+			for (
+				entt::entity const participant
+				: csim::conversation_participants(handle)
+			) {
+				if (participant == character) { continue; }
+				impl_app_entity_button(app, participant, select);
+				ImGui::SameLine();
+			}
+			ImGui::NewLine();
+			impl_app_argument_button(app, character);
+		}
+	}
+
+	// -- memory
+	auto const * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(character)
+	);
+	if (memory) {
+		impl_app_character_memory(app, *memory, select);
+		impl_app_character_reputation(app, character, select);
+	}
+	if (select) { app.selected = select; }
 
 	ImGui::End();
+}
+
+// returns what a message says
+static
+auto impl_app_comms_message_text(
+	csim::CommsMessage const & message
+) -> std::string
+{
+	// -- lap
+	csim::CommunicationContent const & content = message.content;
+	csim::TransitLine const line = content.lap.line;
+	if (content.kind == csim::CommunicationKind::TransitLap) {
+		if (!csim::transit_line_valid(line)) { return "tram departing"; }
+		return std::format(
+			"{} departing, lap takes about {} min",
+			csim::transit_line_info(line).name,
+			content.lap.time.ticks / csim::skCalendarTicksPerMinute
+		);
+	}
+
+	// -- plan
+	std::string text { csim::render_speech_text(content.kind) };
+	csim::CommunicationPlan const & plan = content.plan;
+	if (plan.region.id == 0u || !csim::zone_region_valid(plan.region)) {
+		return text;
+	}
+	csim::CalendarDate const start = csim::calendar_date(plan.start);
+	csim::CalendarDate const end = csim::calendar_date(plan.end);
+	text += std::format(
+		" ({}, {:02}:{:02} to {:02}:{:02})",
+		csim::zone_region_name(plan.region),
+		start.hour,
+		start.minute,
+		end.hour,
+		end.minute
+	);
+	return text;
+}
+
+// messages shown of a channel, the latest ones
+static constexpr usize skImplAppCommsMessages = 100u;
+
+// shows a message under when it was posted, and who from if anyone
+static
+auto impl_app_comms_message(
+	csim::App const & app,
+	csim::CommsMessage const & message,
+	std::optional<entt::entity> & select
+) -> void
+{
+	std::string const when = impl_app_time_text(message.timestamp);
+	std::string const text = impl_app_comms_message_text(message);
+	ImGui::TextDisabled("%s", when.c_str());
+	ImGui::TextWrapped("%s", text.c_str());
+	if (message.sender != entt::null) {
+		std::string const name = impl_app_character_label(app, message.sender);
+		ImGui::TextUnformatted("from:");
+		ImGui::SameLine();
+		bool const clicked = ImGui::SmallButton(name.c_str());
+		if (clicked && app.registry.valid(message.sender)) {
+			select = message.sender;
+		}
+	}
+	ImGui::Spacing();
+}
+
+static
+auto impl_app_panel_comms(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Comms")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- channel list
+	ImGui::BeginChild(
+		"channels",
+		ImVec2(140.0f, 0.0f),
+		ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX
+	);
+	for (csim::CommsChannel const channel : csim::comms_channels()) {
+		std::string const name { csim::comms_channel_name(channel) };
+		ImGui::PushID(static_cast<int>(channel.id));
+		bool const isSelected = channel.id == app.selectedChannel.id;
+		if (ImGui::Selectable(name.c_str(), isSelected)) {
+			app.selectedChannel = channel;
+		}
+		ImGui::PopID();
+	}
+	ImGui::EndChild();
+	ImGui::SameLine();
+
+	// -- selected channel
+	ImGui::BeginChild("channel");
+	csim::CommsChannel const channel = app.selectedChannel;
+	if (channel.id == 0u || !csim::comms_channel_valid(channel)) {
+		ImGui::TextDisabled("select a channel");
+		ImGui::EndChild();
+		ImGui::End();
+		return;
+	}
+	std::optional<entt::entity> select;
+
+	// -- members, if it has any
+	srat::slice<entt::entity const> const members = (
+		csim::comms_channel_members(channel)
+	);
+	if (!members.empty()) {
+		ImGui::SeparatorText("members");
+		ImGui::PushID("members");
+		for (usize index = 0u; index < members.size(); ++index) {
+			if (index > 0u) { ImGui::SameLine(); }
+			impl_app_entity_button(app, members[index], select);
+		}
+		ImGui::PopID();
+	}
+
+	// -- messages, newest first
+	ImGui::SeparatorText("messages");
+	srat::slice<csim::CommsMessage const> const messages = (
+		csim::comms_channel_messages(channel)
+	);
+	if (messages.empty()) { ImGui::TextDisabled("no messages"); }
+	usize const oldest = (
+		messages.size() - std::min(messages.size(), skImplAppCommsMessages)
+	);
+	for (usize index = messages.size(); index > oldest; --index) {
+		ImGui::PushID(static_cast<int>(index));
+		impl_app_comms_message(app, messages[index - 1u], select);
+		ImGui::PopID();
+	}
+	if (select) { app.selected = select; }
+
+	ImGui::EndChild();
+	ImGui::End();
+}
+
+// returns the leader's planned shopping trip, if any
+static
+auto impl_app_household_trip(
+	csim::App const & app,
+	csim::Household const household
+) -> std::optional<csim::CharacterAgendaEntry>
+{
+	entt::entity const leader = csim::household_leader(household);
+	if (leader == entt::null || !app.registry.valid(leader)) {
+		return std::nullopt;
+	}
+	auto const * const agenda = (
+		app.registry.try_get<csim::CharacterComponentAgenda>(leader)
+	);
+	if (!agenda) { return std::nullopt; }
+	for (csim::CharacterAgendaEntry const & entry : agenda->entries()) {
+		if (entry.purpose == csim::CharacterAgendaPurpose::Shop) {
+			return entry;
+		}
+	}
+	return std::nullopt;
+}
+
+static
+auto impl_app_panel_households(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Households")) {
+		ImGui::End();
+		return;
+	}
+	srat::slice<csim::Household const> const live = csim::households();
+	ImGui::Text("%zu households", live.size());
+
+	// -- one row per household
+	std::optional<entt::entity> select;
+	ImGuiTableFlags const flags = skImplAppTableFlags | ImGuiTableFlags_ScrollY;
+	if (ImGui::BeginTable("households", 5, flags)) {
+		ImGui::TableSetupScrollFreeze(0, 1);
+		ImGui::TableSetupColumn("household");
+		ImGui::TableSetupColumn("food");
+		ImGui::TableSetupColumn("leader");
+		ImGui::TableSetupColumn("members");
+		ImGui::TableSetupColumn("shopping trip");
+		ImGui::TableHeadersRow();
+		for (csim::Household const household : live) {
+			ImGui::TableNextRow();
+			ImGui::PushID(static_cast<int>(household.id));
+
+			// -- name and food
+			ImGui::TableNextColumn();
+			std::string const name { csim::household_name(household) };
+			ImGui::TextUnformatted(name.c_str());
+			ImGui::TableNextColumn();
+			ImGui::Text(
+				"%u / %u",
+				csim::household_food(household),
+				csim::household_food_max(household)
+			);
+
+			// -- people
+			ImGui::TableNextColumn();
+			ImGui::PushID("leader");
+			impl_app_entity_button(
+				app,
+				csim::household_leader(household),
+				select
+			);
+			ImGui::PopID();
+			ImGui::TableNextColumn();
+			ImGui::PushID("members");
+			for (
+				entt::entity const member
+				: csim::household_members(household)
+			) {
+				impl_app_entity_button(app, member, select);
+				ImGui::SameLine();
+			}
+			ImGui::NewLine();
+			ImGui::PopID();
+
+			// -- planned trip
+			ImGui::TableNextColumn();
+			std::optional<csim::CharacterAgendaEntry> const trip = (
+				impl_app_household_trip(app, household)
+			);
+			if (trip) {
+				csim::CalendarDate const start = csim::calendar_date(trip->start);
+				ImGui::Text("%02u:%02u", start.hour, start.minute);
+			} else {
+				ImGui::TextDisabled("-");
+			}
+
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	if (select) { app.selected = select; }
+
+	ImGui::End();
+}
+
+// returns where the character is and what it is up to, in broad terms
+static
+auto impl_app_whereabouts(
+	csim::App const & app,
+	entt::entity const character
+) -> std::string_view
+{
+	// -- busy
+	auto const * const activity = (
+		app.registry.try_get<csim::CharacterComponentActivity>(character)
+	);
+	bool const passedOut = (
+		activity && activity->kind == csim::CharacterActivityKind::PassedOut
+	);
+	if (passedOut) { return "passed out"; }
+	if (activity && activity->kind == csim::CharacterActivityKind::Sleeping) {
+		return "asleep";
+	}
+	if (activity && activity->kind == csim::CharacterActivityKind::Working) {
+		return "working";
+	}
+
+	// -- by place
+	csim::ZonePosition const position = (
+		app.registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	if (csim::venue_at(position)) { return "at a venue"; }
+	std::optional<csim::WorldSite> const site = csim::world_site_at(position);
+	if (!site) { return "on the street"; }
+	switch (csim::world_site_kind(*site)) {
+		case csim::WorldSiteKind::Home: return "at home";
+		case csim::WorldSiteKind::Store: return "at a store";
+		case csim::WorldSiteKind::Workplace: return "at an office";
+		case csim::WorldSiteKind::Meeting: return "at a venue";
+		case csim::WorldSiteKind::Vehicle: return "riding";
+	}
+	return "on the street";
+}
+
+// shows where everyone is, and who is at each venue
+static
+auto impl_app_panel_venues(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Venues")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- where everyone is
+	srat::slice<entt::entity const> const characters = (
+		csim::scenario_characters(app.scenario)
+	);
+	srat::array<std::string_view, 9> const places {{
+		"asleep", "passed out", "working", "at home", "at a venue",
+		"on the street", "at a store", "at an office", "riding",
+	}};
+	srat::array<u32, 9> counts {};
+	for (entt::entity const character : characters) {
+		std::string_view const place = impl_app_whereabouts(app, character);
+		for (usize index = 0u; index < places.size(); ++index) {
+			counts[index] += places[index] == place ? 1u : 0u;
+		}
+	}
+	for (usize index = 0u; index < places.size(); ++index) {
+		std::string const text = (
+			std::format(
+				"{:>4} {}",
+				counts[index],
+				places[index]
+			)
+		);
+		ImGui::TextUnformatted(text.c_str());
+	}
+
+	// -- venues
+	std::optional<entt::entity> select;
+	if (!ImGui::BeginTable("venues", 5, skImplAppTableFlags)) {
+		ImGui::End();
+		return;
+	}
+	ImGui::TableSetupColumn("venue");
+	ImGui::TableSetupColumn("open");
+	ImGui::TableSetupColumn("seats booked");
+	ImGui::TableSetupColumn("people");
+	ImGui::TableSetupColumn("who");
+	ImGui::TableHeadersRow();
+	csim::CalendarTimestamp const soon = (
+		app.timestamp + csim::CalendarDuration { 1u }
+	);
+	for (csim::Venue const venue : csim::venues()) {
+		csim::VenueCreateInfo const & info = csim::venue_info(venue);
+		std::string const name { csim::zone_region_name(info.region) };
+		std::vector<entt::entity> inside {};
+		for (entt::entity const character : characters) {
+			csim::ZonePosition const position = (
+				app.registry.get<csim::CharacterComponentPosition>(character)
+				.value
+			);
+			if (!csim::zone_region_contains(info.region, position)) { continue; }
+			inside.emplace_back(character);
+		}
+
+		// -- columns
+		ImGui::TableNextRow();
+		ImGui::PushID(static_cast<int>(venue.id));
+		ImGui::TableNextColumn();
+		if (ImGui::SmallButton(name.c_str())) {
+			app.cameraGoToPlace = csim::ZonePosition {
+				.zone = csim::zone_region_zone(info.region),
+				.position = csim::zone_region_bounds(info.region).min,
+			};
+		}
+		ImGui::TableNextColumn();
+		bool const open = csim::venue_open(venue, app.timestamp, soon);
+		ImGui::TextUnformatted(open ? "open" : "closed");
+		ImGui::TableNextColumn();
+		u32 const free = csim::venue_seats_free(venue, app.timestamp, soon);
+		ImGui::Text("%u / %u", info.seats - free, info.seats);
+		ImGui::TableNextColumn();
+		ImGui::Text("%zu", inside.size());
+		ImGui::TableNextColumn();
+		for (usize index = 0u; index < inside.size(); ++index) {
+			if (index % 8u != 0u) { ImGui::SameLine(); }
+			impl_app_entity_button(app, inside[index], select);
+		}
+		ImGui::PopID();
+	}
+	ImGui::EndTable();
+	if (select) { app.selected = select; }
+
+	ImGui::End();
+}
+
+// shows one victim's thoughts about a crime
+static
+auto impl_app_crime_investigation(
+	csim::App & app,
+	entt::entity const character,
+	csim::Crime const & crime,
+	csim::CrimeInvestigation const & investigation,
+	std::optional<entt::entity> & select
+) -> void
+{
+	auto const & memory = (
+		app.registry.get<csim::CharacterComponentMemory>(character)
+	);
+	ImGui::PushID(static_cast<int>(entt::to_integral(character)));
+	impl_app_entity_button(app, character, select);
+	ImGui::SameLine();
+	ImGui::Text(
+		"asked %zu, %zu clues",
+		investigation.asked.size(),
+		investigation.clues.size()
+	);
+	if (app.registry.valid(investigation.accused)) {
+		bool const right = investigation.accused == crime.thief;
+		ImGui::SameLine();
+		ImGui::TextColored(
+			right
+			? ImVec4(0.5f, 1.0f, 0.6f, 1.0f)
+			: ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
+			right ? "rightly accuses" : "wrongly accuses"
+		);
+		ImGui::SameLine();
+		ImGui::PushID("accused");
+		impl_app_entity_button(app, investigation.accused, select);
+		ImGui::PopID();
+	}
+
+	// -- what it was told
+	for (csim::CrimeClue const & clue : investigation.clues) {
+		std::string const text = (
+			clue.name
+			? csim::character_name_text(*clue.name)
+			: csim::render_traits_text(clue.traits)
+		);
+		ImGui::BulletText(
+			"told of %s (%u)",
+			text.c_str(),
+			clue.weight
+		);
+	}
+
+	// -- who it suspects
+	u32 shown = 0u;
+	for (
+		csim::CrimeSuspect const & suspect
+		: csim::crime_suspects(app.registry, character, investigation)
+	) {
+		if (shown == 4u) { break; }
+		shown += 1u;
+		std::string const name = (
+			csim::render_memory_persona_text(memory.personas(), suspect.persona)
+		);
+		bool const right = (
+			memory.personas().valid(suspect.persona)
+			&& memory.personas().data(suspect.persona).believed == crime.thief
+		);
+		ImGui::TextColored(
+			right
+			? ImVec4(0.5f, 1.0f, 0.6f, 1.0f)
+			: ImVec4(0.8f, 0.8f, 0.8f, 1.0f),
+			"   suspects %s: %d",
+			name.c_str(),
+			suspect.score
+		);
+	}
+	ImGui::PopID();
+}
+
+// a button with the character's name, which selects it
+static
+auto impl_app_character_button(
+	csim::App const & app,
+	entt::entity const character,
+	std::optional<entt::entity> & select
+) -> void
+{
+	ImGui::PushID(static_cast<int>(entt::to_integral(character)));
+	std::string const label = impl_app_character_label(app, character);
+	if (ImGui::SmallButton(label.c_str())) { select = character; }
+	ImGui::PopID();
+}
+
+// buttons forwarding to the next step of a crime
+static
+auto impl_app_crimes_jump(csim::App & app) -> void
+{
+	ImGui::SeparatorText("jump to next");
+	ImGui::Checkbox("only the selected person", &app.crimesSelectedOnly);
+	if (app.forwardCrime) {
+		ImGui::SameLine();
+		if (ImGui::Button("cancel")) { impl_app_forward_stop(app); }
+	}
+	if (ImGui::Button("any event")) {
+		impl_app_forward_crime(app, std::nullopt);
+	}
+
+	// -- one for each, a kind per line
+	using Step = csim::CrimeStep;
+	struct Group { char const * name; Step first; Step last; };
+	srat::array<Group, 4> const groups {{
+		{ "finding", Step::Tailing, Step::LearnedAddress },
+		{ "casing", Step::WatchingHouse, Step::AskedAround },
+		{ "robbing", Step::PickedTime, Step::GaveUp },
+		{ "fallout", Step::SeenActingOddly, Step::Accused },
+	}};
+	for (Group const & group : groups) {
+		ImGui::TextUnformatted(group.name);
+		u8 const last = static_cast<u8>(group.last);
+		for (u8 index = static_cast<u8>(group.first); index <= last; ++index) {
+			Step const step = static_cast<Step>(index);
+			std::string const name { csim::enum_name(step) };
+			f32 const width = (
+				ImGui::CalcTextSize(name.c_str()).x
+				+ ImGui::GetStyle().FramePadding.x * 2.0f
+				+ ImGui::GetStyle().ItemSpacing.x
+			);
+			bool const first = index == static_cast<u8>(group.first);
+			if (!first) { ImGui::SameLine(); }
+			if (!first && ImGui::GetContentRegionAvail().x < width) {
+				ImGui::NewLine();
+			}
+			if (ImGui::SmallButton(name.c_str())) {
+				impl_app_forward_crime(app, step);
+			}
+		}
+	}
+}
+
+static
+auto impl_app_presence_color(csim::HousePresence const presence) -> ImU32
+{
+	switch (presence) {
+		case csim::HousePresence::Unknown: return IM_COL32(70, 70, 78, 255);
+		case csim::HousePresence::Home: return IM_COL32(220, 80, 70, 255);
+		case csim::HousePresence::Asleep: return IM_COL32(90, 120, 230, 255);
+		case csim::HousePresence::Out: return IM_COL32(80, 190, 100, 255);
+	}
+	return IM_COL32(70, 70, 78, 255);
+}
+
+// shows where a burglar expects everyone in the house to be, hour by hour
+static
+auto impl_app_house_belief(
+	csim::App const & app,
+	csim::HouseBelief const & belief,
+	std::optional<entt::entity> & select
+) -> void
+{
+	// -- what the colors mean
+	srat::array<csim::HousePresence, 4> const kinds {{
+		csim::HousePresence::Out,
+		csim::HousePresence::Asleep,
+		csim::HousePresence::Home,
+		csim::HousePresence::Unknown,
+	}};
+	for (csim::HousePresence const kind : kinds) {
+		std::string const name { csim::enum_name(kind) };
+		if (kind != kinds[0]) { ImGui::SameLine(); }
+		ImGui::PushStyleColor(ImGuiCol_Text, impl_app_presence_color(kind));
+		ImGui::TextUnformatted(name.c_str());
+		ImGui::PopStyleColor();
+	}
+
+	// -- a row for each resident, from this hour on
+	u64 const hourTicks = csim::skCalendarTicksPerHour;
+	csim::CalendarTimestamp const now = app.timestamp;
+	csim::CalendarTimestamp const first { now.tick - now.tick % hourTicks };
+	ImDrawList * const drawList = ImGui::GetWindowDrawList();
+	ImVec2 const cell { 14.0f, 16.0f };
+	for (entt::entity const resident : belief.residents()) {
+		impl_app_character_button(app, resident, select);
+		ImVec2 const start = ImGui::GetCursorScreenPos();
+		for (u32 hour = 0u; hour < 24u; ++hour) {
+			csim::CalendarTimestamp const begins = (
+				first + csim::calendar_hours(hour)
+			);
+			csim::CalendarTimestamp const at = (
+				hour == 0u ? now : begins + csim::calendar_minutes(15u)
+			);
+			csim::HouseExpectation const expected = (
+				belief.expectedAt(resident, at)
+			);
+			ImVec2 const min = start + ImVec2(
+				static_cast<f32>(hour) * cell.x,
+				0.0f
+			);
+			ImVec2 const max = min + cell - ImVec2(1.0f, 1.0f);
+			drawList->AddRectFilled(
+				min,
+				max,
+				impl_app_presence_color(expected.presence)
+			);
+			if (!ImGui::IsMouseHoveringRect(min, max)) { continue; }
+			std::string const presence { csim::enum_name(expected.presence) };
+			std::string const source { csim::enum_name(expected.source) };
+			u32 const clock = csim::calendar_date(begins).hour;
+			if (expected.presence == csim::HousePresence::Unknown) {
+				ImGui::SetTooltip("%02u:00 unknown", clock);
+				continue;
+			}
+			ImGui::SetTooltip(
+				"%02u:00 %s\n%s, going by %u days",
+				clock,
+				presence.c_str(),
+				source.c_str(),
+				expected.days
+			);
+		}
+		ImGui::Dummy(ImVec2(cell.x * 24.0f, cell.y));
+	}
+
+	// -- and how it knows
+	if (!ImGui::TreeNode("how it knows")) { return; }
+	std::vector<csim::HouseSighting> const & all = belief.sightings();
+	for (usize index = all.size(); index > 0u; --index) {
+		csim::HouseSighting const & sighting = all[index - 1u];
+		std::string const name = (
+			impl_app_character_label(app, sighting.resident)
+		);
+		std::string const presence { csim::enum_name(sighting.presence) };
+		std::string const source { csim::enum_name(sighting.source) };
+		std::string const text = std::format(
+			"{} {}, {} to {} ({})",
+			name,
+			presence,
+			impl_app_time_text(sighting.from),
+			impl_app_time_text(sighting.to),
+			source
+		);
+		ImGui::TextUnformatted(text.c_str());
+	}
+	ImGui::TreePop();
+}
+
+// shows everyone up to something, and all they know
+static
+auto impl_app_crimes_burglars(
+	csim::App const & app,
+	std::optional<entt::entity> & select
+) -> void
+{
+	ImGui::SeparatorText("up to something");
+	auto const view = (
+		app.registry.view<csim::CharacterComponentBurglar const>()
+	);
+	bool any = false;
+	for (auto const [character, burglar] : view.each()) {
+		if (burglar.stage == csim::BurglarStage::None) { continue; }
+		any = true;
+		ImGui::PushID(static_cast<int>(entt::to_integral(character)));
+		std::string const stage { csim::enum_name(burglar.stage) };
+		std::string const title = std::format(
+			"{}, {}###burglar",
+			impl_app_character_label(app, character),
+			stage
+		);
+		bool const open = ImGui::TreeNodeEx(
+			title.c_str(),
+			ImGuiTreeNodeFlags_DefaultOpen
+		);
+		if (!open) {
+			ImGui::PopID();
+			continue;
+		}
+		impl_app_character_button(app, character, select);
+		ImGui::SameLine();
+		ImGui::TextUnformatted("after");
+		ImGui::SameLine();
+		impl_app_character_button(app, burglar.target, select);
+		ImGui::Text(
+			"inclination %d, visits %u, tries %u%s",
+			csim::character_inclination(app.registry, character),
+			burglar.visits,
+			burglar.tries,
+			burglar.finalLook ? ", one last look" : ""
+		);
+		bool const knows = csim::world_site_valid(burglar.belief.site);
+		if (knows) { impl_app_house_belief(app, burglar.belief, select); }
+		ImGui::TreePop();
+		ImGui::PopID();
+	}
+	if (!any) { ImGui::TextDisabled("nobody"); }
+}
+
+// most steps listed
+static constexpr usize skImplAppCrimeStepsMax = 60u;
+
+// lists the latest steps of every crime
+static
+auto impl_app_crimes_log(
+	csim::App const & app,
+	std::optional<entt::entity> & select
+) -> void
+{
+	if (!ImGui::CollapsingHeader("log")) { return; }
+	srat::slice<csim::CrimeLogEntry const> const log = csim::crime_log();
+	usize const shown = std::min(log.size(), skImplAppCrimeStepsMax);
+	for (usize offset = 1u; offset <= shown; ++offset) {
+		csim::CrimeLogEntry const & entry = log[log.size() - offset];
+		ImGui::PushID(static_cast<int>(offset));
+		std::string const when = impl_app_time_text(entry.timestamp);
+		ImGui::TextDisabled("%s", when.c_str());
+		ImGui::SameLine();
+		impl_app_character_button(app, entry.who, select);
+		ImGui::SameLine();
+		ImGui::TextUnformatted(impl_app_crime_step_label(entry.step));
+		if (app.registry.valid(entry.about)) {
+			ImGui::SameLine();
+			impl_app_character_button(app, entry.about, select);
+		}
+		ImGui::PopID();
+	}
+}
+
+// shows every crime as it really happened, next to what people make of it
+static
+auto impl_app_panel_crimes(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Crimes")) {
+		ImGui::End();
+		return;
+	}
+	std::optional<entt::entity> select {};
+	impl_app_crimes_jump(app);
+	impl_app_crimes_burglars(app, select);
+	impl_app_crimes_log(app, select);
+	ImGui::SeparatorText("cases");
+
+	// -- a crime on demand
+	bool const able = (
+		app.selected
+		&& app.registry.valid(*app.selected)
+		&& app.registry.all_of<
+			csim::CharacterComponentBurglar,
+			csim::CharacterComponentMemory,
+			csim::CharacterComponentHousehold
+		>(*app.selected)
+	);
+	ImGui::BeginDisabled(!able);
+	if (ImGui::Button("have the selected rob who they like least") && able) {
+		entt::entity const victim = (
+			csim::crime_victim_pick(app.registry, *app.selected)
+		);
+		auto const * const home = (
+			app.registry.valid(victim)
+			? app.registry.try_get<csim::CharacterComponentHousehold>(victim)
+			: nullptr
+		);
+		bool const plans = home && csim::crime_plan(
+			app.registry,
+			*app.selected,
+			victim,
+			csim::household_home(home->household),
+			app.timestamp
+		);
+		if (plans) {
+			csim::character_inclination_shift(app.registry, *app.selected, 100);
+		}
+	}
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip("gives them the address, and no scruples");
+	}
+	ImGui::EndDisabled();
+
+	// -- latest first
+	srat::slice<csim::Crime const> const all = csim::crimes();
+	if (all.empty()) { ImGui::TextDisabled("nothing yet"); }
+	for (usize index = all.size(); index > 0u; --index) {
+		csim::Crime const & crime = all[index - 1u];
+		ImGui::PushID(static_cast<int>(index));
+		std::string_view const status = csim::enum_name(crime.status);
+		std::string const title = std::format(
+			"{}, {}###crime",
+			status,
+			impl_app_time_text(crime.planned)
+		);
+		bool const open = ImGui::CollapsingHeader(
+			title.c_str(),
+			ImGuiTreeNodeFlags_DefaultOpen
+		);
+		if (!open || !app.registry.valid(crime.thief)) {
+			ImGui::PopID();
+			continue;
+		}
+
+		// -- the truth
+		ImGui::PushID("truth");
+		impl_app_entity_button(app, crime.thief, select);
+		ImGui::SameLine();
+		auto const & burglar = (
+			app.registry.get<csim::CharacterComponentBurglar>(crime.thief)
+		);
+		bool const active = (
+			burglar.stage != csim::BurglarStage::None
+			&& burglar.crime + 1u == index
+		);
+		std::string const stage { csim::enum_name(burglar.stage) };
+		ImGui::Text("%s robs", active ? stage.c_str() : "");
+		ImGui::SameLine();
+		ImGui::PushID("victim");
+		impl_app_entity_button(app, crime.victim, select);
+		ImGui::PopID();
+		ImGui::PopID();
+		if (active && burglar.stage == csim::BurglarStage::Set) {
+			std::string const when = impl_app_time_text(burglar.slot);
+			ImGui::Text("plans to at %s", when.c_str());
+		}
+		if (app.registry.valid(crime.caughtBy)) {
+			ImGui::TextUnformatted("caught by");
+			ImGui::SameLine();
+			ImGui::PushID("caught");
+			impl_app_entity_button(app, crime.caughtBy, select);
+			ImGui::PopID();
+		}
+
+		// -- who saw anything
+		std::string const witnesses = "witnesses###witnesses";
+		if (ImGui::TreeNode(witnesses.c_str())) {
+			auto const view = (
+				app.registry.view<csim::CharacterComponentWitness const>()
+			);
+			for (auto const [character, witness] : view.each()) {
+				for (csim::CrimeNotice const & notice : witness.notices) {
+					if (notice.crime + 1u != index) { continue; }
+					ImGui::PushID(static_cast<int>(entt::to_integral(character)));
+					ImGui::PushID(
+						static_cast<int>(entt::to_integral(notice.entity))
+					);
+					impl_app_entity_button(app, character, select);
+					ImGui::SameLine();
+					std::string const text = std::format(
+						"saw {} {}{}",
+						(
+							notice.name
+							? csim::character_name_text(*notice.name)
+							: csim::render_traits_text(notice.traits)
+						),
+						notice.inside ? "inside" : "nearby",
+						notice.entity == crime.thief ? " (the thief)" : ""
+					);
+					ImGui::TextUnformatted(text.c_str());
+					ImGui::PopID();
+					ImGui::PopID();
+				}
+			}
+			ImGui::TreePop();
+		}
+
+		// -- and what the victims make of it
+		auto const victims = (
+			app.registry.view<csim::CharacterComponentInvestigation const>()
+		);
+		for (auto const [character, component] : victims.each()) {
+			for (
+				csim::CrimeInvestigation const & investigation
+				: component.cases
+			) {
+				if (investigation.crime + 1u != index) { continue; }
+				impl_app_crime_investigation(
+					app,
+					character,
+					crime,
+					investigation,
+					select
+				);
+			}
+		}
+		ImGui::PopID();
+	}
+	if (select) { app.selected = select; }
+	ImGui::End();
+}
+
+// lists everyone who is after someone else
+static
+auto impl_app_panel_stalking(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Stalking")) {
+		ImGui::End();
+		return;
+	}
+	std::vector<ImplAppStalking> all = impl_app_stalking(app);
+	if (all.empty()) { ImGui::TextDisabled("nobody is after anyone"); }
+
+	// -- those at it right now first
+	std::ranges::stable_sort(
+		all,
+		std::greater {},
+		[](ImplAppStalking const & stalking) {
+			return stalking.following ? 2 : stalking.lurking ? 1 : 0;
+		}
+	);
+	std::optional<entt::entity> select {};
+	if (
+		!all.empty()
+		&& ImGui::BeginTable("stalking", 5, skImplAppTableFlags)
+	) {
+		ImGui::TableSetupColumn("who");
+		ImGui::TableSetupColumn("after");
+		ImGui::TableSetupColumn("why");
+		ImGui::TableSetupColumn("doing");
+		ImGui::TableSetupColumn("since");
+		ImGui::TableHeadersRow();
+		for (ImplAppStalking const & stalking : all) {
+			ImGui::TableNextRow();
+			ImGui::PushID(static_cast<int>(entt::to_integral(stalking.stalker)));
+			ImGui::PushID(stalking.cult ? "cult" : "quirk");
+			ImGui::TableNextColumn();
+			impl_app_entity_button(app, stalking.stalker, select);
+			ImGui::TableNextColumn();
+			ImGui::PushID("target");
+			impl_app_entity_button(app, stalking.target, select);
+			ImGui::PopID();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(stalking.cult ? "cult" : "stalker");
+			ImGui::TableNextColumn();
+			if (stalking.following) {
+				ImGui::TextColored(
+					ImVec4(1.0f, 0.5f, 0.4f, 1.0f),
+					"following them"
+				);
+			} else if (stalking.lurking) {
+				ImGui::TextColored(
+					ImVec4(1.0f, 0.8f, 0.4f, 1.0f),
+					"going where they might be"
+				);
+			} else {
+				ImGui::TextDisabled("nothing right now");
+			}
+			ImGui::TableNextColumn();
+			std::string const since = impl_app_time_text(stalking.since);
+			ImGui::TextUnformatted(since.c_str());
+			ImGui::PopID();
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	if (select) { app.selected = select; }
+	ImGui::End();
+}
+
+// draws one member, what it thinks of its cult and who it is after
+static
+auto impl_app_cult_member(
+	csim::App & app,
+	entt::entity const character,
+	std::optional<entt::entity> & select
+) -> void
+{
+	auto const & member = (
+		app.registry.get<csim::CharacterComponentCult>(character)
+	);
+	ImGui::TableNextRow();
+	ImGui::PushID(static_cast<int>(entt::to_integral(character)));
+	ImGui::TableNextColumn();
+	impl_app_entity_button(app, character, select);
+	ImGui::TableNextColumn();
+	ImGui::Text("%u", member.rank);
+	ImGui::TableNextColumn();
+	ImGui::Text("%u", member.devotion);
+
+	// -- who it is after, and whether it is following them
+	ImGui::TableNextColumn();
+	if (app.registry.valid(member.target)) {
+		ImGui::PushID("target");
+		impl_app_entity_button(app, member.target, select);
+		ImGui::PopID();
+		bool const following = (
+			csim::character_following(app.registry, character)
+		);
+		bool const ready = csim::character_cult_ready(
+			app.registry,
+			character,
+			member.target
+		);
+		ImGui::SameLine();
+		if (following) { ImGui::TextUnformatted("following"); }
+		if (!following && ready) { ImGui::TextUnformatted("about to ask"); }
+		if (!following && !ready) { ImGui::TextUnformatted("befriending"); }
+	}
+
+	// -- what it knows
+	ImGui::TableNextColumn();
+	ImGui::Text("%zu", member.fellows.size());
+	ImGui::TableNextColumn();
+	ImGui::Text("%zu", member.rivals.size());
+	ImGui::TableNextColumn();
+	if (!member.meeting) {
+		ImGui::TextDisabled("doesn't know");
+	} else if (member.attends) {
+		ImGui::TextUnformatted(*member.attends ? "going" : "not going");
+	} else {
+		ImGui::TextUnformatted("knows");
+	}
+	ImGui::PopID();
+}
+
+// shows every cult, its members, and what happened lately
+static
+auto impl_app_panel_cults(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Cults")) {
+		ImGui::End();
+		return;
+	}
+	if (csim::cults().empty()) { ImGui::TextDisabled("none"); }
+	std::optional<entt::entity> select {};
+	for (csim::Cult const cult : csim::cults()) {
+		csim::CultData const & data = csim::cult_data(cult);
+		ImGui::PushID(static_cast<int>(cult.id));
+		std::string const title = std::format(
+			"{}, of {} ({})###cult",
+			data.name,
+			csim::faith_name(data.faith),
+			data.members.size()
+		);
+		bool const open = ImGui::CollapsingHeader(
+			title.c_str(),
+			ImGuiTreeNodeFlags_DefaultOpen
+		);
+		if (!open) {
+			ImGui::PopID();
+			continue;
+		}
+		csim::CalendarDate const meets = (
+			csim::calendar_date(data.meeting.start)
+		);
+		std::string const church { csim::zone_region_name(data.church) };
+		ImGui::Text(
+			"meets at the %s, %s the %u. at %02u:%02u",
+			church.c_str(),
+			csim::calendar_weekday_name(meets.weekday),
+			meets.day + 1u,
+			meets.hour,
+			meets.minute
+		);
+		ImGui::TextUnformatted("led by");
+		ImGui::SameLine();
+		impl_app_entity_button(app, data.leader, select);
+
+		// -- members
+		if (ImGui::BeginTable("members", 7, skImplAppTableFlags)) {
+			ImGui::TableSetupColumn("member");
+			ImGui::TableSetupColumn("rank");
+			ImGui::TableSetupColumn("devotion");
+			ImGui::TableSetupColumn("after");
+			ImGui::TableSetupColumn("fellows known");
+			ImGui::TableSetupColumn("rivals known");
+			ImGui::TableSetupColumn("meeting");
+			ImGui::TableHeadersRow();
+			for (entt::entity const character : data.members) {
+				impl_app_cult_member(app, character, select);
+			}
+			ImGui::EndTable();
+		}
+
+		// -- what happened, latest first
+		if (ImGui::TreeNode("news")) {
+			for (usize index = data.news.size(); index > 0u; --index) {
+				csim::CultNews const & news = data.news[index - 1u];
+				ImGui::PushID(static_cast<int>(index));
+				std::string const time = impl_app_time_text(news.timestamp);
+				ImGui::TextUnformatted(time.c_str());
+				ImGui::SameLine();
+				impl_app_entity_button(app, news.member, select);
+				ImGui::SameLine();
+				ImGui::TextUnformatted(news.text.c_str());
+				if (app.registry.valid(news.other)) {
+					ImGui::SameLine();
+					ImGui::PushID("other");
+					impl_app_entity_button(app, news.other, select);
+					ImGui::PopID();
+				}
+				ImGui::PopID();
+			}
+			ImGui::TreePop();
+		}
+		ImGui::PopID();
+	}
+	if (select) { app.selected = select; }
+	ImGui::End();
+}
+
+// shows the last things the selected character heard, against what was said
+static
+auto impl_app_panel_hearing(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Hearing")) {
+		ImGui::End();
+		return;
+	}
+	auto const * const hearing = (
+		app.selected && app.registry.valid(*app.selected)
+		? app.registry.try_get<csim::CharacterComponentHearing>(*app.selected)
+		: nullptr
+	);
+	if (hearing == nullptr) {
+		ImGui::TextDisabled("click a character to see what it hears");
+		ImGui::End();
+		return;
+	}
+	if (hearing->entries.empty()) { ImGui::TextDisabled("nothing yet"); }
+
+	// -- newest first
+	std::optional<entt::entity> select;
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	for (usize index = hearing->entries.size(); index > 0u; --index) {
+		csim::CharacterHearingEntry const & entry = hearing->entries[index - 1u];
+		if (entry.speech >= log.size()) { continue; }
+		csim::SpeechAction const & action = log[entry.speech];
+		bool const clear = (
+			entry.clarity == csim::CharacterHearingClarity::Clear
+		);
+		bool const muffled = (
+			entry.clarity == csim::CharacterHearingClarity::Muffled
+		);
+
+		// -- when, and who
+		ImGui::PushID(static_cast<int>(entry.speech));
+		std::string const when = impl_app_time_text(action.timestamp);
+		std::string const who = impl_app_character_label(app, action.speaker);
+		ImGui::TextDisabled("%s", when.c_str());
+		ImGui::SameLine();
+		bool const clicked = ImGui::SmallButton(who.c_str());
+		if (clicked && app.registry.valid(action.speaker)) {
+			select = action.speaker;
+		}
+
+		// -- what it heard
+		std::string const said = impl_app_speech_line_text(action.content);
+		std::string const heard = (
+			muffled
+			? std::string { "a muffled sound" }
+			: clear
+			? said
+			: impl_app_speech_line_text(
+				csim::character_hearing_distort(
+					action.content,
+					*app.selected,
+					entry.speech
+				)
+			)
+		);
+		ImGui::TextColored(
+			impl_app_clarity_color(entry.clarity),
+			"%s",
+			heard.c_str()
+		);
+
+		// -- and what was really said
+		if (heard != said) { ImGui::TextDisabled("really: %s", said.c_str()); }
+		ImGui::Spacing();
+		ImGui::PopID();
+	}
+	if (select) { app.selected = select; }
+	ImGui::End();
+}
+
+// shows the next matches, and how each team is doing
+static
+auto impl_app_panel_matches(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Matches")) {
+		ImGui::End();
+		return;
+	}
+	std::vector<csim::Team> teams = csim::teams();
+	if (teams.empty()) {
+		ImGui::TextDisabled("no teams here");
+		ImGui::End();
+		return;
+	}
+
+	// -- next matches
+	u64 const today = csim::calendar_day_index(app.timestamp);
+	ImGui::SeparatorText("next matches");
+	u32 row = 0u;
+	std::vector<csim::Match> coming {};
+	for (u64 day = today; day < today + csim::skCalendarDaysPerWeek; ++day) {
+		for (csim::Match const & match : csim::matches_on_day(day)) {
+			if (match.end > app.timestamp) { coming.emplace_back(match); }
+		}
+	}
+	for (csim::Match const & match : coming) {
+		csim::CalendarDate const starts = csim::calendar_date(match.start);
+		std::string const text = (
+			std::format(
+				"{} {:02}:{:02}  {} against {}",
+				csim::calendar_weekday_name(starts.weekday),
+				starts.hour,
+				starts.minute,
+				csim::team_data(match.home).name,
+				csim::team_data(match.away).name
+			)
+		);
+		ImGui::PushID(static_cast<int>(row));
+		row += 1u;
+		if (ImGui::SmallButton("go to")) {
+			app.cameraGoToPlace = csim::ZonePosition {
+				.zone = csim::zone_region_zone(match.field.pitch),
+				.position = csim::zone_region_bounds(match.field.pitch).min,
+			};
+		}
+		ImGui::SameLine();
+		ImGui::TextUnformatted(text.c_str());
+		ImGui::PopID();
+	}
+
+	// -- how many love and hate each
+	std::unordered_map<u64, u32> fans {};
+	std::unordered_map<u64, u32> haters {};
+	auto const view = app.registry.view<csim::CharacterComponentMemory const>();
+	for (auto const [character, memory] : view.each()) {
+		for (csim::MemoryTie const & tie : memory.ties().ties()) {
+			bool const own = (
+				tie.from == csim::skMemoryPersonaSelf
+				&& tie.to.kind == csim::MemorySubjectKind::Team
+			);
+			if (!own) { continue; }
+			if (tie.strength >= 15) { fans[tie.to.id] += 1u; }
+			if (tie.strength <= -15) { haters[tie.to.id] += 1u; }
+		}
+	}
+
+	// -- teams, best first
+	std::ranges::stable_sort(
+		teams,
+		std::greater {},
+		[](csim::Team const team) { return csim::team_data(team).wins; }
+	);
+	ImGui::SeparatorText("teams");
+	for (csim::Team const team : teams) {
+		csim::TeamData const & data = csim::team_data(team);
+		std::string const text = (
+			std::format(
+				"{}  {} won, {} lost, {} fans, {} haters",
+				data.name,
+				data.wins,
+				data.losses,
+				fans[team.id],
+				haters[team.id]
+			)
+		);
+		ImGui::TextUnformatted(text.c_str());
+	}
+	ImGui::End();
+}
+
+// shows every line, and who rides its vehicles
+static
+auto impl_app_panel_transit(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Transit")) {
+		ImGui::End();
+		return;
+	}
+	if (csim::transit_lines().empty()) {
+		ImGui::TextDisabled("no transit here");
+		ImGui::End();
+		return;
+	}
+
+	// -- how it is doing
+	csim::CharactersTransitStats const stats = csim::characters_transit_stats();
+	ImGui::Text(
+		"%llu rides, %llu gave up waiting, %llu found it full",
+		static_cast<unsigned long long>(stats.boarded),
+		static_cast<unsigned long long>(stats.gaveUp),
+		static_cast<unsigned long long>(stats.leftBehind)
+	);
+
+	// -- everyone riding, by zone, and how many wait for each line
+	std::unordered_map<u64, std::vector<entt::entity>> riders {};
+	std::unordered_map<u64, u32> waiting {};
+	auto const view = app.registry.view<
+		csim::CharacterComponentTransit const,
+		csim::CharacterComponentPosition const
+	>();
+	for (auto const [character, transit, position] : view.each()) {
+		if (csim::transit_vehicle_of_zone(position.value.zone)) {
+			riders[position.value.zone.id].emplace_back(character);
+		}
+		if (transit.waitingSince && !transit.rides.empty()) {
+			waiting[transit.rides.front().line.id] += 1u;
+		}
+	}
+
+	// -- lines
+	std::optional<entt::entity> select;
+	for (csim::TransitLine const line : csim::transit_lines()) {
+		csim::TransitLineCreateInfo const & info = csim::transit_line_info(line);
+		csim::TransitLineStatus const status = csim::transit_line_status(line);
+		std::string const header = std::format(
+			"{}  {} of {} out, wants {}, lap {} min, {} waiting###{}",
+			info.name,
+			status.running,
+			info.vehicleCount,
+			status.wanted,
+			status.lap.ticks / csim::skCalendarTicksPerMinute,
+			waiting[line.id],
+			line.id
+		);
+		if (!ImGui::TreeNode(header.c_str())) { continue; }
+
+		// -- vehicles
+		for (
+			csim::TransitVehicle const vehicle
+			: csim::transit_line_vehicles(line)
+		) {
+			csim::TransitVehicleData const & data = (
+				csim::transit_vehicle_data(vehicle)
+			);
+			std::vector<entt::entity> const & aboard = riders[data.zone.id];
+			std::string const name { csim::zone_name(data.zone) };
+			ImGui::PushID(name.c_str());
+			if (ImGui::SmallButton(name.c_str())) {
+				app.cameraGoToPlace = csim::ZonePosition {
+					.zone = info.zone,
+					.position = (
+						csim::transit_line_car_position(line, data.cursor, 0u)
+					),
+				};
+			}
+			ImGui::SameLine();
+			bool const homeward = data.nextCall >= info.calls.size();
+			if (data.parked) {
+				ImGui::TextDisabled("in the depot");
+			} else {
+				ImGui::Text(
+					"%zu / %u, %s %s",
+					aboard.size(),
+					info.seats,
+					data.call ? "at" : "to",
+					homeward ? "depot" : info.calls[data.nextCall].name.c_str()
+				);
+			}
+			for (usize index = 0u; index < aboard.size(); ++index) {
+				if (index % 8u != 0u) { ImGui::SameLine(); }
+				impl_app_entity_button(app, aboard[index], select);
+			}
+			ImGui::PopID();
+		}
+		ImGui::TreePop();
+	}
+	if (select) { app.selected = select; }
+
+	ImGui::End();
+}
+
+static
+auto impl_app_panel_conversations(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Conversations")) {
+		ImGui::End();
+		return;
+	}
+
+	srat::slice<csim::Conversation const> const active = (
+		csim::conversations_active()
+	);
+	ImGui::Text("%zu active", active.size());
+
+	// -- one row per conversation
+	std::optional<entt::entity> select;
+	if (ImGui::BeginTable("conversations", 6, skImplAppTableFlags)) {
+		ImGui::TableSetupColumn("kind");
+		ImGui::TableSetupColumn("participants");
+		ImGui::TableSetupColumn("footprint");
+		ImGui::TableSetupColumn("speaker");
+		ImGui::TableSetupColumn("turns");
+		ImGui::TableSetupColumn("next turn");
+		ImGui::TableHeadersRow();
+
+		for (csim::Conversation const conversation : active) {
+			ImGui::TableNextRow();
+			ImGui::PushID(static_cast<int>(conversation.id));
+
+			// -- columns
+			ImGui::TableNextColumn();
+			csim::ConversationKind const kind = (
+				csim::conversation_kind(conversation)
+			);
+			std::string const kindName { csim::enum_name(kind) };
+			if (kind == csim::ConversationKind::Argument) {
+				ImGui::TextColored(
+					ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+					"%s",
+					kindName.c_str()
+				);
+			} else {
+				ImGui::TextUnformatted(kindName.c_str());
+			}
+			ImGui::TableNextColumn();
+			ImGui::PushID("participants");
+			for (
+				entt::entity const participant
+				: csim::conversation_participants(conversation)
+			) {
+				impl_app_entity_button(app, participant, select);
+				ImGui::SameLine();
+			}
+			ImGui::PopID();
+			ImGui::TableNextColumn();
+			i32bbox2 const bounds = (
+				csim::conversation_footprint(conversation).bounds
+			);
+			ImGui::Text(
+				"%d, %d - %d, %d",
+				bounds.min.x,
+				bounds.min.y,
+				bounds.max.x,
+				bounds.max.y
+			);
+			ImGui::TableNextColumn();
+			ImGui::PushID("speaker");
+			impl_app_entity_button(
+				app,
+				csim::conversation_turn_speaker(conversation),
+				select
+			);
+			ImGui::PopID();
+			ImGui::TableNextColumn();
+			ImGui::Text("%u", csim::conversation_turn_count(conversation));
+			ImGui::TableNextColumn();
+			csim::CalendarTimestamp const due = (
+				csim::conversation_turn_due(conversation)
+			);
+			u64 const waiting = (
+				due > app.timestamp ? (due - app.timestamp).ticks : 0u
+			);
+			ImGui::Text("%llus", static_cast<unsigned long long>(waiting));
+
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	if (select) { app.selected = select; }
+
+	ImGui::End();
+}
+
+// counts someone who knows of an event, and everyone below them in the rumor
+//   tree, as shown
+static
+auto impl_app_rumor_hide(
+	std::vector<ImplAppRumor> const & rumors,
+	std::vector<bool> & shown,
+	usize const index
+) -> void
+{
+	shown[index] = true;
+	for (usize other = 0u; other < rumors.size(); ++other) {
+		std::vector<entt::entity> const & tellers = rumors[other].tellers;
+		if (shown[other] || tellers.empty()) { continue; }
+		if (tellers.front() != rumors[index].character) { continue; }
+		impl_app_rumor_hide(rumors, shown, other);
+	}
+}
+
+// a tree node for someone who knows of an event, holding everyone they were
+//   the first to tell, red when they got it wrong
+static
+auto impl_app_rumor_node(
+	csim::App & app,
+	std::vector<ImplAppRumor> const & rumors,
+	std::vector<bool> & shown,
+	usize const index,
+	std::optional<entt::entity> & select
+) -> void
+{
+	// -- header
+	ImplAppRumor const & rumor = rumors[index];
+	shown[index] = true;
+	auto const & memory = (
+		app.registry.get<csim::CharacterComponentMemory>(rumor.character)
+	);
+	std::string header = (
+		std::format(
+			"{} {} {}: {}  {}%",
+			impl_app_character_label(app, rumor.character),
+			rumor.tellers.empty() ? "saw" : "heard",
+			impl_app_time_text(rumor.timestamp),
+			csim::render_memory_claim_text(rumor.claim, memory.personas()),
+			rumor.confidence
+		)
+	);
+
+	// -- others who told it too
+	for (usize other = 1u; other < rumor.tellers.size(); ++other) {
+		header += other == 1u ? ", also from " : " and ";
+		header += impl_app_character_label(app, rumor.tellers[other]);
+	}
+
+	// -- everyone they told first
+	std::vector<usize> listeners {};
+	for (usize other = 0u; other < rumors.size(); ++other) {
+		std::vector<entt::entity> const & tellers = rumors[other].tellers;
+		if (shown[other] || tellers.empty()) { continue; }
+		if (tellers.front() == rumor.character) { listeners.emplace_back(other); }
+	}
+
+	// -- node
+	ImGui::PushID(static_cast<int>(index));
+	impl_app_entity_button(app, rumor.character, select);
+	ImGui::SameLine();
+	ImVec4 const known = (
+		rumor.tellers.empty()
+		? ImVec4(0.5f, 1.0f, 0.6f, 1.0f)
+		: ImVec4(1.0f, 0.9f, 0.4f, 1.0f)
+	);
+	ImGui::PushStyleColor(
+		ImGuiCol_Text,
+		rumor.mistaken ? ImVec4(1.0f, 0.4f, 0.4f, 1.0f) : known
+	);
+	bool const open = (
+		ImGui::TreeNodeEx(
+			"rumor",
+			ImGuiTreeNodeFlags_DefaultOpen
+				| (listeners.empty() ? ImGuiTreeNodeFlags_Leaf : 0),
+			"%s",
+			header.c_str()
+		)
+	);
+	ImGui::PopStyleColor();
+	for (usize const listener : listeners) {
+		if (shown[listener]) { continue; }
+		// closed branches still count as shown
+		if (open) {
+			impl_app_rumor_node(app, rumors, shown, listener, select);
+		} else {
+			impl_app_rumor_hide(rumors, shown, listener);
+		}
+	}
+	if (open) { ImGui::TreePop(); }
+	ImGui::PopID();
+}
+
+// shows what really happened in the selected event, and how word of it spread
+static
+auto impl_app_event_detail(
+	csim::App & app,
+	std::optional<entt::entity> & select
+) -> void
+{
+	csim::MemoryEvent const event = app.selectedEvent;
+	if (event.id == 0u || !csim::memory_event_valid(event)) {
+		ImGui::TextDisabled("select an event");
+		return;
+	}
+
+	// -- what really happened
+	csim::MemoryEventCreateInfo const & info = csim::memory_event_info(event);
+	std::string const truth = (
+		csim::render_memory_event_text(
+			app.registry,
+			event
+		)
+	);
+	std::string const when = (
+		std::format(
+			"{}{}",
+			impl_app_time_text(info.timestamp),
+			impl_app_site_text(csim::world_site_at(info.place))
+		)
+	);
+	ImGui::TextWrapped("%s", truth.c_str());
+	ImGui::TextUnformatted(when.c_str());
+	ImGui::PushID("actors");
+	for (u32 actor = 0u; actor < info.actorCount; ++actor) {
+		if (actor > 0u) { ImGui::SameLine(); }
+		ImGui::PushID(static_cast<int>(actor));
+		impl_app_entity_button(app, info.actors[actor], select);
+		ImGui::PopID();
+	}
+	ImGui::PopID();
+	if (ImGui::Button("go to place")) { app.cameraGoToPlace = info.place; }
+
+	// -- how it spread, from those who saw it
+	ImGui::SeparatorText("rumor");
+	ImGui::PushID("rumor");
+	std::vector<ImplAppRumor> const rumors = impl_app_event_rumors(app, event);
+	if (rumors.empty()) { ImGui::TextDisabled("nobody knows"); }
+	std::vector<bool> shown(rumors.size(), false);
+	for (usize index = 0u; index < rumors.size(); ++index) {
+		if (!rumors[index].tellers.empty()) { continue; }
+		impl_app_rumor_node(app, rumors, shown, index, select);
+	}
+
+	// -- from those who have forgotten it since
+	bool const orphans = std::ranges::find(shown, false) != shown.end();
+	if (orphans) { ImGui::SeparatorText("from someone who forgot"); }
+	for (usize index = 0u; index < rumors.size(); ++index) {
+		if (shown[index]) { continue; }
+		impl_app_rumor_node(app, rumors, shown, index, select);
+	}
+	ImGui::PopID();
+}
+
+// how many know of an event
+struct ImplAppEventCounts {
+	u32 saw;
+	u32 heard;
+	u32 mistaken;
+};
+
+// returns how many know of each event, by event id
+static
+auto impl_app_event_counts(
+	csim::App const & app
+) -> std::unordered_map<u64, ImplAppEventCounts>
+{
+	std::unordered_map<u64, ImplAppEventCounts> counts {};
+	auto const view = app.registry.view<csim::CharacterComponentMemory const>();
+	for (auto const [character, memory] : view.each()) {
+		// -- counts, with who gets it wrong
+		auto const count = [&](
+			csim::MemoryEvent const event,
+			csim::MemoryClaim const & claim,
+			bool const saw
+		) {
+			if (!csim::memory_event_valid(event)) { return; }
+			bool const mistaken = (
+				csim::render_memory_claim_mistaken(
+					app.registry,
+					claim,
+					memory.personas(),
+					character,
+					csim::memory_event_info(event)
+				)
+			);
+			ImplAppEventCounts & counted = counts[event.id];
+			counted.saw += saw ? 1u : 0u;
+			counted.heard += saw ? 0u : 1u;
+			counted.mistaken += mistaken ? 1u : 0u;
+		};
+		std::vector<csim::MemoryEvent> seen {};
+		for (csim::MemoryEpisode const & episode : memory.episodes()) {
+			count(episode.event, episode.claim, true);
+			seen.emplace_back(episode.event);
+		}
+
+		// -- hearsay, the first account of each
+		for (csim::MemoryHearsay const & hearsay : memory.hearsay()) {
+			if (std::ranges::contains(seen, hearsay.event)) { continue; }
+			count(hearsay.event, hearsay.claim, false);
+			seen.emplace_back(hearsay.event);
+		}
+	}
+	return counts;
+}
+
+// a row of the events table, which selects the event
+static
+auto impl_app_event_row(
+	csim::App & app,
+	csim::MemoryEvent const event,
+	ImplAppEventCounts const count
+) -> void
+{
+	csim::MemoryEventCreateInfo const & info = csim::memory_event_info(event);
+	std::string const when = impl_app_time_text(info.timestamp);
+	std::string const what = (
+		std::format(
+			"{}{}",
+			csim::render_memory_event_text(app.registry, event),
+			impl_app_site_text(csim::world_site_at(info.place))
+		)
+	);
+	ImGui::TableNextRow();
+	ImGui::PushID(static_cast<int>(event.id));
+
+	// -- columns
+	ImGui::TableNextColumn();
+	bool const clicked = (
+		ImGui::Selectable(
+			when.c_str(),
+			event == app.selectedEvent,
+			ImGuiSelectableFlags_SpanAllColumns
+		)
+	);
+	if (clicked) { app.selectedEvent = event; }
+	ImGui::TableNextColumn();
+	ImGui::TextUnformatted(what.c_str());
+	ImGui::TableNextColumn();
+	ImGui::Text("%u", count.saw);
+	ImGui::TableNextColumn();
+	ImGui::Text("%u", count.heard);
+	ImGui::TableNextColumn();
+	if (count.mistaken > 0u) {
+		ImGui::TextColored(
+			ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+			"%u",
+			count.mistaken
+		);
+	} else {
+		ImGui::TextUnformatted("0");
+	}
+	ImGui::PopID();
+}
+
+// lists everything that really happened, against how it is remembered
+static
+auto impl_app_panel_events(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Events")) {
+		ImGui::End();
+		return;
+	}
+	std::optional<entt::entity> select;
+	srat::slice<csim::MemoryEvent const> const events = csim::memory_events();
+	ImGui::Text("%zu events", events.size());
+
+	// -- one row per event, newest first
+	ImGuiTableFlags const flags = (
+		skImplAppTableFlags | ImGuiTableFlags_ScrollY
+	);
+	f32 const listHeight = ImGui::GetContentRegionAvail().y * 0.5f;
+	ImVec2 const listSize { 0.0f, listHeight };
+	if (ImGui::BeginTable("events", 5, flags, listSize)) {
+		ImGui::TableSetupScrollFreeze(0, 1);
+		ImGui::TableSetupColumn("when");
+		ImGui::TableSetupColumn("what");
+		ImGui::TableSetupColumn("saw");
+		ImGui::TableSetupColumn("heard");
+		ImGui::TableSetupColumn("wrong");
+		ImGui::TableHeadersRow();
+		std::unordered_map<u64, ImplAppEventCounts> const counts = (
+			impl_app_event_counts(app)
+		);
+		ImGuiListClipper clipper;
+		clipper.Begin(static_cast<int>(events.size()));
+		while (clipper.Step()) {
+			for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+				usize const index = events.size() - 1u - static_cast<usize>(row);
+				csim::MemoryEvent const event = events[index];
+				auto const found = counts.find(event.id);
+				ImplAppEventCounts const count = (
+					found == counts.end() ? ImplAppEventCounts {} : found->second
+				);
+				impl_app_event_row(app, event, count);
+			}
+		}
+		ImGui::EndTable();
+	}
+
+	// -- selected event
+	ImGui::BeginChild("event");
+	impl_app_event_detail(app, select);
+	ImGui::EndChild();
+	if (select) { app.selected = select; }
+
+	ImGui::End();
+}
+
+static
+auto impl_app_panel_speech(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Speech")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- filter
+	ImGui::Checkbox("selected character only", &app.speechSelectedOnly);
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	ImGui::Text("%zu actions", log.size());
+
+	// -- rows that pass the filter, newest first
+	std::vector<u32> rows;
+	for (usize index = log.size(); index > 0u; --index) {
+		csim::SpeechAction const & action = log[index - 1u];
+		bool const involvesSelected = (
+			app.selected
+			&& (action.speaker == *app.selected
+				|| action.addressee == *app.selected)
+		);
+		if (app.speechSelectedOnly && !involvesSelected) { continue; }
+		rows.emplace_back(static_cast<u32>(index - 1u));
+	}
+
+	// -- table
+	std::optional<entt::entity> select;
+	ImGuiTableFlags const flags = (
+		skImplAppTableFlags | ImGuiTableFlags_ScrollY
+	);
+	if (ImGui::BeginTable("speech", 5, flags)) {
+		ImGui::TableSetupScrollFreeze(0, 1);
+		ImGui::TableSetupColumn("time");
+		ImGui::TableSetupColumn("speaker");
+		ImGui::TableSetupColumn("action");
+		ImGui::TableSetupColumn("to");
+		ImGui::TableSetupColumn("at");
+		ImGui::TableHeadersRow();
+
+		ImGuiListClipper clipper;
+		clipper.Begin(static_cast<int>(rows.size()));
+		while (clipper.Step()) {
+			for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+				csim::SpeechAction const & action = (
+					log[rows[static_cast<usize>(row)]]
+				);
+				csim::CalendarDate const date = (
+					csim::calendar_date(action.timestamp)
+				);
+				std::string_view const kind = csim::enum_name(action.content.kind);
+				ImGui::TableNextRow();
+				ImGui::PushID(row);
+
+				// -- columns
+				ImGui::TableNextColumn();
+				ImGui::Text(
+					"%02u:%02u:%02u",
+					date.hour,
+					date.minute,
+					date.second
+				);
+				ImGui::TableNextColumn();
+				impl_app_entity_button(app, action.speaker, select);
+				ImGui::TableNextColumn();
+				ImGui::TextUnformatted(kind.data(), kind.data() + kind.size());
+				if (action.content.kind == csim::CommunicationKind::Gossip) {
+					std::string const told = (
+						csim::render_memory_report_text(action.content.report)
+					);
+					ImGui::SameLine();
+					ImGui::TextUnformatted(told.c_str());
+				}
+				bool const question = (
+					action.content.kind == csim::CommunicationKind::Question
+					|| action.content.kind == csim::CommunicationKind::Answer
+					|| action.content.kind == csim::CommunicationKind::Account
+				);
+				if (question) {
+					std::string const said = (
+						csim::render_memory_question_text(action.content)
+					);
+					ImGui::SameLine();
+					ImGui::TextUnformatted(said.c_str());
+				}
+				if (action.content.kind == csim::CommunicationKind::Opinion) {
+					std::string const thinks = (
+						csim::render_memory_opinion_text(
+							action.content.report,
+							action.content.opinion
+						)
+					);
+					ImGui::SameLine();
+					ImGui::TextUnformatted(thinks.c_str());
+				}
+				ImGui::TableNextColumn();
+				impl_app_entity_button(app, action.addressee, select);
+				ImGui::TableNextColumn();
+				ImGui::Text(
+					"%d %d",
+					action.position.position.x,
+					action.position.position.y
+				);
+
+				ImGui::PopID();
+			}
+		}
+		ImGui::EndTable();
+	}
+	if (select) { app.selected = select; }
+
+	ImGui::End();
+}
+
+// pauses with space, and picks a speed with the number keys
+static
+auto impl_app_keys(csim::App & app) -> void
+{
+	if (ImGui::GetIO().WantTextInput) { return; }
+
+	// -- pause, which also stops forwarding
+	if (ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+		app.paused = app.forwardTarget ? true : !app.paused;
+		impl_app_forward_stop(app);
+	}
+
+	// -- speed, which also runs
+	srat::array<ImGuiKey, 4> const keys {{
+		ImGuiKey_1, ImGuiKey_2, ImGuiKey_3, ImGuiKey_4,
+	}};
+	for (usize index = 0u; index < keys.size(); ++index) {
+		if (!ImGui::IsKeyPressed(keys[index], false)) { continue; }
+		app.speedIndex = index;
+		app.paused = false;
+		impl_app_forward_stop(app);
+	}
 }
 
 // -----------------------------------------------------------------------------
@@ -443,11 +6438,87 @@ auto impl_app_panel_character(csim::App & app) -> void
 
 auto csim::app_frame(App & app) -> void
 {
-	if (!app.paused) {
-		impl_app_step(app, static_cast<u32>(app.ticksPerFrame));
+	// -- real time passed since the last frame
+	auto const now = std::chrono::steady_clock::now();
+	std::chrono::duration<f64> const elapsed = now - app.lastFrame;
+	app.lastFrame = now;
+	impl_app_keys(app);
+
+	// -- perf of the previous frame's ticks
+	impl_app_perf_update(app, elapsed.count());
+
+	// -- forward as far as the frame rate allows
+	app.frameTickMilliseconds = 0.0;
+	if (app.forwardTarget) {
+		if (app.timestamp < *app.forwardTarget) {
+			u64 const left = (*app.forwardTarget - app.timestamp).ticks;
+			impl_app_step_budgeted(app, left);
+		}
+		bool const over = (
+			app.forwardTarget && app.timestamp >= *app.forwardTarget
+		);
+		if (over && app.forwardCharacter) {
+			app.forwardResult = "nothing in a day";
+		}
+		if (over && app.forwardCrime) {
+			app.forwardResult = "nothing in ten days";
+		}
+		if (over) { impl_app_forward_stop(app); }
 	}
+
+	// -- run the ticks owed at the current speed
+	if (!app.paused && !app.forwardTarget) {
+		f64 const speed = static_cast<f64>(skImplAppSpeeds[app.speedIndex]);
+		app.tickDebt = (
+			std::min(
+				app.tickDebt + elapsed.count() * speed,
+				skImplAppTicksPerFrameMax
+			)
+		);
+		f64 const whole = std::floor(app.tickDebt);
+		app.tickDebt -= whole;
+		// ticks that don't fit are dropped, running slower instead
+		if (whole > 0.0) {
+			impl_app_step_budgeted(app, static_cast<u64>(whole));
+		}
+
+		// -- play out the last tick until the next one is due
+		app.tickFraction = static_cast<f32>(app.tickDebt);
+	}
+
+	// -- panels
+	impl_app_panel_clock(app);
 	impl_app_panel_controls(app);
 	impl_app_panel_world(app);
 	impl_app_panel_systems(app);
+	impl_app_panel_perf(app);
 	impl_app_panel_character(app);
+	impl_app_panel_speech(app);
+	impl_app_panel_conversations(app);
+	impl_app_panel_events(app);
+	impl_app_panel_venues(app);
+	impl_app_panel_transit(app);
+	impl_app_panel_matches(app);
+	impl_app_panel_hearing(app);
+	impl_app_panel_cults(app);
+	impl_app_panel_stalking(app);
+	impl_app_panel_crimes(app);
+	impl_app_panel_comms(app);
+	impl_app_panel_households(app);
+	impl_app_panel_layers(app);
+	impl_app_panel_workplaces(app);
+}
+
+auto csim::app_frame_end(App & app) -> void
+{
+	// -- time spent on everything but ticks
+	std::chrono::duration<f64, std::milli> const spent = (
+		std::chrono::steady_clock::now() - app.lastFrame
+	);
+	app.frameOtherMilliseconds = (
+		std::max(
+			spent.count() - app.frameTickMilliseconds,
+			app.frameOtherMilliseconds * skImplAppFrameWorstDecay
+		)
+	);
 }

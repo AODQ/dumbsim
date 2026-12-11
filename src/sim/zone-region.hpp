@@ -15,24 +15,21 @@
 // -----------------------------------------------------------------------------
 // -- zone region
 // -----------------------------------------------------------------------------
-// REVIEW a named, tagged area that splits up a zone, such as a home, a tavern
-// REVIEW or a square, which characters go to
+// a named area of a zone, such as a room or a floor of desks
 
 namespace csim
 {
-	enum struct ZoneRegionTag : u8 {
-		Home,
-		Meeting,
-	};
+	struct ZoneRegion {
+		u64 id;
 
-	struct ZoneRegion { u64 id; };
+		auto operator<=>(ZoneRegion const &) const = default;
+	};
 
 	struct ZoneRegionCreateInfo {
 		char const * name;
 		Zone zone;
-		// REVIEW zone-local tiles, inclusive on both ends
+		// zone-local tiles, inclusive
 		i32bbox2 bounds;
-		srat::slice<ZoneRegionTag const> tags;
 	};
 
 	[[nodiscard]]
@@ -55,21 +52,20 @@ namespace csim
 	[[nodiscard]]
 	auto zone_region_bounds(ZoneRegion const region) -> i32bbox2;
 
-	[[nodiscard]]
-	auto zone_region_has_tag(
-		ZoneRegion const region,
-		ZoneRegionTag const tag
-	) -> bool;
-
-	// REVIEW returns true if the position is within the region
+	// returns true if the position is within the region
 	[[nodiscard]]
 	auto zone_region_contains(
 		ZoneRegion const region,
 		ZonePosition const & position
 	) -> bool;
 
-	// REVIEW returns a random passable unoccupied tile within the region, or
-	// REVIEW nothing if every tile is taken
+	// returns the first region, in creation order, the position is within
+	[[nodiscard]]
+	auto zone_region_at(
+		ZonePosition const & position
+	) -> std::optional<ZoneRegion>;
+
+	// returns a random free tile within the region, or nothing if full
 	[[nodiscard]]
 	auto zone_region_free_tile_pick(
 		ZoneRegion const region,

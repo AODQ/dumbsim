@@ -134,9 +134,11 @@ auto csim::executor_parallel_for(
 	// -- split into chunks
 	// about four chunks per worker, so uneven chunks still balance out
 	u32 const chunkTarget = data.workerCount * 4u;
-	u32 const chunkSize = u32_max(
-		data.minChunkSize,
-		(count + chunkTarget - 1u) / chunkTarget
+	u32 const chunkSize = (
+		u32_max(
+			data.minChunkSize,
+			(count + chunkTarget - 1u) / chunkTarget
+		)
 	);
 	u32 const chunkCount = (count + chunkSize - 1u) / chunkSize;
 	tf::Taskflow chunks;

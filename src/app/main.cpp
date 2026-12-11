@@ -65,7 +65,6 @@ auto main() -> int
 	IMGUI_CHECKVERSION();
 	ImGui::CreateContext();
 	ImGuiIO & io = ImGui::GetIO();
-	io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 	io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 	if (glfwGetPlatform() != GLFW_PLATFORM_WAYLAND) {
 		io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
@@ -106,6 +105,7 @@ auto main() -> int
 			ImGui::RenderPlatformWindowsDefault();
 			glfwMakeContextCurrent(context);
 		}
+		csim::app_frame_end(*app);
 		glfwSwapBuffers(window);
 	}
 

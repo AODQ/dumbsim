@@ -2,6 +2,7 @@
 
 #include <srat/core-handle.hpp>
 
+#include <chrono>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,6 +17,7 @@ struct ImplScheduleSystem {
 	csim::ScheduleSystemFn fn;
 	// earlier systems whose sections conflict with this one's
 	std::vector<u32> dependencies;
+	csim::ScheduleSystemTime time;
 };
 
 struct ImplScheduleData {
@@ -103,9 +105,11 @@ auto impl_schedule_systems_conflict(
 	for (csim::ScheduleSection const & sectionA : a.sections) {
 		for (csim::ScheduleSection const & sectionB : b.sections) {
 			if (sectionA.id != sectionB.id) { continue; }
-			bool const conflicts = csim::schedule_section_access_conflicts(
-				sectionA.access,
-				sectionB.access
+			bool const conflicts = (
+				csim::schedule_section_access_conflicts(
+					sectionA.access,
+					sectionB.access
+				)
 			);
 			if (conflicts) { return true; }
 		}
@@ -128,6 +132,7 @@ auto csim::schedule_system_add(
 		),
 		.fn = createInfo.fn,
 		.dependencies = {},
+		.time = {},
 	};
 
 	// -- depend on every earlier conflicting system
@@ -188,9 +193,25 @@ auto csim::schedule_system_dependencies(
 // -- run
 // -----------------------------------------------------------------------------
 
+// runs the system and adds its run time
+static
+auto impl_schedule_system_run(
+	ImplScheduleSystem & system,
+	csim::ScheduleSystemContext const & context
+) -> void
+{
+	auto const start = std::chrono::steady_clock::now();
+	system.fn(context);
+	std::chrono::nanoseconds const elapsed = (
+		std::chrono::steady_clock::now() - start
+	);
+	system.time.nanoseconds += static_cast<u64>(elapsed.count());
+	system.time.runCount += 1u;
+}
+
 auto csim::schedule_run(ScheduleRunInfo const & runInfo) -> void
 {
-	ImplScheduleData const & data = impl_schedule_data(runInfo.schedule);
+	ImplScheduleData & data = impl_schedule_data(runInfo.schedule);
 	ScheduleSystemContext const context {
 		.registry = runInfo.registry,
 		.timestamp = runInfo.timestamp,
@@ -199,8 +220,8 @@ auto csim::schedule_run(ScheduleRunInfo const & runInfo) -> void
 
 	// -- run systems in order on the calling thread
 	if (!runInfo.runInParallel) {
-		for (ImplScheduleSystem const & system : data.systems) {
-			system.fn(context);
+		for (ImplScheduleSystem & system : data.systems) {
+			impl_schedule_system_run(system, context);
 		}
 		return;
 	}
@@ -214,8 +235,23 @@ auto csim::schedule_run(ScheduleRunInfo const & runInfo) -> void
 				return schedule_system_dependencies(runInfo.schedule, task);
 			},
 			.run = [&data, &context](u32 const task) {
-				data.systems[task].fn(context);
+				impl_schedule_system_run(data.systems[task], context);
 			},
 		}
 	);
+}
+
+auto csim::schedule_system_time(
+	Schedule const schedule,
+	u32 const systemIndex
+) -> ScheduleSystemTime
+{
+	return impl_schedule_data(schedule).systems[systemIndex].time;
+}
+
+auto csim::schedule_time_reset(Schedule const schedule) -> void
+{
+	for (ImplScheduleSystem & system : impl_schedule_data(schedule).systems) {
+		system.time = {};
+	}
 }

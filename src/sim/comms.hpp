@@ -1,6 +1,8 @@
 #pragma once
 
 #include <sim/calendar.hpp>
+#include <sim/communication-content.hpp>
+#include <sim/schedule.hpp>
 
 #include <srat/core-array.hpp>
 #include <srat/core-types.hpp>
@@ -8,6 +10,7 @@
 #include <entt/entity/entity.hpp>
 
 #include <source_location>
+#include <string_view>
 
 // -----------------------------------------------------------------------------
 // -- comms channel
@@ -23,7 +26,8 @@ namespace csim
 	struct CommsChannel { u64 id; };
 
 	struct CommsChannelCreateInfo {
-		char const * debugName;
+		// copied, as shown to characters and in the interface
+		char const * name;
 	};
 
 	[[nodiscard]]
@@ -36,6 +40,13 @@ namespace csim
 
 	[[nodiscard]]
 	auto comms_channel_valid(CommsChannel const channel) -> bool;
+
+	[[nodiscard]]
+	auto comms_channel_name(CommsChannel const channel) -> std::string_view;
+
+	// every live channel, in creation order
+	[[nodiscard]]
+	auto comms_channels() -> srat::slice<CommsChannel const>;
 
 	// adds a member who reads from the channel's next committed message
 	auto comms_channel_member_add(
@@ -67,33 +78,18 @@ namespace csim
 
 namespace csim
 {
-	enum struct CommsMessageKind : u8 {
-		// join the sender at a place and time
-		Invitation,
-		// work done in exchange for a reward
-		Offer,
-		// asking for help, money or a favor
-		Request,
-		// news, gossip or warnings
-		Announcement,
-		// a reply to an earlier message in the same channel
-		Response,
-	};
-
 	// index of a message within its channel
 	using CommsMessageIndex = u32;
 
 	static constexpr CommsMessageIndex skCommsMessageSentinel = UINT32_MAX;
 
 	struct CommsMessage {
-		CommsMessageKind kind;
+		CommunicationContent content;
 		entt::entity sender;
 		// timestamp the message was posted on
 		CalendarTimestamp timestamp;
 		// message being replied to, or skCommsMessageSentinel
 		CommsMessageIndex replyTo;
-		// kind specific contents
-		srat::array<u64, 4> payload;
 	};
 }
 
@@ -105,9 +101,6 @@ namespace csim
 
 namespace csim
 {
-	// workers at or above this can't post
-	static constexpr u32 skCommsWorkerMax = 64u;
-
 	struct CommsPostInfo {
 		CommsChannel channel;
 		CommsMessage message;
@@ -120,11 +113,15 @@ namespace csim
 	// moves every queued message into its channel, ordered by tick, sender
 	// and contents so the order never depends on which worker posted
 	auto comms_commit() -> void;
+
+	// adds the commit system to the schedule, to run at the end of the tick
+	auto comms_schedule_add(Schedule const schedule) -> void;
 }
 
 // -----------------------------------------------------------------------------
 // -- comms read
 // -----------------------------------------------------------------------------
+// returned slices are only valid until the next commit
 
 namespace csim
 {

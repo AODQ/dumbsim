@@ -45,7 +45,7 @@ file(
 
 add_custom_command(
 	OUTPUT ${CMAKE_BINARY_DIR}/line-length.stamp
-	COMMAND line-length 80 4 ${line-length-sources}
+	COMMAND line-length 80 3 ${line-length-sources}
 	COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/line-length.stamp
 	DEPENDS line-length ${line-length-sources}
 	COMMENT "Checking line length"
@@ -89,10 +89,58 @@ add_library(
 	src/sim/character.cpp
 	src/sim/executor.cpp
 	src/sim/schedule.cpp
-	src/sim/scenario.cpp
+	src/sim/character-watch.cpp
 	src/sim/comms.cpp
 	src/sim/zone-region.cpp
 	src/sim/character-agenda.cpp
+	src/sim/character-perception.cpp
+	src/sim/speech.cpp
+	src/sim/character-speech.cpp
+	src/sim/conversation.cpp
+	src/sim/character-conversation.cpp
+	src/sim/character-argument.cpp
+	src/sim/character-communication.cpp
+	src/sim/character-casing.cpp
+	src/sim/character-crime.cpp
+	src/sim/crime-log.cpp
+	src/sim/house.cpp
+	src/sim/house-belief.cpp
+	src/sim/character-cult.cpp
+	src/sim/character-demeanour.cpp
+	src/sim/character-glance.cpp
+	src/sim/character-errand.cpp
+	src/sim/character-facing.cpp
+	src/sim/conversation-space.cpp
+	src/sim/faith.cpp
+	src/sim/household.cpp
+	src/sim/workplace.cpp
+	src/sim/world-site.cpp
+	src/sim/character-mood.cpp
+	src/sim/character-question.cpp
+	src/sim/character-stalk.cpp
+	src/sim/character-routine.cpp
+	src/sim/character-appearance.cpp
+	src/sim/character-traits.cpp
+	src/sim/character-name.cpp
+	src/sim/memory-persona.cpp
+	src/sim/memory-event.cpp
+	src/sim/memory-report.cpp
+	src/sim/memory-tie.cpp
+	src/sim/memory-whereabouts.cpp
+	src/sim/character-personality.cpp
+	src/sim/match.cpp
+	src/sim/character-appointment.cpp
+	src/sim/character-hearing.cpp
+	src/sim/character-intoxication.cpp
+	src/sim/character-gossip.cpp
+	src/sim/character-outing.cpp
+	src/sim/venue.cpp
+	src/sim/crosswalk.cpp
+	src/sim/transit.cpp
+	src/sim/character-transit.cpp
+	src/sim/character-memory.cpp
+	src/sim/character-household.cpp
+	src/sim/character-inventory.cpp
 )
 target_include_directories(
 	crime-sim-core
@@ -134,6 +182,24 @@ target_link_libraries(
 )
 
 # ------------------------------------------------------------------------------
+# -- crime-sim scenario, hand-built worlds for tests and the app
+# ------------------------------------------------------------------------------
+
+add_library(
+	crime-sim-scenario
+	STATIC
+	src/scenario/scenario.cpp
+)
+target_link_libraries(
+	crime-sim-scenario
+	PUBLIC
+	crime-sim-core
+	crime-sim-shim
+	PRIVATE
+	crime-sim-flags
+)
+
+# ------------------------------------------------------------------------------
 # -- crime-sim render, simulation to visuals without any graphics api
 # ------------------------------------------------------------------------------
 
@@ -141,6 +207,12 @@ add_library(
 	crime-sim-render
 	STATIC
 	src/render/cells.cpp
+	src/render/characters.cpp
+	src/render/transit.cpp
+	src/render/memory-text.cpp
+	src/render/milestone.cpp
+	src/render/speech-text.cpp
+	src/render/activity-text.cpp
 )
 target_link_libraries(
 	crime-sim-render
@@ -164,7 +236,7 @@ if(CRIME_SIM_BUILD_APP)
 		crime-sim
 		PRIVATE
 		crime-sim-render
-		crime-sim-shim
+		crime-sim-scenario
 		crime-sim-imgui
 		crime-sim-flags
 	)
@@ -183,27 +255,70 @@ if(CRIME_SIM_BUILD_TESTS)
 	add_executable(
 		crime-sim-tests
 		tests/main.cpp
-		tests/core-enum.cpp
-		tests/core-multi-vector.cpp
-		tests/sampler.cpp
-		tests/zone.cpp
-		tests/path.cpp
-		tests/world-path.cpp
-		tests/character.cpp
-		tests/executor.cpp
-		tests/schedule.cpp
-		tests/determinism.cpp
-		tests/render-cells.cpp
-		tests/comms.cpp
-		tests/calendar.cpp
-		tests/zone-region.cpp
-		tests/character-agenda.cpp
+		tests/test-core-enum.cpp
+		tests/test-core-multi-vector.cpp
+		tests/test-core-post-log.cpp
+		tests/test-sampler.cpp
+		tests/test-zone.cpp
+		tests/test-path.cpp
+		tests/test-path-road.cpp
+		tests/test-world-path.cpp
+		tests/test-character.cpp
+		tests/test-character-name.cpp
+		tests/test-executor.cpp
+		tests/test-schedule.cpp
+		tests/test-determinism.cpp
+		tests/test-render-cells.cpp
+		tests/test-render-characters.cpp
+		tests/test-render-memory-text.cpp
+		tests/test-render-milestone.cpp
+		tests/test-comms.cpp
+		tests/test-calendar.cpp
+		tests/test-zone-region.cpp
+		tests/test-character-agenda.cpp
+		tests/test-scenario-plaza.cpp
+		tests/test-character-perception.cpp
+		tests/test-speech.cpp
+		tests/test-conversation.cpp
+		tests/test-character-conversation.cpp
+		tests/test-character-communication.cpp
+		tests/test-character-facing.cpp
+		tests/test-conversation-space.cpp
+		tests/test-house.cpp
+		tests/test-house-belief.cpp
+		tests/test-household.cpp
+		tests/test-character-routine.cpp
+		tests/test-memory-persona.cpp
+		tests/test-memory-event.cpp
+		tests/test-memory-report.cpp
+		tests/test-memory-tie.cpp
+		tests/test-character-personality.cpp
+		tests/test-match.cpp
+		tests/test-character-appointment.cpp
+		tests/test-character-crime.cpp
+		tests/test-character-cult.cpp
+		tests/test-character-demeanour.cpp
+		tests/test-character-errand.cpp
+		tests/test-character-hearing.cpp
+		tests/test-character-traits.cpp
+		tests/test-character-mood.cpp
+		tests/test-character-intoxication.cpp
+		tests/test-character-question.cpp
+		tests/test-character-watch.cpp
+		tests/test-character-gossip.cpp
+		tests/test-character-outing.cpp
+		tests/test-venue.cpp
+		tests/test-transit.cpp
+		tests/test-character-memory.cpp
+		tests/test-world-site.cpp
+		tests/test-scenario-town.cpp
+		tests/test-scenario-medium.cpp
 	)
 	target_link_libraries(
 		crime-sim-tests
 		PRIVATE
 		crime-sim-render
-		crime-sim-shim
+		crime-sim-scenario
 		doctest::doctest
 		crime-sim-flags
 	)
@@ -222,7 +337,7 @@ endif()
 # ------------------------------------------------------------------------------
 
 install(
-	TARGETS srat crime-sim-core crime-sim-shim crime-sim-render
+	TARGETS srat crime-sim-core crime-sim-shim crime-sim-scenario crime-sim-render
 	ARCHIVE DESTINATION lib
 	LIBRARY DESTINATION lib
 )

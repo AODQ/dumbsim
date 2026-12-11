@@ -1,6 +1,10 @@
 #include <sim/character.hpp>
 
+#include <sim/character-transit.hpp>
+#include <sim/crosswalk.hpp>
+#include <sim/character-facing.hpp>
 #include <sim/sampler.hpp>
+#include <sim/speech.hpp>
 
 #include <algorithm>
 
@@ -19,10 +23,12 @@ auto csim::character_create(
 ) -> entt::entity
 {
 	entt::entity const character = registry.create();
-	bool const occupied = zone_occupy(
-		createInfo.position.zone,
-		createInfo.position.position,
-		character_occupant(character)
+	bool const occupied = (
+		zone_occupy(
+			createInfo.position.zone,
+			createInfo.position.position,
+			character_occupant(character)
+		)
 	);
 	SRAT_ASSERT(occupied);
 
@@ -41,6 +47,14 @@ auto csim::character_create(
 			.progress = 0u,
 			.blockedTicks = 0u,
 		}
+	);
+	registry.emplace<CharacterComponentTrail>(
+		character,
+		CharacterComponentTrail { .positions = { createInfo.position } }
+	);
+	registry.emplace<CharacterComponentFacing>(
+		character,
+		CharacterComponentFacing { .direction = { 0, 0 } }
 	);
 	registry.emplace<CharacterComponentIntent>(
 		character,
@@ -65,6 +79,27 @@ auto csim::character_destroy(
 	registry.destroy(character);
 }
 
+auto csim::character_place(
+	entt::registry & registry,
+	entt::entity const character,
+	ZonePosition const & position
+) -> void
+{
+	// -- from one tile to the other
+	auto & current = registry.get<CharacterComponentPosition>(character).value;
+	Occupant const self = character_occupant(character);
+	zone_vacate(current.zone, current.position, self);
+	bool const occupied = zone_occupy(position.zone, position.position, self);
+	SRAT_ASSERT(occupied);
+	current = position;
+	auto & trail = registry.get<CharacterComponentTrail>(character);
+	trail.positions.emplace_back(position);
+
+	// -- not going anywhere from there yet
+	character_path_set(registry, character, {});
+	registry.get<CharacterComponentIntent>(character).ready = false;
+}
+
 auto csim::character_path_set(
 	entt::registry & registry,
 	entt::entity const character,
@@ -83,10 +118,40 @@ auto csim::character_path_set(
 	movement.blockedTicks = 0u;
 }
 
+// ticks between a character looking for a route
+static constexpr u64 skImplCharacterTravelInterval = 8u;
+
+auto csim::character_travel_due(
+	entt::registry const & registry,
+	entt::entity const character,
+	ZoneRegion const region,
+	CalendarTimestamp const timestamp
+) -> bool
+{
+	// -- there, or on the way
+	ZoneRegion const target = (
+		character_transit_target(registry, character, region)
+	);
+	ZonePosition const position = (
+		registry.get<CharacterComponentPosition>(character).value
+	);
+	if (zone_region_contains(target, position)) { return true; }
+	auto const & path = registry.get<CharacterComponentPath>(character);
+	bool const travelling = path.cursor < path.steps.size();
+	if (travelling && zone_region_contains(target, path.steps.back())) {
+		return true;
+	}
+
+	// -- look now and then
+	u64 const stagger = entt::to_integral(character);
+	return (timestamp.tick + stagger) % skImplCharacterTravelInterval == 0u;
+}
+
 auto csim::character_travel_to_region(
 	CharacterTravelToRegionInfo const & travelInfo
 ) -> bool
 {
+	// -- fetch registry component data
 	entt::registry & registry = travelInfo.registry;
 	entt::entity const character = travelInfo.character;
 	ZonePosition const position = (
@@ -95,29 +160,45 @@ auto csim::character_travel_to_region(
 	CharacterComponentPath const & path = (
 		registry.get<CharacterComponentPath>(character)
 	);
+
+	// -- where to for now, which may be a stop
+	std::optional<ZoneRegion> const target = (
+		character_transit_direct(
+			registry,
+			character,
+			travelInfo.region,
+			travelInfo.timestamp
+		)
+	);
+	if (!target) { return true; }
+
+	// -- prepare travelling data
 	bool const travelling = path.cursor < path.steps.size();
+	// true when travelling directly into the target region
 	bool const travellingInto = (
 		travelling
-		&& zone_region_contains(travelInfo.region, path.steps.back())
+		&& zone_region_contains(*target, path.steps.back())
 	);
 
-	// -- REVIEW already inside
-	// REVIEW a leftover path leading out of the region is dropped
-	if (zone_region_contains(travelInfo.region, position)) {
+	// -- check if already inside target region
+	if (zone_region_contains(*target, position)) {
+		// a leftover path leading out of the region is dropped
 		if (travelling && !travellingInto) {
 			character_path_set(registry, character, {});
 		}
 		return true;
 	}
 
-	// -- REVIEW already travelling there
+	// -- check if already travelling there
 	if (travellingInto) { return true; }
 
-	// -- REVIEW route to a free tile
+	// -- need to create a route to destination
 	std::optional<ZonePosition> const tile = (
-		zone_region_free_tile_pick(travelInfo.region, travelInfo.stream)
+		zone_region_free_tile_pick(*target, travelInfo.stream)
 	);
 	if (!tile) { return false; }
+
+	// -- search for path
 	srat::slice<ZonePosition const> const steps = world_path_find(
 		WorldPathFindInfo {
 			.src = position,
@@ -126,6 +207,8 @@ auto csim::character_travel_to_region(
 		}
 	);
 	if (steps.empty()) { return false; }
+
+	// -- set and use new path
 	character_path_set(registry, character, steps);
 	return true;
 }
@@ -159,29 +242,41 @@ auto csim::characters_move_intent(
 	auto const & paths = registry.storage<CharacterComponentPath>();
 	auto & movements = registry.storage<CharacterComponentMovement>();
 	auto & intents = registry.storage<CharacterComponentIntent>();
+	auto & trails = registry.storage<CharacterComponentTrail>();
 	entt::entity const * const characters = intents.data();
 
-	// -- each character only writes its own components
 	executor_parallel_for(
 		executor,
 		static_cast<u32>(intents.size()),
 		[&](u32 const begin, u32 const end, u32 const) {
 			for (u32 index = begin; index < end; ++index) {
+				// -- fetch movement components
+				// a character only writes its own components
 				entt::entity const character = characters[index];
 				CharacterComponentPath const & path = paths.get(character);
 				CharacterComponentMovement & movement = (
 					movements.get(character)
 				);
 				CharacterComponentIntent & intent = intents.get(character);
+
+				// -- start a new trail
+				trails.get(character).positions.assign(
+					1u,
+					positions.get(character).value
+				);
+
+				// -- build up progress towards the next step
 				if (path.cursor >= path.steps.size()) {
 					movement.progress = 0u;
 					intent.ready = false;
 					continue;
 				}
 				ZonePosition const next = path.steps[path.cursor];
-				u32 const cost = impl_character_step_cost(
-					positions.get(character).value,
-					next
+				u32 const cost = (
+					impl_character_step_cost(
+						positions.get(character).value,
+						next
+					)
 				);
 				movement.progress += movement.speed;
 				intent.next = next;
@@ -205,16 +300,302 @@ auto impl_character_take_step(
 	auto & intent = registry.get<csim::CharacterComponentIntent>(character);
 
 	u32 const cost = impl_character_step_cost(position.value, intent.next);
-	bool const occupied = csim::zone_occupy(
-		intent.next.zone,
-		intent.next.position,
-		csim::character_occupant(character)
+	bool const occupied = (
+		csim::zone_occupy(
+			intent.next.zone,
+			intent.next.position,
+			csim::character_occupant(character)
+		)
 	);
 	SRAT_ASSERT(occupied);
 	position.value = intent.next;
+	auto & trail = registry.get<csim::CharacterComponentTrail>(character);
+	trail.positions.emplace_back(intent.next);
 	path.cursor += 1u;
 	movement.progress -= cost;
+	movement.tradeWith = entt::null;
 	intent.ready = false;
+}
+
+// returns true if the tile can be stepped onto from a neighbour without
+//   cutting a corner past an impassable tile
+static
+auto impl_character_step_open(
+	csim::Zone const zone,
+	i32v2 const from,
+	i32v2 const to
+) -> bool
+{
+	if (!csim::zone_contains(zone, to)) { return false; }
+	if (!csim::tile_passable(csim::zone_tile(zone, to))) { return false; }
+	if (from.x == to.x || from.y == to.y) { return true; }
+	i32v2 const sideX { to.x, from.y };
+	i32v2 const sideY { from.x, to.y };
+	return (
+		csim::tile_passable(csim::zone_tile(zone, sideX))
+		&& csim::tile_passable(csim::zone_tile(zone, sideY))
+	);
+}
+
+// returns true if the step goes up or down stairs
+static
+auto impl_character_step_stairs(
+	csim::ZonePosition const & from,
+	csim::ZonePosition const & to
+) -> bool
+{
+	if (from.zone.id == to.zone.id) { return false; }
+	for (csim::ZoneLink const & link : csim::zone_links(from.zone)) {
+		bool const taken = (
+			link.kind == csim::ZoneLinkKind::Stairs
+			&& link.position == from.position
+			&& link.target.id == to.zone.id
+			&& link.targetPosition == to.position
+		);
+		if (taken) { return true; }
+	}
+	return false;
+}
+
+// furthest from the stairs someone may step off onto, in tiles
+static constexpr i32 skImplCharacterLandingRadius = 3;
+
+// returns the free tile nearest the stairs to step off onto, clockwise from
+//   straight up, if there is one
+static
+auto impl_character_landing_pick(
+	csim::ZonePosition const & stairs
+) -> std::optional<csim::ZonePosition>
+{
+	static constexpr srat::array<i32v2, 8> skDirections {{
+		{ 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 },
+		{ 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 },
+	}};
+
+	// -- spread out from the stairs, over tiles that can be walked to
+	csim::Zone const zone = stairs.zone;
+	std::vector<i32v2> reached { stairs.position };
+	for (usize index = 0u; index < reached.size(); ++index) {
+		i32v2 const from = reached[index];
+		for (i32v2 const direction : skDirections) {
+			i32v2 const tile = from + direction;
+			i32v2 const offset = tile - stairs.position;
+			i32 const distance = (
+				std::max(std::abs(offset.x), std::abs(offset.y))
+			);
+			if (distance > skImplCharacterLandingRadius) { continue; }
+			if (std::ranges::contains(reached, tile)) { continue; }
+			if (!impl_character_step_open(zone, from, tile)) { continue; }
+
+			// -- take the first free tile that isn't stairs
+			bool const free = (
+				csim::zone_occupant(zone, tile) == csim::skOccupantSentinel
+				&& !csim::zone_stairs_at(zone, tile)
+				&& csim::tile_standable(csim::zone_tile(zone, tile))
+			);
+			if (free) {
+				return csim::ZonePosition { .zone = zone, .position = tile };
+			}
+			reached.emplace_back(tile);
+		}
+	}
+	return std::nullopt;
+}
+
+// steps along the route to pick it up again after stepping off stairs
+static constexpr u32 skImplCharacterRejoinSteps = 6u;
+
+// finds the way back to the character's route from a little off it
+static
+auto impl_character_rejoin(
+	entt::registry & registry,
+	entt::entity const character,
+	csim::PathScratch const scratch
+) -> void
+{
+	// -- a few steps on
+	auto & path = registry.get<csim::CharacterComponentPath>(character);
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	if (path.cursor >= path.steps.size()) { return; }
+	usize join = path.cursor;
+	for (u32 ahead = 1u; ahead <= skImplCharacterRejoinSteps; ++ahead) {
+		usize const step = path.cursor + ahead;
+		if (step >= path.steps.size()) { break; }
+		if (path.steps[step].zone.id != position.zone.id) { break; }
+		join = step;
+	}
+	csim::ZonePosition const joinPosition = path.steps[join];
+	if (joinPosition == position) {
+		path.cursor = static_cast<u32>(join + 1u);
+		return;
+	}
+	srat::slice<csim::ZonePosition const> const onward = csim::world_path_find(
+		csim::WorldPathFindInfo {
+			.src = position,
+			.dst = joinPosition,
+			.scratch = scratch,
+		}
+	);
+	std::vector<csim::ZonePosition> const rest(
+		path.steps.begin() + static_cast<std::ptrdiff_t>(join) + 1,
+		path.steps.end()
+	);
+	path.steps.resize(path.cursor);
+	path.steps.insert(path.steps.end(), onward.begin(), onward.end());
+	path.steps.insert(path.steps.end(), rest.begin(), rest.end());
+}
+
+// takes the character up or down stairs, stepping off beside them
+// returns true if it moved
+static
+auto impl_character_try_stairs(
+	entt::registry & registry,
+	entt::entity const character,
+	csim::PathScratch const scratch
+) -> bool
+{
+	// -- find where to step off
+	auto & path = registry.get<csim::CharacterComponentPath>(character);
+	auto & intent = registry.get<csim::CharacterComponentIntent>(character);
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	std::optional<csim::ZonePosition> const landing = (
+		impl_character_landing_pick(intent.next)
+	);
+	if (!landing) { return false; }
+
+	// -- step off
+	csim::zone_vacate(
+		position.zone,
+		position.position,
+		csim::character_occupant(character)
+	);
+	intent.next = *landing;
+	path.steps[path.cursor] = *landing;
+	impl_character_take_step(registry, character);
+
+	impl_character_rejoin(registry, character, scratch);
+	return true;
+}
+
+// steps ahead along a route that may still be on the same crosswalk
+static constexpr u32 skImplCharacterCrosswalkSteps = 8u;
+
+// squeezes the character through the crowd off a crosswalk that traffic waits
+//   for, onto the nearest free tile past it
+// returns true if it moved
+static
+auto impl_character_crosswalk_leave(
+	entt::registry & registry,
+	entt::entity const character,
+	csim::PathScratch const scratch
+) -> bool
+{
+	// -- check if standing in the way
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	std::optional<csim::Crosswalk> const crosswalk = (
+		csim::crosswalk_at(position)
+	);
+	if (!crosswalk || !csim::crosswalk_locked(*crosswalk)) { return false; }
+
+	// -- first step past it
+	auto & path = registry.get<csim::CharacterComponentPath>(character);
+	usize past = path.cursor;
+	usize const last = std::min<usize>(
+		path.steps.size(),
+		path.cursor + skImplCharacterCrosswalkSteps
+	);
+	while (past < last && csim::crosswalk_at(path.steps[past])) { past += 1u; }
+	bool const ends = (
+		past < last && path.steps[past].zone.id == position.zone.id
+	);
+	std::optional<csim::ZonePosition> const landing = (
+		impl_character_landing_pick(ends ? path.steps[past] : position)
+	);
+	if (!landing) { return false; }
+
+	// -- hop there, or anywhere off it when the route only leads onto others
+	if (ends) {
+		path.steps.erase(
+			path.steps.begin() + path.cursor,
+			path.steps.begin() + static_cast<std::ptrdiff_t>(past)
+		);
+		path.steps[path.cursor] = *landing;
+	} else {
+		path.steps.insert(path.steps.begin() + path.cursor, *landing);
+	}
+	csim::zone_vacate(
+		position.zone,
+		position.position,
+		csim::character_occupant(character)
+	);
+	auto & movement = registry.get<csim::CharacterComponentMovement>(character);
+	movement.progress = std::max(
+		movement.progress,
+		impl_character_step_cost(position, *landing)
+	);
+	registry.get<csim::CharacterComponentIntent>(character).next = *landing;
+	impl_character_take_step(registry, character);
+	impl_character_rejoin(registry, character, scratch);
+	return true;
+}
+
+// most characters that step into each other's tiles at once
+static constexpr usize skImplCharacterRotateMax = 32u;
+
+// steps a ring of ready characters, each waiting on the tile of the next,
+//   all at once
+// returns true if the character was part of one
+static
+auto impl_character_try_rotate(
+	entt::registry & registry,
+	entt::entity const character
+) -> bool
+{
+	// -- follow who waits on whom until back at the character
+	std::vector<entt::entity> ring {};
+	entt::entity current = character;
+	do {
+		auto const * const intent = (
+			registry.try_get<csim::CharacterComponentIntent>(current)
+		);
+		if (!intent || !intent->ready) { return false; }
+		if (ring.size() == skImplCharacterRotateMax) { return false; }
+		ring.emplace_back(current);
+
+		// -- whoever stands where it is headed, on the same floor
+		csim::ZonePosition const position = (
+			registry.get<csim::CharacterComponentPosition>(current).value
+		);
+		if (intent->next.zone.id != position.zone.id) { return false; }
+		csim::Occupant const occupant = (
+			csim::zone_occupant(intent->next.zone, intent->next.position)
+		);
+		if (occupant == csim::skOccupantSentinel) { return false; }
+		current = entt::entity { occupant.entity };
+		if (!registry.valid(current)) { return false; }
+	} while (current != character);
+
+	// -- step all of them
+	for (entt::entity const member : ring) {
+		csim::ZonePosition const position = (
+			registry.get<csim::CharacterComponentPosition>(member).value
+		);
+		csim::zone_vacate(
+			position.zone,
+			position.position,
+			csim::character_occupant(member)
+		);
+	}
+	for (entt::entity const member : ring) {
+		impl_character_take_step(registry, member);
+	}
+	return true;
 }
 
 // moves a ready character into a free tile, or swaps it with a ready
@@ -222,7 +603,8 @@ auto impl_character_take_step(
 static
 auto impl_character_try_move(
 	entt::registry & registry,
-	entt::entity const character
+	entt::entity const character,
+	csim::PathScratch const scratch
 ) -> bool
 {
 	csim::ZonePosition const position = (
@@ -234,13 +616,19 @@ auto impl_character_try_move(
 	csim::Tile const tile = csim::zone_tile(next.zone, next.position);
 	if (!csim::tile_passable(tile)) { return false; }
 
+	// -- stairs
+	if (impl_character_step_stairs(position, next)) {
+		return impl_character_try_stairs(registry, character, scratch);
+	}
+
 	csim::Occupant const self = csim::character_occupant(character);
 	csim::Occupant const occupant = (
 		csim::zone_occupant(next.zone, next.position)
 	);
 
-	// -- free tile
+	// -- free tile, unless it is a crosswalk let to traffic
 	if (occupant == csim::skOccupantSentinel) {
+		if (csim::crosswalk_step_waits(position, next)) { return false; }
 		csim::zone_vacate(position.zone, position.position, self);
 		impl_character_take_step(registry, character);
 		return true;
@@ -253,7 +641,9 @@ auto impl_character_try_move(
 		registry.try_get<csim::CharacterComponentIntent>(other)
 	);
 	if (otherIntent == nullptr || !otherIntent->ready) { return false; }
-	if (!(otherIntent->next == position)) { return false; }
+	if (!(otherIntent->next == position)) {
+		return impl_character_try_rotate(registry, character);
+	}
 	csim::zone_vacate(position.zone, position.position, self);
 	csim::zone_vacate(
 		next.zone,
@@ -265,8 +655,225 @@ auto impl_character_try_move(
 	return true;
 }
 
-auto csim::characters_move_resolve(entt::registry & registry) -> void
+// ticks blocked before going around the blocker, before squeezing past one
+//   standing still, and before stopping short of a last step someone stands on
+static constexpr u32 skImplCharacterDetourTicks = 2u;
+static constexpr u32 skImplCharacterSqueezeTicks = 6u;
+static constexpr u32 skImplCharacterGiveUpTicks = 10u;
+static constexpr u32 skImplCharacterCrosswalkTicks = 2u;
+
+// squeezes past whoever stands still on the character's next step, by trading
+//   places with them
+// returns true if it moved
+static
+auto impl_character_squeeze(
+	entt::registry & registry,
+	entt::entity const character
+) -> bool
 {
+	// -- fetch the blocked step
+	auto const & path = registry.get<csim::CharacterComponentPath>(character);
+	if (path.cursor >= path.steps.size()) { return false; }
+	csim::ZonePosition const next = path.steps[path.cursor];
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	if (next.zone.id != position.zone.id) { return false; }
+	u32 const progress = (
+		registry.get<csim::CharacterComponentMovement>(character).progress
+	);
+	if (progress < impl_character_step_cost(position, next)) { return false; }
+
+	// -- find someone standing still on it
+	entt::entity const blocker {
+		csim::zone_occupant(next.zone, next.position).entity
+	};
+	if (!registry.valid(blocker)) { return false; }
+	auto * const blockerPath = (
+		registry.try_get<csim::CharacterComponentPath>(blocker)
+	);
+	if (!blockerPath) { return false; }
+	bool const blockerMoving = (
+		blockerPath->cursor < blockerPath->steps.size()
+	);
+	bool const blockerWaits = (
+		blockerMoving
+		&& csim::crosswalk_step_waits(
+			next,
+			blockerPath->steps[blockerPath->cursor]
+		)
+	);
+	if (blockerMoving && !blockerWaits) { return false; }
+
+	// -- which has agreed to it, or only stands in the way of going further
+	auto & blockerMovement = (
+		registry.get<csim::CharacterComponentMovement>(blocker)
+	);
+	u32 const blockedTicks = (
+		registry.get<csim::CharacterComponentMovement>(character).blockedTicks
+	);
+	bool const agreed = blockerMovement.tradeWith == character;
+	bool const passing = (
+		path.cursor + 1u < path.steps.size()
+		&& blockedTicks >= skImplCharacterSqueezeTicks
+	);
+	if (!agreed && !passing) { return false; }
+	blockerMovement.tradeWith = entt::null;
+
+	// -- trade places
+	csim::zone_vacate(
+		position.zone,
+		position.position,
+		csim::character_occupant(character)
+	);
+	csim::zone_vacate(
+		next.zone,
+		next.position,
+		csim::character_occupant(blocker)
+	);
+	registry.get<csim::CharacterComponentIntent>(character).next = next;
+	impl_character_take_step(registry, character);
+	bool const occupied = (
+		csim::zone_occupy(
+			position.zone,
+			position.position,
+			csim::character_occupant(blocker)
+		)
+	);
+	SRAT_ASSERT(occupied);
+	registry.get<csim::CharacterComponentPosition>(blocker).value = position;
+	auto & trail = registry.get<csim::CharacterComponentTrail>(blocker);
+	trail.positions.emplace_back(position);
+
+	// -- whoever waits to cross comes back for it
+	if (blockerWaits) {
+		blockerPath->steps.insert(
+			blockerPath->steps.begin() + blockerPath->cursor,
+			next
+		);
+	}
+	return true;
+}
+
+// steps around whatever blocks the character's next step, by swapping it for
+//   a free neighbouring tile next to the step after it
+// returns true if the path was changed
+static
+auto impl_character_detour(
+	entt::registry & registry,
+	entt::entity const character
+) -> bool
+{
+	// -- fetch the blocked step and the one after it, within this zone
+	auto & path = registry.get<csim::CharacterComponentPath>(character);
+	if (path.cursor + 1u >= path.steps.size()) { return false; }
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	csim::ZonePosition const blocked = path.steps[path.cursor];
+	csim::ZonePosition const after = path.steps[path.cursor + 1u];
+	bool const sameZone = (
+		blocked.zone.id == position.zone.id
+		&& after.zone.id == position.zone.id
+	);
+	if (!sameZone) { return false; }
+
+	// -- first free neighbour, straight before diagonal, that leads on
+	static constexpr srat::array<i32v2, 8> skDirections {{
+		{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+		{ 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 },
+	}};
+	csim::Zone const zone = position.zone;
+	for (i32v2 const direction : skDirections) {
+		i32v2 const tile = position.position + direction;
+		if (tile == blocked.position) { continue; }
+		i32v2 const onward = after.position - tile;
+		bool const adjacent = (
+			onward.x >= -1 && onward.x <= 1 && onward.y >= -1 && onward.y <= 1
+		);
+		if (!adjacent) { continue; }
+		if (!impl_character_step_open(zone, position.position, tile)) {
+			continue;
+		}
+		if (!impl_character_step_open(zone, tile, after.position)) { continue; }
+		if (csim::zone_occupant(zone, tile) != csim::skOccupantSentinel) {
+			continue;
+		}
+		bool const ontoStairs = (
+			tile != after.position && csim::zone_stairs_at(zone, tile)
+		);
+		if (ontoStairs) { continue; }
+		bool const ontoRoad = csim::tile_road(csim::zone_tile(zone, tile));
+		if (ontoRoad) { continue; }
+
+		// -- skip the blocked step, or go around it
+		if (tile == after.position) {
+			path.steps.erase(path.steps.begin() + path.cursor);
+		} else {
+			path.steps[path.cursor] = { .zone = zone, .position = tile };
+		}
+		return true;
+	}
+	return false;
+}
+
+// asks whoever stands on the character's next step to make way, if they are
+//   a character standing still
+static
+auto impl_character_make_way_request(
+	csim::CharactersMoveResolveInfo const & resolveInfo,
+	entt::entity const character
+) -> void
+{
+	entt::registry const & registry = resolveInfo.registry;
+
+	// -- find the blocker on the next step
+	auto const & path = registry.get<csim::CharacterComponentPath>(character);
+	if (path.cursor >= path.steps.size()) { return; }
+	csim::ZonePosition const next = path.steps[path.cursor];
+	csim::Occupant const occupant = (
+		csim::zone_occupant(next.zone, next.position)
+	);
+	if (occupant == csim::skOccupantSentinel) { return; }
+	entt::entity const blocker { occupant.entity };
+
+	// -- only characters standing still are asked
+	if (!registry.valid(blocker)) { return; }
+	auto const * const blockerPath = (
+		registry.try_get<csim::CharacterComponentPath>(blocker)
+	);
+	if (!blockerPath) { return; }
+	if (blockerPath->cursor < blockerPath->steps.size()) { return; }
+
+	// -- ask
+	csim::speech_post(
+		csim::SpeechPostInfo {
+			.action = csim::SpeechAction {
+				.content = { .kind = csim::CommunicationKind::MakeWay, .plan = {} },
+				.speaker = character,
+				.addressee = blocker,
+				.conversation = {},
+				.position = (
+					registry.get<csim::CharacterComponentPosition>(character).value
+				),
+				.range = 4u,
+				.timestamp = resolveInfo.timestamp,
+				.duration = { 2u },
+			},
+			.worker = csim::executor_worker_index(resolveInfo.executor),
+		}
+	);
+}
+
+auto csim::characters_move_resolve(
+	CharactersMoveResolveInfo const & resolveInfo
+) -> void
+{
+	entt::registry & registry = resolveInfo.registry;
+	PathScratch const scratch = (
+		path_scratch_worker(executor_worker_index(resolveInfo.executor))
+	);
+
 	// -- ready characters in id order, so results don't depend on storage
 	std::vector<entt::entity> order;
 	for (
@@ -305,7 +912,10 @@ auto csim::characters_move_resolve(entt::registry & registry) -> void
 				if (!registry.get<CharacterComponentIntent>(character).ready) {
 					continue;
 				}
-				moved = impl_character_try_move(registry, character) || moved;
+				moved = (
+					impl_character_try_move(registry, character, scratch)
+					|| moved
+				);
 			}
 		}
 
@@ -353,16 +963,71 @@ auto csim::characters_move_resolve(entt::registry & registry) -> void
 			!= startCursors[index]
 		);
 		movement.blockedTicks = stepped ? 0u : movement.blockedTicks + 1u;
+
+		// -- waiting for traffic is no reason to push
+		CharacterComponentPath const & waitingPath = (
+			registry.get<CharacterComponentPath>(order[index])
+		);
+		bool const waits = (
+			waitingPath.cursor < waitingPath.steps.size()
+			&& !crosswalk_at(
+				registry.get<CharacterComponentPosition>(order[index]).value
+			)
+			&& crosswalk_step_waits(
+				registry.get<CharacterComponentPosition>(order[index]).value,
+				waitingPath.steps[waitingPath.cursor]
+			)
+		);
+		if (waits) { movement.blockedTicks = 0u; }
+
+		// -- but being in its way is
+		bool const leaves = (
+			movement.blockedTicks >= skImplCharacterCrosswalkTicks
+			&& impl_character_crosswalk_leave(registry, order[index], scratch)
+		);
+		if (leaves) { movement.blockedTicks = 0u; }
+
+		// -- go around the blocker, or stop short of a taken last step
+		if (movement.blockedTicks >= skImplCharacterDetourTicks) {
+			entt::entity const character = order[index];
+			bool const detoured = impl_character_detour(registry, character);
+			auto const & path = registry.get<CharacterComponentPath>(character);
+			bool const lastStep = path.cursor + 1u == path.steps.size();
+			bool const givingUp = (
+				!detoured
+				&& lastStep
+				&& movement.blockedTicks >= skImplCharacterGiveUpTicks
+			);
+			if (givingUp) { character_path_set(registry, character, {}); }
+			bool const squeezed = (
+				!detoured
+				&& !givingUp
+				&& impl_character_squeeze(registry, character)
+			);
+			if (detoured || givingUp || squeezed) {
+				movement.blockedTicks = 0u;
+			}
+		}
+
+		// -- ask the blocker to make way, then again every interval
+		bool const asking = (
+			movement.blockedTicks > 0u
+			&& (movement.blockedTicks - 1u) % skCharacterMakeWayInterval == 0u
+		);
+		if (asking) {
+			impl_character_make_way_request(resolveInfo, order[index]);
+		}
 	}
 }
 
 auto csim::characters_schedule_add(Schedule const schedule) -> void
 {
 	// -- intent
-	srat::array<ScheduleSection, 5> const intentSections {{
+	srat::array<ScheduleSection, 6> const intentSections {{
 		schedule_section_read<CharacterComponentPosition>(),
 		schedule_section_read<CharacterComponentPath>(),
 		schedule_section_read<Tile>(),
+		schedule_section_write<CharacterComponentTrail>(),
 		schedule_section_write<CharacterComponentMovement>(),
 		schedule_section_write<CharacterComponentIntent>(),
 	}};
@@ -379,13 +1044,15 @@ auto csim::characters_schedule_add(Schedule const schedule) -> void
 
 	// -- resolve
 	// occupancy is identified by the Occupant type
-	srat::array<ScheduleSection, 6> const resolveSections {{
+	srat::array<ScheduleSection, 8> const resolveSections {{
 		schedule_section_read<Tile>(),
+		schedule_section_write<CharacterComponentTrail>(),
 		schedule_section_write<CharacterComponentPosition>(),
 		schedule_section_write<CharacterComponentPath>(),
 		schedule_section_write<CharacterComponentMovement>(),
 		schedule_section_write<CharacterComponentIntent>(),
 		schedule_section_write<Occupant>(),
+		schedule_section_append<SpeechAction>(),
 	}};
 	schedule_system_add(
 		schedule,
@@ -393,7 +1060,13 @@ auto csim::characters_schedule_add(Schedule const schedule) -> void
 			.name = "character-move-resolve",
 			.sections = { resolveSections.ptr(), resolveSections.size() },
 			.fn = [](ScheduleSystemContext const & context) {
-				characters_move_resolve(context.registry);
+				characters_move_resolve(
+					CharactersMoveResolveInfo {
+						.registry = context.registry,
+						.executor = context.executor,
+						.timestamp = context.timestamp,
+					}
+				);
 			},
 		}
 	);
@@ -449,6 +1122,11 @@ auto csim::characters_state_hash(entt::registry const & registry) -> u64
 		combine(movement.speed);
 		combine(movement.progress);
 		combine(movement.blockedTicks);
+		i32v2 const facing = (
+			registry.get<CharacterComponentFacing>(character).direction
+		);
+		combine(static_cast<u32>(facing.x));
+		combine(static_cast<u32>(facing.y));
 	}
 	return hash;
 }

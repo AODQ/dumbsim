@@ -5,6 +5,7 @@
 #include <srat/core-types.hpp>
 
 #include <source_location>
+#include <string_view>
 
 // -----------------------------------------------------------------------------
 // -- tile
@@ -20,6 +21,8 @@ namespace csim
 		Wall,
 		Door,
 		Window,
+		// nothing at all, such as the open air around a raised platform
+		Gap,
 	};
 
 	enum struct TileMaterial : u8 {
@@ -28,6 +31,9 @@ namespace csim
 		Wood,
 		Brick,
 		Glass,
+		Grass,
+		// the road where people are meant to cross it
+		Crosswalk,
 	};
 
 	// how much of a level's height the tile fills
@@ -48,6 +54,18 @@ namespace csim
 	// returns true if the tile can be walked on
 	[[nodiscard]]
 	auto tile_passable(Tile const & tile) -> bool;
+
+	// returns true if the tile is part of a road, away from crosswalks
+	[[nodiscard]]
+	auto tile_road(Tile const & tile) -> bool;
+
+	// returns true if people can stay standing on the tile, out of traffic
+	[[nodiscard]]
+	auto tile_standable(Tile const & tile) -> bool;
+
+	// returns true if the tile can be seen through
+	[[nodiscard]]
+	auto tile_see_through(Tile const & tile) -> bool;
 }
 
 // -----------------------------------------------------------------------------
@@ -60,6 +78,7 @@ namespace csim
 	struct Zone { u64 id; };
 
 	struct ZoneCreateInfo {
+		// copied
 		char const * debugName;
 		// world position of the zone's (0, 0) tile
 		i32v2 worldOrigin;
@@ -78,14 +97,24 @@ namespace csim
 
 	auto zone_destroy(Zone const zone) -> void;
 
+	// returns a number that differs whenever any zone's tiles or links changed
+	[[nodiscard]]
+	auto zones_version() -> u64;
+
 	[[nodiscard]]
 	auto zone_valid(Zone const zone) -> bool;
 
 	[[nodiscard]]
 	auto zone_world_origin(Zone const zone) -> i32v2;
 
+	// moves the zone, along with everyone in it
+	auto zone_world_origin_set(Zone const zone, i32v2 const origin) -> void;
+
 	[[nodiscard]]
 	auto zone_level(Zone const zone) -> i32;
+
+	[[nodiscard]]
+	auto zone_name(Zone const zone) -> std::string_view;
 
 	[[nodiscard]]
 	auto zone_dim(Zone const zone) -> u32v2;
@@ -105,12 +134,24 @@ namespace csim
 	[[nodiscard]]
 	auto zone_tile(Zone const zone, i32v2 const position) -> Tile;
 
+	// every tile, row-major
+	[[nodiscard]]
+	auto zone_tiles(Zone const zone) -> srat::slice<Tile const>;
+
 	// sets the tile at the zone-local position, which must be in bounds
 	auto zone_tile_set(
 		Zone const zone,
 		i32v2 const position,
 		Tile const & tile
 	) -> void;
+
+	// returns true if `dst` can be seen from `src` within the zone
+	[[nodiscard]]
+	auto zone_line_of_sight(
+		Zone const zone,
+		i32v2 const src,
+		i32v2 const dst
+	) -> bool;
 
 	[[nodiscard]]
 	auto zone_local_to_world(Zone const zone, i32v2 const position) -> i32v2;
@@ -193,6 +234,10 @@ namespace csim
 	// returns every link leaving the zone
 	[[nodiscard]]
 	auto zone_links(Zone const zone) -> srat::slice<ZoneLink const>;
+
+	// returns true if there are stairs at the position
+	[[nodiscard]]
+	auto zone_stairs_at(Zone const zone, i32v2 const position) -> bool;
 
 	// returns if the link can currently be moved through
 	[[nodiscard]]

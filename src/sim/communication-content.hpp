@@ -1,0 +1,138 @@
+#pragma once
+
+#include <sim/calendar.hpp>
+#include <sim/memory-report.hpp>
+#include <sim/memory-tie.hpp>
+#include <sim/memory-whereabouts.hpp>
+#include <sim/transit.hpp>
+#include <sim/zone-region.hpp>
+
+#include <srat/core-types.hpp>
+
+// -----------------------------------------------------------------------------
+// -- communication content
+// -----------------------------------------------------------------------------
+// what is being communicated, independent of whether it is spoken in person or
+//   sent through a comms channel
+
+namespace csim
+{
+	enum struct CommunicationKind : u8 {
+		// -- social
+		Greet,
+		SmallTalk,
+		// passes on something seen or heard about
+		Gossip,
+		// says what someone thinks of someone else
+		Opinion,
+		// makes up with the addressee
+		Apologize,
+		Farewell,
+		// would rather not talk to the addressee
+		Rebuff,
+		Argue,
+		// asks the addressee something
+		Question,
+		// what the addressee of a question has to say
+		Answer,
+		// brings up where the speaker was
+		Account,
+		// asks the addressee to join a cult
+		Recruit,
+		// tells the addressee when the cult meets
+		Gathering,
+		// calls out the addressee
+		Shout,
+		// tells the addressee to stop staring
+		Confront,
+
+		// -- requests
+		// asks the addressee to step out of the sender's way
+		MakeWay,
+		// asking for help, money or a favor
+		Request,
+
+		// -- plans
+		// join the sender at a place and time
+		Invitation,
+		// agrees to a plan
+		Accept,
+		// turns down a plan
+		Decline,
+		// work done in exchange for a reward
+		Offer,
+
+		// -- information
+		// news, gossip or warnings
+		Announcement,
+		// a reply to an earlier communication
+		Response,
+		// how long a vehicle leaving the depot should take for its lap
+		TransitLap,
+	};
+
+	// a place and a window of time, for plans
+	struct CommunicationPlan {
+		ZoneRegion region;
+		CalendarTimestamp start;
+		CalendarTimestamp end;
+
+		auto operator<=>(CommunicationPlan const &) const = default;
+	};
+
+	// what the first actor of a report thinks of the second, or of something
+	//   else
+	struct CommunicationOpinion {
+		MemoryTieKind kind;
+		i8 strength;
+		// what it is about, unless it is a person
+		MemorySubject about {};
+
+		auto operator<=>(CommunicationOpinion const &) const = default;
+	};
+
+	// about how long a lap of the line takes
+	struct CommunicationTransitLap {
+		TransitLine line;
+		CalendarDuration time;
+
+		auto operator<=>(CommunicationTransitLap const &) const = default;
+	};
+
+	enum struct CommunicationAnswer : u8 {
+		Told,
+		// doesn't know or remember
+		Ignorant,
+		// none of your business
+		Refused,
+	};
+
+	// something asked, and what was answered
+	struct CommunicationQuestion {
+		MemoryTopic topic {};
+		CommunicationAnswer answer {};
+		// what the favorite or faith is
+		MemorySubject subject {};
+		// isn't true, only for debugging and the liar itself
+		bool lie { false };
+
+		auto operator<=>(CommunicationQuestion const &) const = default;
+	};
+
+	struct CommunicationContent {
+		CommunicationKind kind;
+		// only for plan kinds, empty otherwise
+		CommunicationPlan plan;
+		// only for gossip and opinions, empty otherwise
+		MemoryReport report {};
+		// only for opinions, empty otherwise
+		CommunicationOpinion opinion {};
+		// only for laps, empty otherwise
+		CommunicationTransitLap lap {};
+		// only for questions and answers, which tell whose whereabouts and when
+		//   in the report
+		CommunicationQuestion question {};
+
+		auto operator<=>(CommunicationContent const &) const = default;
+	};
+}

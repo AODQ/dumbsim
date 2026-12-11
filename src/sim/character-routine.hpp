@@ -1,0 +1,43 @@
+#pragma once
+
+#include <sim/calendar.hpp>
+#include <sim/executor.hpp>
+#include <sim/schedule.hpp>
+#include <sim/workplace.hpp>
+
+#include <entt/entity/registry.hpp>
+
+// -----------------------------------------------------------------------------
+// -- character routine
+// -----------------------------------------------------------------------------
+// characters going to work and to sleep
+
+namespace csim
+{
+	struct CharacterComponentJob {
+		Workplace workplace;
+		// the area of the workplace the character works in
+		ZoneRegion desks;
+		WorkShift shift;
+	};
+
+	struct CharactersRoutineInfo {
+		entt::registry & registry;
+		Executor executor;
+		CalendarTimestamp timestamp;
+	};
+
+	// keeps every worker's agenda filled with the coming week of work and
+	//   sleep
+	auto characters_routine_plan(
+		CharactersRoutineInfo const & routineInfo
+	) -> void;
+
+	// starts and ends work and sleep as the agenda calls for them
+	auto characters_routine_attend(
+		CharactersRoutineInfo const & routineInfo
+	) -> void;
+
+	// adds the routine systems to the schedule
+	auto characters_routine_schedule_add(Schedule const schedule) -> void;
+}

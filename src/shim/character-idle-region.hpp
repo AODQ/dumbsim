@@ -10,11 +10,11 @@
 // -----------------------------------------------------------------------------
 // -- shim character idle region
 // -----------------------------------------------------------------------------
-// REVIEW SHIM replaced by residences and the plan layers
+// SHIM replaced by residences and the plan layers
 
 namespace csim::shim
 {
-	// REVIEW the region a character waits in when its agenda is empty
+	// the region a character waits in when its agenda is empty
 	struct CharacterComponentIdleRegion {
 		ZoneRegion region;
 	};
@@ -26,13 +26,13 @@ namespace csim::shim
 		u64 worldSeed;
 	};
 
-	// REVIEW sends every character without an agenda entry in progress to
-	// REVIEW its idle region
+	// sends every character without an agenda entry in progress to
+	// its idle region
 	auto characters_idle_return(
 		CharactersIdleReturnInfo const & returnInfo
 	) -> void;
 
-	// REVIEW adds the idle systems to the schedule, after the agenda systems
+	// adds the idle systems to the schedule, after the agenda systems
 	auto characters_idle_schedule_add(
 		Schedule const schedule,
 		u64 const worldSeed

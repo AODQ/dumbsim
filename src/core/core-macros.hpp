@@ -6,12 +6,10 @@
 // -----------------------------------------------------------------------------
 // -- inline expression
 // -----------------------------------------------------------------------------
-// REVIEW evaluates a block in place, so a value computed in steps can still be
-// REVIEW const:
-// REVIEW   Type const value = InlineExpr { ...; return result; };
-// REVIEW   Type const value = InlineExpr -> Type { ...; return result; };
+// evaluates a block in place, to allow 'SSA' style constant registers
+//   for values computed in steps, without requiring helper functions
 
-namespace csim
+namespace detail
 {
 	struct ImplInlineExprTag {};
 
@@ -23,16 +21,14 @@ namespace csim
 	}
 }
 
-#define InlineExpr ::csim::ImplInlineExprTag {} + [&]()
+#define InlineExpr ::detail::ImplInlineExprTag {} + [&]()
 
 // -----------------------------------------------------------------------------
 // -- defer
 // -----------------------------------------------------------------------------
-// REVIEW runs a block when the enclosing scope exits, in reverse order of
-// REVIEW declaration:
-// REVIEW   Defer { resource_destroy(resource); };
+// runs a block when the enclosing scope exits, in reverse order of declaration
 
-namespace csim
+namespace detail
 {
 	template <typename Fn>
 	struct ImplDefer {
@@ -54,16 +50,11 @@ namespace csim
 	}
 }
 
-// REVIEW defined within the namespace, as clang can't find the destructor's
-// REVIEW name through csim::ImplDefer<Fn>::~
-namespace csim
+template <typename Fn>
+inline
+detail::ImplDefer<Fn>::ImplDefer::~ImplDefer()
 {
-	template <typename Fn>
-	inline
-	ImplDefer<Fn>::~ImplDefer()
-	{
-		fn();
-	}
+	fn();
 }
 
 #define ImplDeferConcatInner(a, b) a##b
@@ -71,5 +62,5 @@ namespace csim
 
 #define Defer \
 	auto const ImplDeferConcat(implDefer, __COUNTER__) = \
-		::csim::ImplDeferTag {} + [&]() \
+		::detail::ImplDeferTag {} + [&]() \
 /**/

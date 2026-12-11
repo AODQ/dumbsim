@@ -1,0 +1,87 @@
+#pragma once
+
+#include <sim/calendar.hpp>
+#include <sim/character-gossip.hpp>
+#include <sim/communication-content.hpp>
+#include <sim/conversation.hpp>
+#include <sim/memory-persona.hpp>
+#include <sim/schedule.hpp>
+#include <sim/speech.hpp>
+
+#include <entt/entity/registry.hpp>
+
+#include <optional>
+
+// -----------------------------------------------------------------------------
+// -- character question
+// -----------------------------------------------------------------------------
+// asking each other things, answering truthfully or not, and telling which
+
+namespace csim
+{
+	// returns true if the character would tell the other about the topic
+	[[nodiscard]]
+	auto character_question_open(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const other,
+		MemoryTopic const topic,
+		// when directly asked, which is hard to get out of
+		bool const asked
+	) -> bool;
+
+	// returns a question for the speaker to ask someone there instead of small
+	//   talk, if it has any
+	[[nodiscard]]
+	auto character_question_pick(
+		CharacterGossipPickInfo const & pickInfo
+	) -> std::optional<ConversationQuestion>;
+
+	// returns somewhere the speaker was, to bring up by itself instead of
+	//   small talk, if there is anyone it would tell
+	[[nodiscard]]
+	auto character_account_pick(
+		CharacterGossipPickInfo const & pickInfo
+	) -> std::optional<CommunicationContent>;
+
+	// returns what whoever was asked says
+	[[nodiscard]]
+	auto character_question_answer(
+		entt::registry const & registry,
+		ConversationQuestion const & question
+	) -> CommunicationContent;
+
+	// returns what whoever asked has to say to an answer, if it feels anything
+	//   about it
+	[[nodiscard]]
+	auto character_question_reply(
+		entt::registry const & registry,
+		ConversationQuestion const & answer
+	) -> std::optional<CommunicationContent>;
+
+	struct CharacterQuestionHearInfo {
+		entt::registry & registry;
+		entt::entity listener;
+		// who the listener takes the speaker to be
+		MemoryPersona speaker;
+		SpeechAction const & action;
+		// knows what was asked
+		bool heardQuestion;
+	};
+
+	// lets the listener take in an answer, and whether it is true
+	auto character_question_hear(
+		CharacterQuestionHearInfo const & hearInfo
+	) -> void;
+
+	// lets the speaker remember what it said itself
+	auto character_question_said(
+		entt::registry & registry,
+		entt::entity const speaker,
+		SpeechAction const & action
+	) -> void;
+
+	// makes lies that were seen through something to remember, and to be mad
+	//   about
+	auto characters_question_schedule_add(Schedule const schedule) -> void;
+}
