@@ -29,6 +29,13 @@ namespace csim
 		Irritation,
 		// from trusting to certain of being lied to
 		Distrust,
+		// from repulsed to infatuated, which swings wildly and soon settles
+		//   back to wherever chemistry leaves it
+		Attraction,
+		// from contempt to admiration, built up slowly and kept
+		Respect,
+		// from unafraid to terrified, never below zero, which wears off slowly
+		Fear,
 	};
 
 	// strength is at most this, either way
@@ -102,6 +109,15 @@ namespace csim
 		auto impress(
 			MemoryPersona const person,
 			MemoryTieReason const & reason
+		) -> void;
+
+		// sets where the tie drifts back to when nothing happens, such as the
+		//   attraction chemistry leaves, without changing how strong it is now
+		auto restAssign(
+			MemoryPersona const from,
+			MemorySubject const to,
+			MemoryTieKind const kind,
+			i32 const rest
 		) -> void;
 
 		// drifts everything that fades towards where it rests, once a night, with

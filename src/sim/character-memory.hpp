@@ -3,6 +3,7 @@
 #include <sim/calendar.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/executor.hpp>
+#include <sim/memory-bond.hpp>
 #include <sim/memory-event.hpp>
 #include <sim/memory-persona.hpp>
 #include <sim/memory-report.hpp>
@@ -260,6 +261,15 @@ namespace csim
 			CalendarTimestamp const now
 		) const -> bool;
 
+		// -- bonds
+
+		// what it believes people are to each other, itself included
+		[[nodiscard]]
+		auto bonds() const -> MemoryBondTable const &;
+
+		[[nodiscard]]
+		auto bondsMut() -> MemoryBondTable &;
+
 		// -- ties
 
 		[[nodiscard]]
@@ -432,6 +442,7 @@ namespace csim
 		std::vector<MemoryExchange> implExchanges;
 		std::vector<MemoryRebuff> implRebuffs;
 		MemoryTieTable implTies;
+		MemoryBondTable implBonds;
 		std::optional<MemoryDisagreement> implDisagreement;
 		std::vector<MemoryEpisode> implEpisodes;
 		std::vector<MemoryHearsay> implHearsay;

@@ -117,6 +117,8 @@ add_library(
 	src/sim/conversation-space.cpp
 	src/sim/faith.cpp
 	src/sim/household.cpp
+	src/sim/person.cpp
+	src/sim/bond.cpp
 	src/sim/workplace.cpp
 	src/sim/world-site.cpp
 	src/sim/character-mood.cpp
@@ -130,6 +132,7 @@ add_library(
 	src/sim/memory-event.cpp
 	src/sim/memory-report.cpp
 	src/sim/memory-tie.cpp
+	src/sim/memory-bond.cpp
 	src/sim/memory-whereabouts.cpp
 	src/sim/character-personality.cpp
 	src/sim/match.cpp
@@ -318,6 +321,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-memory-event.cpp
 		tests/test-memory-report.cpp
 		tests/test-memory-tie.cpp
+		tests/test-bond.cpp
 		tests/test-character-personality.cpp
 		tests/test-match.cpp
 		tests/test-character-appointment.cpp

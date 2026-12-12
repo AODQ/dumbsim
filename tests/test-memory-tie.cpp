@@ -141,6 +141,64 @@ auto test_argument(
 	};
 }
 
+TEST_CASE("memory tie [attraction settles fast, respect stays, fear wanes]") {
+	// arrange
+	using Action = csim::MemoryAction;
+	csim::MemoryTieTable table {};
+	table.restAssign(skTestSelf, skTestA, Kind::Attraction, 20);
+	table.change(
+		skTestSelf,
+		skTestA,
+		Kind::Attraction,
+		test_reason(Action::Banter, 80)
+	);
+	table.change(
+		skTestSelf,
+		skTestA,
+		Kind::Respect,
+		test_reason(Action::Banter, 50)
+	);
+	table.change(
+		skTestSelf,
+		skTestA,
+		Kind::Fear,
+		test_reason(Action::Punch, 30)
+	);
+
+	// act
+	for (u32 night = 0u; night < 5u; ++night) { table.fade(); }
+
+	// check
+	CHECK(table.strength(skTestSelf, skTestA, Kind::Attraction) == 40);
+	CHECK(table.strength(skTestSelf, skTestA, Kind::Respect) == 50);
+	CHECK(table.strength(skTestSelf, skTestA, Kind::Fear) == 25);
+	// -- back where it rests, which a strong feeling nudged along
+	for (u32 night = 0u; night < 5u; ++night) { table.fade(); }
+	CHECK(table.strength(skTestSelf, skTestA, Kind::Attraction) == 25);
+	CHECK(table.find(skTestSelf, skTestA, Kind::Attraction)->rest == 25);
+}
+
+TEST_CASE("memory tie [fear is never less than none]") {
+	// arrange
+	csim::MemoryTieTable table {};
+
+	// act
+	table.change(
+		skTestSelf,
+		skTestA,
+		Kind::Fear,
+		test_reason(csim::MemoryAction::Reconciliation, -40)
+	);
+	table.restAssign(skTestSelf, skTestA, Kind::Fear, -20);
+
+	// check
+	REQUIRE(table.find(skTestSelf, skTestA, Kind::Fear));
+	CHECK(table.find(skTestSelf, skTestA, Kind::Fear)->strength == 0);
+	CHECK(table.find(skTestSelf, skTestA, Kind::Fear)->rest == 0);
+	table.fade();
+	CHECK(!table.find(skTestSelf, skTestA, Kind::Fear));
+}
+
 TEST_CASE("memory tie [what happens changes ties, less so by hearsay]") {
 	// arrange
 	csim::MemoryTieTable table {};

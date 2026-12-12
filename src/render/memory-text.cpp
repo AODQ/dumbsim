@@ -246,6 +246,22 @@ auto csim::render_memory_tie_text(
 	if (kind == MemoryTieKind::Household) { return "lives with"; }
 	if (kind == MemoryTieKind::Irritation) { return "is fed up with"; }
 	if (kind == MemoryTieKind::Distrust) { return "doesn't believe"; }
+	if (kind == MemoryTieKind::Fear) {
+		bool const terrified = strength >= skImplMemoryTieStrong;
+		return terrified ? "is terrified of" : "is wary of";
+	}
+	if (kind == MemoryTieKind::Attraction) {
+		if (strength >= skImplMemoryTieStrong) { return "is smitten with"; }
+		if (strength > 0) { return "fancies"; }
+		if (strength <= -skImplMemoryTieStrong) { return "is repulsed by"; }
+		return "is put off by";
+	}
+	if (kind == MemoryTieKind::Respect) {
+		if (strength >= skImplMemoryTieStrong) { return "looks up to"; }
+		if (strength > 0) { return "respects"; }
+		if (strength <= -skImplMemoryTieStrong) { return "has contempt for"; }
+		return "looks down on";
+	}
 	if (strength >= skImplMemoryTieStrong) { return "adores"; }
 	if (strength > 0) { return "likes"; }
 	if (strength <= -skImplMemoryTieStrong) { return "despises"; }

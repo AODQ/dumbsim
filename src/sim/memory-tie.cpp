@@ -23,7 +23,51 @@ auto impl_tie_fades(csim::MemoryTie const & tie) -> bool
 		case csim::MemorySubjectKind::Place:
 			break;
 	}
-	return tie.kind != csim::MemoryTieKind::Household;
+	switch (tie.kind) {
+		case csim::MemoryTieKind::Household:
+		case csim::MemoryTieKind::Respect:
+			return false;
+		case csim::MemoryTieKind::Liking:
+		case csim::MemoryTieKind::Irritation:
+		case csim::MemoryTieKind::Distrust:
+		case csim::MemoryTieKind::Attraction:
+		case csim::MemoryTieKind::Fear:
+			break;
+	}
+	return true;
+}
+
+// how much attraction and fear settle each night
+static constexpr i32 skImplMemoryTieAttractionFade = 8;
+static constexpr i32 skImplMemoryTieFearFade = 1;
+
+// returns how far the tie drifts towards where it rests in a night
+static
+auto impl_tie_fade_step(
+	csim::MemoryTieKind const kind,
+	i32 const irritation
+) -> i32
+{
+	switch (kind) {
+		case csim::MemoryTieKind::Irritation: return irritation;
+		case csim::MemoryTieKind::Attraction:
+			return skImplMemoryTieAttractionFade;
+		case csim::MemoryTieKind::Fear: return skImplMemoryTieFearFade;
+		case csim::MemoryTieKind::Liking:
+		case csim::MemoryTieKind::Household:
+		case csim::MemoryTieKind::Distrust:
+		case csim::MemoryTieKind::Respect:
+			break;
+	}
+	return skImplMemoryTieFade;
+}
+
+// returns the lowest the tie can be, fear never being less than none
+static
+auto impl_tie_least(csim::MemoryTieKind const kind) -> i32
+{
+	bool const atLeastNone = kind == csim::MemoryTieKind::Fear;
+	return atLeastNone ? 0 : -csim::skMemoryTieStrengthMax;
 }
 
 static
@@ -128,9 +172,11 @@ auto csim::MemoryTieTable::change(
 	bool const plain = (
 		reason.action == MemoryAction::Impression || kind != MemoryTieKind::Liking
 	);
-	it->strength = impl_tie_sum(
-		it->strength,
+	i32 const felt = (
 		plain ? reason.change : impl_tie_colored(reason.change, it->rest)
+	);
+	it->strength = static_cast<i8>(
+		std::max<i32>(impl_tie_sum(it->strength, felt), impl_tie_least(kind))
 	);
 
 	// -- more of the same
@@ -192,14 +238,41 @@ auto csim::MemoryTieTable::impress(
 	it->rest = static_cast<i8>(impressed);
 }
 
+auto csim::MemoryTieTable::restAssign(
+	MemoryPersona const from,
+	MemorySubject const to,
+	MemoryTieKind const kind,
+	i32 const rest
+) -> void
+{
+	if (MemorySubject { from } == to) { return; }
+	std::tuple const key { from, to, kind };
+	auto it = std::ranges::lower_bound(implTies, key, {}, impl_tie_key);
+	if (it == implTies.end() || impl_tie_key(*it) != key) {
+		it = implTies.insert(
+			it,
+			MemoryTie {
+				.from = from,
+				.to = to,
+				.kind = kind,
+				.strength = 0,
+				.reasonCount = 0u,
+				.reasons = {},
+			}
+		);
+	}
+	it->rest = static_cast<i8>(
+		std::clamp(rest, impl_tie_least(kind), skMemoryTieStrengthMax)
+	);
+}
+
 auto csim::MemoryTieTable::fade(i32 const irritation) -> void
 {
 	for (MemoryTie & tie : implTies) {
 		if (!impl_tie_fades(tie)) { continue; }
-		bool const irritated = tie.kind == MemoryTieKind::Irritation;
 		i32 const apart = tie.strength - tie.rest;
 		i32 const step = std::min(
-			irritated ? irritation : skImplMemoryTieFade,
+			impl_tie_fade_step(tie.kind, irritation),
 			std::abs(apart)
 		);
 		tie.strength = impl_tie_sum(tie.strength, apart > 0 ? -step : step);
@@ -323,7 +396,30 @@ auto csim::memory_action_effects(
 	static constexpr std::array<MemoryActionEffect, 1> skProwl {{
 		{ Role::Observer, Role::Actor0, Kind::Liking, -12 },
 	}};
+	// -- violence frightens the victim and anyone who knows of it, and costs
+	//   the attacker the respect of those who weren't hit
+	static constexpr std::array<MemoryActionEffect, 3> skPunch {{
+		{ Role::Actor1, Role::Actor0, Kind::Fear, 25 },
+		{ Role::Observer, Role::Actor0, Kind::Fear, 10 },
+		{ Role::Observer, Role::Actor0, Kind::Respect, -5 },
+	}};
+	static constexpr std::array<MemoryActionEffect, 3> skStab {{
+		{ Role::Actor1, Role::Actor0, Kind::Fear, 60 },
+		{ Role::Observer, Role::Actor0, Kind::Fear, 35 },
+		{ Role::Observer, Role::Actor0, Kind::Respect, -20 },
+	}};
+	static constexpr std::array<MemoryActionEffect, 3> skShotWithGun {{
+		{ Role::Actor1, Role::Actor0, Kind::Fear, 80 },
+		{ Role::Observer, Role::Actor0, Kind::Fear, 50 },
+		{ Role::Observer, Role::Actor0, Kind::Respect, -30 },
+	}};
 	switch (action) {
+		case MemoryAction::Punch:
+			return { skPunch.data(), skPunch.size() };
+		case MemoryAction::Stab:
+			return { skStab.data(), skStab.size() };
+		case MemoryAction::ShotWithGun:
+			return { skShotWithGun.data(), skShotWithGun.size() };
 		case MemoryAction::Stalk:
 			return { skStalk.data(), skStalk.size() };
 		case MemoryAction::Prowl:
@@ -362,9 +458,6 @@ auto csim::memory_action_effects(
 		case MemoryAction::Upbringing:
 		case MemoryAction::Victory:
 		case MemoryAction::Defeat:
-		case MemoryAction::Punch:
-		case MemoryAction::Stab:
-		case MemoryAction::ShotWithGun:
 		case MemoryAction::Theft:
 			return {};
 	}

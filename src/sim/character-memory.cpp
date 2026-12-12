@@ -104,6 +104,7 @@ auto csim::CharacterComponentMemory::implReplace(
 		if (persona == merge.from) { persona = merge.into; }
 	};
 	implTies.replace(merge.from, merge.into);
+	implBonds.replace(merge.from, merge.into);
 	implWhereabouts.replace(merge.from, merge.into);
 	for (MemoryInView & seen : implInView) { rename(seen.persona); }
 	for (MemorySighting & sighting : implSightings) {
@@ -428,6 +429,16 @@ static constexpr csim::CalendarDuration skImplMemoryCompanyTime = (
 	csim::calendar_hours(1u)
 );
 static constexpr i32 skImplMemoryCompanyMax = 60;
+
+auto csim::CharacterComponentMemory::bonds() const -> MemoryBondTable const &
+{
+	return implBonds;
+}
+
+auto csim::CharacterComponentMemory::bondsMut() -> MemoryBondTable &
+{
+	return implBonds;
+}
 
 auto csim::CharacterComponentMemory::ties() const -> MemoryTieTable const &
 {
@@ -1427,6 +1438,10 @@ auto csim::CharacterComponentMemory::consolidate(
 		involved.emplace_back(tie.from);
 		involved.emplace_back(tie.to.persona);
 	}
+	for (MemoryBondBelief const & belief : implBonds.beliefs()) {
+		involved.emplace_back(belief.a);
+		involved.emplace_back(belief.b);
+	}
 
 	// -- familiarity fades, and strangers not seen for a while are forgotten
 	for (MemoryPersona const persona : implPersonas.personas()) {
@@ -1459,6 +1474,17 @@ auto csim::CharacterComponentMemory::consolidate(
 			) > 0
 		);
 		if (household) { continue; }
+
+		// -- nor family, friends, enemies and lovers, past ones included
+		bool const bonded = (
+			std::ranges::any_of(
+				implBonds.beliefsOf(skMemoryPersonaSelf),
+				[persona](MemoryBondBelief const & belief) {
+					return belief.a == persona || belief.b == persona;
+				}
+			)
+		);
+		if (bonded) { continue; }
 		i32 const matters = (
 			data.familiarity + std::abs(liking(persona)) * skImplMemoryMatters
 		);
@@ -1494,6 +1520,7 @@ auto csim::CharacterComponentMemory::implForget(
 {
 	implPersonas.forget(persona);
 	implTies.forget(persona);
+	implBonds.forget(persona);
 	implWhereabouts.forget(persona);
 	std::erase_if(
 		implSightings,
