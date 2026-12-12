@@ -298,6 +298,27 @@ auto impl_play_covered(
 	return false;
 }
 
+// returns true if a zone on the level has a wall as tall as the level at the
+//   tile
+static
+auto impl_play_walled(
+	srat::slice<csim::Zone const> const zones,
+	i32 const level,
+	i32v2 const world
+) -> bool
+{
+	for (usize index = 0u; index < zones.size(); ++index) {
+		csim::Zone const zone = zones[index];
+		if (csim::zone_level(zone) != level) { continue; }
+		i32v2 const local = csim::zone_world_to_local(zone, world);
+		if (!csim::zone_contains(zone, local)) { continue; }
+		if (impl_play_solid(zone, local) >= skImplPlayLevelHeight) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // adds an opaque roof over each room tile that has no floor above it
 static
 auto impl_play_roofs(
@@ -475,10 +496,22 @@ auto csim::play_boxes_compose(
 				f32 const solid = impl_play_solid(zone, local);
 				if (tile.kind == TileKind::Gap) { continue; }
 
-				// -- floor, a slab below the level's surface, or the solid
+				// -- floor, a slab below the level's surface, or the solid; where
+				//    floors stack on a wall, the one above leaves out its slab
+				//    and the wall its top, which they would share
+				i32v2 const world {
+					zone_world_origin(zone).x + x, zone_world_origin(zone).y + y
+				};
+				bool const stacked = solid > 0.0f && impl_play_walled(
+					zones, zone_level(zone) - 1, world
+				);
+				bool const capped = !(
+					solid >= skImplPlayLevelHeight
+					&& impl_play_covered(zones, zone_level(zone) + 1, world)
+				);
 				impl_play_box(
-					boxes, zone, local, base, -skImplPlaySlab, solid, color,
-					true, tile.kind == TileKind::Wall
+					boxes, zone, local, base, stacked ? 0.0f : -skImplPlaySlab,
+					solid, color, capped, tile.kind == TileKind::Wall
 				);
 
 				// -- openings in a wall of a door or window

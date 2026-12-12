@@ -6851,6 +6851,26 @@ auto impl_app_viewer_status(
 	return std::format("{}  |  {}", doing, plan);
 }
 
+// returns what the viewer is saying right now, empty when quiet
+static
+auto impl_app_viewer_say(
+	csim::App const & app,
+	entt::entity const viewer
+) -> std::string
+{
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	for (usize index = log.size(); index > 0u; --index) {
+		csim::SpeechAction const & action = log[index - 1u];
+		u64 const age = app.timestamp.tick - action.timestamp.tick;
+		if (age > skImplAppSpeechLongestTicks) { break; }
+		if (age > action.duration.ticks || action.speaker != viewer) {
+			continue;
+		}
+		return impl_app_speech_line_text(action.content);
+	}
+	return {};
+}
+
 // returns the speech and bubbles floating over characters in the viewport
 static
 auto impl_app_play_labels(
@@ -7182,6 +7202,7 @@ auto impl_app_panel_play(csim::App & app) -> void
 	}
 	std::vector<csim::ViewportHighlight> highlights;
 	std::string status;
+	std::string say;
 	if (focused) {
 		for (auto const & entry : impl_app_viewer_focus(app, *focused)) {
 			highlights.push_back({
@@ -7189,11 +7210,12 @@ auto impl_app_panel_play(csim::App & app) -> void
 			});
 		}
 		status = impl_app_viewer_status(app, *focused);
+		say = impl_app_viewer_say(app, *focused);
 	}
 	csim::viewport_highlights_set(
 		*app.viewport, { highlights.data(), highlights.size() }
 	);
-	csim::viewport_status_set(*app.viewport, status);
+	csim::viewport_status_set(*app.viewport, status, say);
 
 	// -- characters move every frame
 	std::vector<csim::ViewportActor> const actors = (

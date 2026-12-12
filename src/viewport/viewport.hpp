@@ -208,10 +208,12 @@ namespace csim
 		srat::slice<ViewportHighlight const> const highlights
 	) -> void;
 
-	// a line along the bottom of the first person view
+	// a line along the bottom of the first person view, and above it in gold
+	//   what the viewer is saying, if anything
 	auto viewport_status_set(
 		Viewport & viewport,
-		std::string const & status
+		std::string const & status,
+		std::string const & say
 	) -> void;
 
 	// the feet of the selected person, drawn standing in a glow, or none

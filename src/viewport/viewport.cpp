@@ -618,6 +618,7 @@ struct csim::Viewport {
 	bool firstActive;
 	std::unordered_map<u32, u8> highlights;
 	std::string status;
+	std::string say;
 	// set once the camera has been centered on a scene
 	bool hasScene;
 
@@ -2094,6 +2095,18 @@ auto impl_viewport_status_draw(
 	drawList->AddText(
 		min, IM_COL32(255, 255, 255, 235), viewport.status.c_str()
 	);
+	if (viewport.say.empty()) { return; }
+	ImVec2 const said = ImGui::CalcTextSize(viewport.say.c_str());
+	ImVec2 const top = ImVec2(
+		origin.x + (size.x - said.x) * 0.5f, min.y - said.y - 14.0f
+	);
+	drawList->AddRectFilled(
+		top - ImVec2(8.0f, 4.0f), top + said + ImVec2(8.0f, 4.0f),
+		IM_COL32(0, 0, 0, 170), 4.0f
+	);
+	drawList->AddText(
+		top, IM_COL32(255, 205, 70, 255), viewport.say.c_str()
+	);
 }
 
 // returns the nearest visible actor the ray goes through, with a little slack
@@ -2827,10 +2840,12 @@ auto csim::viewport_highlights_set(
 
 auto csim::viewport_status_set(
 	Viewport & viewport,
-	std::string const & status
+	std::string const & status,
+	std::string const & say
 ) -> void
 {
 	viewport.status = status;
+	viewport.say = say;
 }
 
 auto csim::viewport_first_active(Viewport const & viewport) -> bool
