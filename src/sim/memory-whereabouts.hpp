@@ -107,6 +107,8 @@ namespace csim
 		// where someone lives, and when they are out
 		Address,
 		Schedule,
+		// how to message someone directly
+		Contact,
 	};
 
 	struct MemoryAsked {

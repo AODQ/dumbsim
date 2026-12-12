@@ -126,7 +126,7 @@ auto csim::character_inclination_sample(
 	i32 const most = static_cast<i32>(roll * roll * 70.0f);
 	i32 const rest = (
 		most
-		+ (50 - personality.loyalty) / 4
+		+ (50 - personality.allegiance) / 4
 		+ (50 - personality.forgiveness) / 4
 	);
 	i32 const level = std::clamp(rest, 0, 80) * 1000;

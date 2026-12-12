@@ -49,6 +49,11 @@ auto csim::memory_action_category(
 		case MemoryAction::StoodUp:
 		case MemoryAction::Lateness:
 		case MemoryAction::Upbringing:
+		case MemoryAction::History:
+		case MemoryAction::ContactShared:
+		case MemoryAction::Invited:
+		case MemoryAction::Flirt:
+		case MemoryAction::Proposal:
 		case MemoryAction::Rebuff:
 		case MemoryAction::Banter:
 		case MemoryAction::Taste:
@@ -89,8 +94,13 @@ auto csim::memory_action_valence(
 			return MemoryActionValence::Neutral;
 		case MemoryAction::Reconciliation:
 		case MemoryAction::Victory:
+		case MemoryAction::ContactShared:
+		case MemoryAction::Invited:
 			return MemoryActionValence::Good;
 		case MemoryAction::Upbringing:
+		case MemoryAction::History:
+		case MemoryAction::Flirt:
+		case MemoryAction::Proposal:
 		case MemoryAction::Rebuff:
 		case MemoryAction::Banter:
 		case MemoryAction::Taste:
@@ -132,6 +142,11 @@ auto csim::memory_action_notability(MemoryAction const action) -> u8
 		case MemoryAction::StoodUp: return 50u;
 		case MemoryAction::Lateness: return 20u;
 		case MemoryAction::Upbringing: return 5u;
+		case MemoryAction::History: return 5u;
+		case MemoryAction::ContactShared: return 10u;
+		case MemoryAction::Invited: return 10u;
+		case MemoryAction::Flirt: return 30u;
+		case MemoryAction::Proposal: return 50u;
 		case MemoryAction::Impression: return 5u;
 		case MemoryAction::Taste: return 5u;
 		case MemoryAction::Banter: return 5u;

@@ -617,7 +617,10 @@ auto csim::character_outing_invite_pick(
 			.tag = hash_tag("outing-invite"),
 		}
 	);
-	if (!stream.nextChance(skImplOutingInviteChance)) { return std::nullopt; }
+	bool const feels = (
+		pickInfo.eager || stream.nextChance(skImplOutingInviteChance)
+	);
+	if (!feels) { return std::nullopt; }
 	auto const * const agenda = (
 		pickInfo.registry.try_get<CharacterComponentAgenda>(pickInfo.speaker)
 	);

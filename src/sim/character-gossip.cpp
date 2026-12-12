@@ -332,6 +332,26 @@ static constexpr csim::CalendarDuration skImplOpinionReplyTime { 40u };
 // feelings weaker than this aren't worth mentioning
 static constexpr i32 skImplOpinionLeast = 20;
 
+// returns true if the kind of feeling is one people bring up in conversation
+// the newer feelings stay unspoken until conversation knows what to make of
+//   them
+static
+auto impl_opinion_kind_spoken(csim::MemoryTieKind const kind) -> bool
+{
+	switch (kind) {
+		case csim::MemoryTieKind::Liking:
+		case csim::MemoryTieKind::Household:
+			return true;
+		case csim::MemoryTieKind::Irritation:
+		case csim::MemoryTieKind::Distrust:
+		case csim::MemoryTieKind::Attraction:
+		case csim::MemoryTieKind::Respect:
+		case csim::MemoryTieKind::Fear:
+			return false;
+	}
+	return false;
+}
+
 // returns true if the persona can be talked about in front of everyone
 static
 auto impl_opinion_about(
@@ -454,8 +474,7 @@ auto csim::character_opinion_pick(
 	// -- strong enough, about people who aren't there
 	std::vector<MemoryTie> ties {};
 	for (MemoryTie const & tie : memory->ties().ties()) {
-		if (tie.kind == MemoryTieKind::Irritation) { continue; }
-		if (tie.kind == MemoryTieKind::Distrust) { continue; }
+		if (!impl_opinion_kind_spoken(tie.kind)) { continue; }
 		if (std::abs(static_cast<i32>(tie.strength)) < skImplOpinionLeast) {
 			continue;
 		}

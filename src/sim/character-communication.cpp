@@ -2,9 +2,16 @@
 
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
+#include <sim/character-contacts.hpp>
 #include <sim/character-conversation.hpp>
+#include <sim/character-household.hpp>
+#include <sim/character-intoxication.hpp>
+#include <sim/character-memory.hpp>
+#include <sim/character-mood.hpp>
+#include <sim/character-personality.hpp>
 #include <sim/character.hpp>
 #include <sim/sampler.hpp>
+#include <sim/venue.hpp>
 
 #include <srat/core-array.hpp>
 
@@ -160,9 +167,21 @@ auto impl_communication_react_invitation(
 		}
 	);
 	bool const free = !agenda->overlapsFirm(plan.start, plan.end);
-	bool const accept = (
-		free && stream.nextChance(skImplCommunicationInvitationAcceptChance)
+	bool const direct = csim::character_contacts_direct(
+		reactInfo.registry,
+		reactInfo.character,
+		reactInfo.channel
 	);
+	bool const wants = (
+		direct
+		? csim::character_contact_accepts(
+			reactInfo.registry,
+			reactInfo.character,
+			reactInfo.sender
+		)
+		: stream.nextChance(skImplCommunicationInvitationAcceptChance)
+	);
+	bool const accept = free && wants;
 	if (accept) {
 		agenda->clearCasual(plan.start, plan.end);
 		bool const added = agenda->add(
@@ -220,6 +239,42 @@ auto impl_communication_react_hours(
 	comms->hours.emplace_back(posted);
 }
 
+// how much a message from a contact counts as talking with them
+static constexpr i32 skImplCommunicationDirectBanter = 2;
+
+// takes a message from a contact as some time spent with them
+static
+auto impl_communication_react_direct(
+	csim::CharacterCommunicationReactInfo const & reactInfo
+) -> void
+{
+	if (reactInfo.medium != csim::CharacterCommunicationMedium::Channel) {
+		return;
+	}
+	bool const direct = csim::character_contacts_direct(
+		reactInfo.registry,
+		reactInfo.character,
+		reactInfo.channel
+	);
+	if (!direct) { return; }
+	auto * const memory = (
+		reactInfo.registry.try_get<csim::CharacterComponentMemory>(
+			reactInfo.character
+		)
+	);
+	if (!memory) { return; }
+	std::optional<csim::MemoryPersona> const persona = (
+		memory->personas().believedPersona(reactInfo.sender)
+	);
+	if (!persona) { return; }
+	memory->recordExchange(*persona, reactInfo.timestamp);
+	memory->banter(
+		*persona,
+		skImplCommunicationDirectBanter,
+		reactInfo.timestamp
+	);
+}
+
 // -----------------------------------------------------------------------------
 // -- character communication
 // -----------------------------------------------------------------------------
@@ -238,9 +293,11 @@ auto csim::character_communication_react(
 		case CommunicationKind::Hours:
 			impl_communication_react_hours(reactInfo);
 			return;
+		case CommunicationKind::SmallTalk:
+			impl_communication_react_direct(reactInfo);
+			return;
 		// -- no reaction yet
 		case CommunicationKind::Greet:
-		case CommunicationKind::SmallTalk:
 		case CommunicationKind::Gossip:
 		case CommunicationKind::Opinion:
 		case CommunicationKind::Apologize:
@@ -254,6 +311,12 @@ auto csim::character_communication_react(
 		case CommunicationKind::Gathering:
 		case CommunicationKind::Shout:
 		case CommunicationKind::Confront:
+		case CommunicationKind::Flirt:
+		case CommunicationKind::FlirtBack:
+		case CommunicationKind::Spurn:
+		case CommunicationKind::Propose:
+		case CommunicationKind::ProposalYes:
+		case CommunicationKind::ProposalNo:
 		case CommunicationKind::Request:
 		case CommunicationKind::Accept:
 		case CommunicationKind::Decline:
@@ -348,6 +411,61 @@ auto csim::characters_comms_read(
 				if (asleep) { continue; }
 				impl_comms_read_channels(readInfo, character, worker);
 
+				// -- and messages a contact now and then
+				std::optional<CharacterContact> const contact = (
+					character_contact_chat_pick(
+						registry,
+						character,
+						readInfo.timestamp,
+						readInfo.worldSeed
+					)
+				);
+				// -- or invites one out
+				std::optional<CharacterContactInvite> const invite = (
+					contact
+					? std::nullopt
+					: character_contact_invite_pick(
+						registry,
+						character,
+						readInfo.timestamp,
+						readInfo.worldSeed
+					)
+				);
+				if (invite) {
+					comms_post(
+						CommsPostInfo {
+							.channel = invite->contact.channel,
+							.message = CommsMessage {
+								.content = {
+									.kind = CommunicationKind::Invitation,
+									.plan = invite->plan,
+								},
+								.sender = character,
+								.timestamp = readInfo.timestamp,
+								.replyTo = skCommsMessageSentinel,
+							},
+							.worker = worker,
+						}
+					);
+				}
+				if (contact) {
+					comms_post(
+						CommsPostInfo {
+							.channel = contact->channel,
+							.message = CommsMessage {
+								.content = {
+									.kind = CommunicationKind::SmallTalk,
+									.plan = {},
+								},
+								.sender = character,
+								.timestamp = readInfo.timestamp,
+								.replyTo = skCommsMessageSentinel,
+							},
+							.worker = worker,
+						}
+					);
+				}
+
 				// -- schedule the next check
 				SampleStream stream = SampleStream::create(
 					SampleStreamCreateInfo {
@@ -378,8 +496,17 @@ auto csim::characters_comms_schedule_add(
 {
 	// -- schedule sections
 	// channel read cursors live with the comms messages
-	srat::array<ScheduleSection, 5> const sections {{
+	srat::array<ScheduleSection, 14> const sections {{
+		schedule_section_read<Venue>(),
+		schedule_section_read<CharacterComponentPosition>(),
+		schedule_section_read<CharacterComponentMovement>(),
+		schedule_section_read<CharacterComponentHousehold>(),
+		schedule_section_read<CharacterComponentIntoxication>(),
 		schedule_section_read<CharacterComponentActivity>(),
+		schedule_section_read<CharacterComponentContacts>(),
+		schedule_section_read<CharacterComponentPersonality>(),
+		schedule_section_read<CharacterComponentMood>(),
+		schedule_section_write<CharacterComponentMemory>(),
 		schedule_section_write<CharacterComponentComms>(),
 		schedule_section_write<CharacterComponentAgenda>(),
 		schedule_section_write<CommsChannel>(),

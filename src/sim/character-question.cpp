@@ -1,10 +1,12 @@
 #include <sim/character-question.hpp>
 
 #include <sim/character-mood.hpp>
+#include <sim/character-contacts.hpp>
 #include <sim/character-crime.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-name.hpp>
 #include <sim/character-personality.hpp>
+#include <sim/character-romance.hpp>
 #include <sim/character-routine.hpp>
 #include <sim/character.hpp>
 #include <sim/faith.hpp>
@@ -101,6 +103,7 @@ auto impl_question_private(csim::MemoryTopic const topic) -> i32
 		case csim::MemoryTopic::Prowler: return 0;
 		case csim::MemoryTopic::Address: return 25;
 		case csim::MemoryTopic::Schedule: return 35;
+		case csim::MemoryTopic::Contact: return 30;
 	}
 	return 0;
 }
@@ -367,6 +370,46 @@ auto csim::character_question_pick(
 		);
 	}
 
+	// -- or asks someone to take things further, who answers it next
+	std::optional<CharacterProposalPick> const proposal = (
+		character_propose_pick(pickInfo)
+	);
+	if (proposal) {
+		return ConversationQuestion {
+			.asker = speaker,
+			.asked = proposal->who,
+			.content = {
+				.kind = CommunicationKind::Propose,
+				.plan = {},
+				.romance = proposal->stage,
+			},
+		};
+	}
+
+	// -- or flirts with someone it fancies, who answers it next
+	entt::entity const fancied = character_flirt_pick(pickInfo);
+	if (fancied != entt::null) {
+		return ConversationQuestion {
+			.asker = speaker,
+			.asked = fancied,
+			.content = {
+				.kind = CommunicationKind::Flirt,
+				.plan = {},
+			},
+		};
+	}
+
+	// -- or a way to message someone it likes
+	entt::entity const wanted = character_contact_ask_pick(pickInfo);
+	if (wanted != entt::null) {
+		return ask(
+			wanted,
+			MemoryTopic::Contact,
+			skMemoryPersonaSentinel,
+			pickInfo.timestamp
+		);
+	}
+
 	// -- or getting to know someone
 	f32 const outspoken = static_cast<f32>(personality.outspokenness) / 50.0f;
 	if (!stream.nextChance(skImplQuestionChance * outspoken)) {
@@ -569,8 +612,29 @@ auto csim::character_question_answer(
 	ConversationQuestion const & question
 ) -> CommunicationContent
 {
-	// -- nothing to say
+	// -- flirted with, which it returns or not
 	CommunicationContent content = question.content;
+	if (question.content.kind == CommunicationKind::Flirt) {
+		content.kind = character_flirt_answer(
+			registry,
+			question.asked,
+			question.asker
+		);
+		return content;
+	}
+
+	// -- or asked to take things further, which it agrees to or not
+	if (question.content.kind == CommunicationKind::Propose) {
+		content.kind = character_propose_answer(
+			registry,
+			question.asked,
+			question.asker,
+			question.content.romance
+		);
+		return content;
+	}
+
+	// -- nothing to say
 	content.kind = CommunicationKind::Answer;
 	content.question.answer = CommunicationAnswer::Refused;
 	entt::entity const character = question.asked;
@@ -579,6 +643,17 @@ auto csim::character_question_answer(
 	);
 	if (!memory) { return content; }
 	MemoryTopic const topic = question.content.question.topic;
+
+	// -- a way to message it, to those it doesn't mind hearing from
+	if (topic == MemoryTopic::Contact) {
+		bool const willing = (
+			character_contact_willing(registry, character, question.asker)
+		);
+		content.question.answer = (
+			willing ? CommunicationAnswer::Told : CommunicationAnswer::Refused
+		);
+		return content;
+	}
 	bool const open = (
 		character_question_open(registry, character, question.asker, topic, true)
 	);
@@ -593,6 +668,7 @@ auto csim::character_question_answer(
 	if (topic != MemoryTopic::Whereabouts && !open) { return content; }
 	switch (topic) {
 		case MemoryTopic::Whereabouts: break;
+		case MemoryTopic::Contact: return content;
 		// told as gossip instead, if there is any
 		case MemoryTopic::Prowler:
 		case MemoryTopic::Address:
@@ -901,6 +977,9 @@ auto csim::character_question_hear(
 	SpeechAction const & action = hearInfo.action;
 	if (character_crime_topic(action.content.question.topic)) { return; }
 	CommunicationQuestion const & question = action.content.question;
+
+	// -- swapping contacts is taken in by the exchange instead
+	if (question.topic == MemoryTopic::Contact) { return; }
 	bool const asker = action.addressee == hearInfo.listener;
 
 	// -- not being told

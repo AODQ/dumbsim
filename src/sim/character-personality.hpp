@@ -27,13 +27,18 @@ namespace csim
 		// how quickly irritation wears off, and how readily they make up
 		u8 forgiveness = 50u;
 		// how much people they like or dislike sway them
-		u8 loyalty = 50u;
+		u8 allegiance = 50u;
 		// how readily they talk to strangers and join in
 		u8 sociability = 50u;
 		// how well they hold their drink
 		u8 resistance = 50u;
 		// how carefully they look out for themselves and their things
 		u8 cautiousness = 50u;
+		// how much they put up with from whoever they are with, before they
+		//   look elsewhere or leave
+		u8 loyalty = 50u;
+		// how much they want something lasting rather than a fling
+		u8 romanticism = 50u;
 	};
 
 	struct CharacterComponentPersonality {

@@ -44,6 +44,11 @@
 #include <sim/world-site.hpp>
 #include <sim/character-perception.hpp>
 #include <sim/character-memory.hpp>
+#include <sim/bond.hpp>
+#include <sim/character-contacts.hpp>
+#include <sim/character-romance.hpp>
+#include <sim/person.hpp>
+#include <sim/social-genesis.hpp>
 #include <sim/character-speech.hpp>
 #include <sim/character.hpp>
 #include <sim/comms.hpp>
@@ -599,6 +604,31 @@ auto impl_scenario_appearance_unique(
 // chance of someone being a stalker
 static constexpr f32 skImplScenarioStalkerChance = 0.02f;
 
+// returns the traits as they would be on someone of the sex, no woman with a
+//   beard and the deepest and highest voices kept to men and women
+static
+auto impl_scenario_traits_sexed(
+	csim::CharacterTraits const & traits,
+	csim::PersonSex const sex
+) -> csim::CharacterTraits
+{
+	// values, counted from one, as named in character traits
+	static constexpr u32 skNoBeard = 1u;
+	static constexpr u32 skDeepVoice = 1u;
+	static constexpr u32 skHighVoice = 3u;
+	csim::CharacterTraits sexed = traits;
+	u32 const pitch = traits.get(csim::CharacterTrait::Pitch);
+	if (sex == csim::PersonSex::Female) {
+		sexed.set(csim::CharacterTrait::Beard, skNoBeard);
+		if (pitch == skDeepVoice) {
+			sexed.set(csim::CharacterTrait::Pitch, skHighVoice);
+		}
+	} else if (pitch == skHighVoice) {
+		sexed.set(csim::CharacterTrait::Pitch, skDeepVoice);
+	}
+	return sexed;
+}
+
 // creates a character at a free tile of its home, with an empty agenda
 static
 auto impl_scenario_resident_create(
@@ -641,6 +671,18 @@ auto impl_scenario_resident_create(
 		csim::character_traits_relate(appearance.traits, family, stream)
 	);
 
+	// -- and a sex, which shows in the beard and voice
+	csim::SampleStream sexStream = csim::SampleStream::create(
+		csim::SampleStreamCreateInfo {
+			.worldSeed = worldSeed,
+			.time = 0u,
+			.entity = data.characters.size(),
+			.tag = csim::hash_tag("scenario-resident-sex"),
+		}
+	);
+	csim::PersonSex const sex = csim::person_sex_sample(sexStream);
+	appearance.traits = impl_scenario_traits_sexed(appearance.traits, sex);
+
 	// -- character and its components
 	entt::entity const character = (
 		csim::character_create(
@@ -650,6 +692,14 @@ auto impl_scenario_resident_create(
 				.speed = csim::skCharacterWalkSpeed,
 			}
 		)
+	);
+	registry.emplace<csim::CharacterComponentPerson>(
+		character,
+		csim::CharacterComponentPerson {
+			.id = csim::person_create(
+				csim::PersonCreateInfo { .entity = character, .sex = sex }
+			),
+		}
 	);
 	registry.emplace<csim::CharacterComponentAgenda>(character);
 	registry.emplace<csim::CharacterComponentPerception>(character);
@@ -722,6 +772,8 @@ auto impl_scenario_resident_create(
 		character,
 		csim::CharacterComponentComms { .nextCheck = { 0u } }
 	);
+	registry.emplace<csim::CharacterComponentContacts>(character);
+	registry.emplace<csim::CharacterComponentRomance>(character);
 	registry.emplace<csim::shim::CharacterComponentIdleRegion>(
 		character,
 		csim::shim::CharacterComponentIdleRegion { .region = home }
@@ -773,6 +825,8 @@ auto impl_scenario_town_systems_add(
 		createInfo.schedule,
 		createInfo.worldSeed
 	);
+	csim::characters_contacts_schedule_add(createInfo.schedule);
+	csim::characters_romance_schedule_add(createInfo.schedule);
 	if (!data.workplaces.empty()) {
 		csim::characters_routine_schedule_add(createInfo.schedule);
 		csim::characters_appointment_schedule_add(
@@ -4742,6 +4796,16 @@ auto csim::scenario_create(
 	impl_scenario_parcel_depots_create(data);
 	impl_scenario_hours_post(data);
 
+	// -- who everyone already is to each other
+	social_genesis(
+		SocialGenesisInfo {
+			.registry = createInfo.registry,
+			.worldSeed = createInfo.worldSeed,
+			.households = { data.households.data(), data.households.size() },
+			.timestamp = {},
+		}
+	);
+
 	// -- store it
 	return impl_scenario_pool().allocate(std::move(data), loc);
 }
@@ -4749,6 +4813,7 @@ auto csim::scenario_create(
 auto csim::scenario_destroy(Scenario const scenario) -> void
 {
 	ImplScenarioData & data = impl_scenario_data(scenario);
+	characters_contacts_clear(*data.registry);
 	for (entt::entity const character : data.characters) {
 		character_destroy(*data.registry, character);
 	}
@@ -4806,6 +4871,8 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	impl_scenario_pool().free(scenario);
 	speech_clear();
 	memory_events_clear();
+	bonds_clear();
+	persons_clear();
 }
 
 // -----------------------------------------------------------------------------

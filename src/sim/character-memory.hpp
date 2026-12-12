@@ -3,6 +3,7 @@
 #include <sim/calendar.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/executor.hpp>
+#include <sim/memory-bond.hpp>
 #include <sim/memory-event.hpp>
 #include <sim/memory-persona.hpp>
 #include <sim/memory-report.hpp>
@@ -172,6 +173,13 @@ namespace csim
 			CalendarTimestamp const now
 		) -> MemoryPersona;
 
+		// learns of someone by name, returning the best known of the name and
+		//   adding someone never met when there is none
+		auto introduce(
+			CharacterName const name,
+			CalendarTimestamp const now
+		) -> MemoryPersona;
+
 		// finds out that both are the same person
 		auto identify(
 			MemoryPersona const into,
@@ -259,6 +267,15 @@ namespace csim
 			entt::entity const other,
 			CalendarTimestamp const now
 		) const -> bool;
+
+		// -- bonds
+
+		// what it believes people are to each other, itself included
+		[[nodiscard]]
+		auto bonds() const -> MemoryBondTable const &;
+
+		[[nodiscard]]
+		auto bondsMut() -> MemoryBondTable &;
 
 		// -- ties
 
@@ -432,6 +449,7 @@ namespace csim
 		std::vector<MemoryExchange> implExchanges;
 		std::vector<MemoryRebuff> implRebuffs;
 		MemoryTieTable implTies;
+		MemoryBondTable implBonds;
 		std::optional<MemoryDisagreement> implDisagreement;
 		std::vector<MemoryEpisode> implEpisodes;
 		std::vector<MemoryHearsay> implHearsay;

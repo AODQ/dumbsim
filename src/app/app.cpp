@@ -10,11 +10,14 @@
 #include <render/speech-text.hpp>
 #include <render/transit.hpp>
 #include <shim/character-idle-region.hpp>
+#include <sim/bond.hpp>
 #include <sim/calendar.hpp>
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
 #include <sim/character-argument.hpp>
 #include <sim/character-appearance.hpp>
+#include <sim/character-contacts.hpp>
+#include <sim/person.hpp>
 #include <sim/character-name.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-inventory.hpp>
@@ -3796,6 +3799,78 @@ auto impl_app_character_reputation(
 	ImGui::TreePop();
 }
 
+// returns what the bond is as text, such as "married" or "ex (was steady)"
+static
+auto impl_app_bond_text(
+	csim::BondKind const kind,
+	csim::RomanceStage const stage,
+	std::optional<csim::RomanceStage> const peak
+) -> std::string
+{
+	auto const stageText = [](csim::RomanceStage const of) -> std::string_view {
+		switch (of) {
+			case csim::RomanceStage::Flirting: return "flirting";
+			case csim::RomanceStage::Dating: return "dating";
+			case csim::RomanceStage::Hookup: return "hooking up";
+			case csim::RomanceStage::Steady: return "steady";
+			case csim::RomanceStage::Married: return "married";
+			case csim::RomanceStage::Ex: return "ex";
+		}
+		return "?";
+	};
+	switch (kind) {
+		case csim::BondKind::Parent: return "parent of";
+		case csim::BondKind::Sibling: return "sibling";
+		case csim::BondKind::Friend: return "friend";
+		case csim::BondKind::Rival: return "rival";
+		case csim::BondKind::Romance: break;
+	}
+	std::string text { stageText(stage) };
+	if (stage == csim::RomanceStage::Ex && peak) {
+		text += std::format(" (was {})", stageText(*peak));
+	}
+	return text;
+}
+
+// a list of what the character believes people are to each other
+static
+auto impl_app_memory_bonds(
+	csim::CharacterComponentMemory const & memory
+) -> void
+{
+	srat::slice<csim::MemoryBondBelief const> const beliefs = (
+		memory.bonds().beliefs()
+	);
+	std::string const label = (
+		std::format("believes of bonds ({})###bonds", beliefs.size())
+	);
+	if (!ImGui::TreeNode(label.c_str())) { return; }
+	csim::MemoryPersonaTable const & table = memory.personas();
+	auto const who = [&](csim::MemoryPersona const persona) -> std::string {
+		if (persona == csim::skMemoryPersonaSelf) { return "self"; }
+		return csim::render_memory_persona_text(table, persona);
+	};
+	for (csim::MemoryBondBelief const & belief : beliefs) {
+		std::string const source = (
+			belief.source == csim::skMemoryPersonaSelf
+			? std::string {}
+			: std::format(", from {}", who(belief.source))
+		);
+		std::string const text = (
+			std::format(
+				"{} - {} - {}  {}%{}",
+				who(belief.a),
+				impl_app_bond_text(belief.kind, belief.stage, std::nullopt),
+				who(belief.b),
+				belief.confidence,
+				source
+			)
+		);
+		ImGui::TextUnformatted(text.c_str());
+	}
+	ImGui::TreePop();
+}
+
 // draws where a character was, what it expects of those close to it, and what
 //   it keeps from others
 static
@@ -4037,6 +4112,8 @@ auto impl_app_character_memory(
 		}
 		ImGui::TreePop();
 	}
+
+	impl_app_memory_bonds(memory);
 
 	// -- where it was, where others tend to be, and what it keeps quiet
 	impl_app_memory_whereabouts(memory);
@@ -4562,15 +4639,20 @@ auto impl_app_panel_character(csim::App & app) -> void
 			personality.outspokenness
 		);
 		ImGui::Text(
-			"tolerance %u  forgiveness %u  loyalty %u",
+			"tolerance %u  forgiveness %u  allegiance %u",
 			personality.tolerance,
 			personality.forgiveness,
-			personality.loyalty
+			personality.allegiance
 		);
 		ImGui::Text(
 			"sociability %u  resistance %u",
 			personality.sociability,
 			personality.resistance
+		);
+		ImGui::Text(
+			"loyalty %u  romanticism %u",
+			personality.loyalty,
+			personality.romanticism
 		);
 		u32 const drunk = csim::character_intoxication(registry, character);
 		if (csim::character_hungover(registry, character)) {
@@ -4582,6 +4664,61 @@ auto impl_app_panel_character(csim::App & app) -> void
 				"%u%% drunk",
 				drunk
 			);
+		}
+	}
+
+	// -- who it really is to others
+	csim::PersonId const person = csim::character_person(registry, character);
+	if (csim::person_valid(person)) {
+		bool const female = csim::person_sex(person) == csim::PersonSex::Female;
+		ImGui::SeparatorText("bonds");
+		ImGui::Text(
+			"person %u, %s",
+			person.value,
+			female ? "female" : "male"
+		);
+		if (csim::bond_unfaithful(person)) {
+			ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "unfaithful");
+		}
+		for (csim::Bond const & bond : csim::bonds_of(person)) {
+			csim::PersonId const other = bond.other(person);
+			bool const child = (
+				bond.kind == csim::BondKind::Parent && bond.b == person
+			);
+			std::string const kind = (
+				child
+				? std::string { "child of" }
+				: impl_app_bond_text(bond.kind, bond.stage, bond.peak)
+			);
+			entt::entity const entity = csim::person_entity(other);
+			std::string const name = (
+				entity == entt::null
+				? std::format("person {}", other.value)
+				: impl_app_character_label(app, entity)
+			);
+			ImGui::Text("%s %s", kind.c_str(), name.c_str());
+		}
+	}
+
+	// -- who it can message directly
+	auto const * const contacts = (
+		registry.try_get<csim::CharacterComponentContacts>(character)
+	);
+	if (contacts && !contacts->list.empty()) {
+		std::string const label = (
+			std::format("contacts ({})###contacts", contacts->list.size())
+		);
+		if (ImGui::TreeNode(label.c_str())) {
+			for (csim::CharacterContact const & contact : contacts->list) {
+				usize const messages = (
+					csim::comms_channel_messages(contact.channel).size()
+				);
+				std::string const who = (
+					impl_app_character_label(app, contact.who)
+				);
+				ImGui::Text("%s  (%zu messages)", who.c_str(), messages);
+			}
+			ImGui::TreePop();
 		}
 	}
 

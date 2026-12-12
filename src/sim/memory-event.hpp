@@ -36,6 +36,16 @@ namespace csim
 		// getting on someone's nerves
 		Friction,
 		Upbringing,
+		// how it has been between people since before anything is remembered
+		History,
+		// giving someone a way to message directly
+		ContactShared,
+		// making plans to meet up, or turning them down
+		Invited,
+		// flirting, and how it went
+		Flirt,
+		// asking to take things further, and the answer
+		Proposal,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing

@@ -163,6 +163,11 @@ auto csim::render_memory_action_text(
 		case MemoryAction::Cohabitation: return "lives with";
 		case MemoryAction::Friction: return "annoyed";
 		case MemoryAction::Upbringing: return "was raised with";
+		case MemoryAction::History: return "has a history with";
+		case MemoryAction::ContactShared: return "swapped numbers with";
+		case MemoryAction::Invited: return "made plans with";
+		case MemoryAction::Flirt: return "flirted with";
+		case MemoryAction::Proposal: return "proposed to";
 		case MemoryAction::Drunk: return "was completely wasted";
 		case MemoryAction::PassedOut: return "passed out drunk";
 		case MemoryAction::Stare: return "stared at";
@@ -246,6 +251,22 @@ auto csim::render_memory_tie_text(
 	if (kind == MemoryTieKind::Household) { return "lives with"; }
 	if (kind == MemoryTieKind::Irritation) { return "is fed up with"; }
 	if (kind == MemoryTieKind::Distrust) { return "doesn't believe"; }
+	if (kind == MemoryTieKind::Fear) {
+		bool const terrified = strength >= skImplMemoryTieStrong;
+		return terrified ? "is terrified of" : "is wary of";
+	}
+	if (kind == MemoryTieKind::Attraction) {
+		if (strength >= skImplMemoryTieStrong) { return "is smitten with"; }
+		if (strength > 0) { return "fancies"; }
+		if (strength <= -skImplMemoryTieStrong) { return "is repulsed by"; }
+		return "is put off by";
+	}
+	if (kind == MemoryTieKind::Respect) {
+		if (strength >= skImplMemoryTieStrong) { return "looks up to"; }
+		if (strength > 0) { return "respects"; }
+		if (strength <= -skImplMemoryTieStrong) { return "has contempt for"; }
+		return "looks down on";
+	}
 	if (strength >= skImplMemoryTieStrong) { return "adores"; }
 	if (strength > 0) { return "likes"; }
 	if (strength <= -skImplMemoryTieStrong) { return "despises"; }
@@ -311,6 +332,8 @@ auto csim::render_memory_question_text(
 					"when is {} usually out?",
 					impl_memory_report_actor_text(actor, 0u)
 				);
+			case MemoryTopic::Contact:
+				return "can I get your number?";
 			case MemoryTopic::Whereabouts:
 				if (!about) { return "where were you at " + when + "?"; }
 				return std::format(
@@ -319,6 +342,12 @@ auto csim::render_memory_question_text(
 					when
 				);
 		}
+	}
+
+	// -- giving a way to message, or not
+	if (question.topic == MemoryTopic::Contact) {
+		bool const given = question.answer == CommunicationAnswer::Told;
+		return given ? "sure, here you go" : "I'd rather not";
 	}
 
 	// -- not answering
@@ -393,6 +422,11 @@ auto csim::render_memory_reason_text(
 		case MemoryAction::Cohabitation: text = "live together"; break;
 		case MemoryAction::Friction: text = "got on nerves"; break;
 		case MemoryAction::Upbringing: text = "raised that way"; break;
+		case MemoryAction::History: text = "way back"; break;
+		case MemoryAction::ContactShared: text = "swapped numbers"; break;
+		case MemoryAction::Invited: text = "made plans"; break;
+		case MemoryAction::Flirt: text = "flirting"; break;
+		case MemoryAction::Proposal: text = "a proposal"; break;
 		case MemoryAction::Drunk: text = "was wasted"; break;
 		case MemoryAction::PassedOut: text = "passed out"; break;
 		case MemoryAction::Stare: text = "kept staring"; break;

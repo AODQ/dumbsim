@@ -56,6 +56,8 @@ namespace csim
 		u32 participantCount;
 		CalendarTimestamp timestamp;
 		u64 worldSeed;
+		// already set on inviting someone, so only the time and place are left
+		bool eager { false };
 	};
 
 	// returns a plan for the speaker to invite its conversation to, if it

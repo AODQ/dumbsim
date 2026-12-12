@@ -1,5 +1,9 @@
 #include <sim/character-conversation.hpp>
 
+#include <sim/bond.hpp>
+#include <sim/character-contacts.hpp>
+#include <sim/character-romance.hpp>
+#include <sim/person.hpp>
 #include <sim/character-mood.hpp>
 #include <sim/character-crime.hpp>
 #include <sim/character-cult.hpp>
@@ -85,6 +89,14 @@ auto impl_conversation_line_duration(
 			return { stream.nextU32Range(8u, 17u) };
 		case csim::CommunicationKind::Farewell:
 			return { stream.nextU32Range(8u, 11u) };
+		case csim::CommunicationKind::Flirt:
+		case csim::CommunicationKind::FlirtBack:
+		case csim::CommunicationKind::Spurn:
+		case csim::CommunicationKind::ProposalYes:
+		case csim::CommunicationKind::ProposalNo:
+			return { stream.nextU32Range(6u, 13u) };
+		case csim::CommunicationKind::Propose:
+			return { stream.nextU32Range(10u, 21u) };
 		case csim::CommunicationKind::Argue:
 			return { stream.nextU32Range(2u, 6u) };
 		// -- not said within conversations yet
@@ -1699,7 +1711,11 @@ auto csim::characters_conversation_schedule_add(
 	);
 
 	// -- turn
-	srat::array<ScheduleSection, 19> const turnSections {{
+	srat::array<ScheduleSection, 23> const turnSections {{
+		schedule_section_read<CharacterComponentContacts>(),
+		schedule_section_read<CharacterComponentRomance>(),
+		schedule_section_read<CharacterComponentPerson>(),
+		schedule_section_read<Bond>(),
 		schedule_section_read<Crime>(),
 		schedule_section_read<CharacterComponentWitness>(),
 		schedule_section_read<CharacterComponentInvestigation>(),

@@ -26,10 +26,12 @@ auto csim::character_personality_sample(
 	personality.outspokenness = trait();
 	personality.tolerance = trait();
 	personality.forgiveness = trait();
-	personality.loyalty = trait();
+	personality.allegiance = trait();
 	personality.sociability = trait();
 	personality.resistance = trait();
 	personality.cautiousness = trait();
+	personality.loyalty = trait();
+	personality.romanticism = trait();
 	return personality;
 }
 
@@ -187,7 +189,7 @@ auto csim::character_personality_friction(
 		std::abs(a.outspokenness - b.outspokenness),
 		std::abs(a.tolerance - b.tolerance),
 		std::abs(a.forgiveness - b.forgiveness),
-		std::abs(a.loyalty - b.loyalty),
+		std::abs(a.allegiance - b.allegiance),
 	}};
 	i32 total = 0;
 	for (i32 const difference : apart) { total += difference; }

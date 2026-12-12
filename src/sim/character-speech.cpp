@@ -1,5 +1,7 @@
 #include <sim/character-speech.hpp>
 
+#include <sim/character-romance.hpp>
+#include <sim/person.hpp>
 #include <sim/faith.hpp>
 
 #include <sim/character-mood.hpp>
@@ -413,6 +415,16 @@ auto impl_speech_learn(
 			action.timestamp,
 			csim::character_personality_disposition(character, action.speaker)
 		);
+		csim::character_romance_meet(
+			csim::CharacterRomanceMeetInfo {
+				.registry = registry,
+				.character = character,
+				.other = action.speaker,
+				.persona = speaker,
+				.timestamp = action.timestamp,
+			},
+			*memory
+		);
 	}
 	bool const chatter = (
 		ownConversation
@@ -597,7 +609,8 @@ auto csim::characters_speech_schedule_add(
 {
 	// -- schedule sections
 	// occupancy is read to find a free tile to step aside onto
-	srat::array<ScheduleSection, 21> const sections {{
+	srat::array<ScheduleSection, 22> const sections {{
+		schedule_section_read<CharacterComponentPerson>(),
 		schedule_section_write<CharacterComponentInvestigation>(),
 		schedule_section_read<CharacterComponentMood>(),
 		schedule_section_read<CharacterComponentPerception>(),

@@ -12,7 +12,7 @@ TEST_CASE("character personality [mostly ordinary, within bounds]") {
 		);
 		CHECK(personality.patience <= 100u);
 		bool const middling = (
-			personality.loyalty >= 25u && personality.loyalty <= 75u
+			personality.allegiance >= 25u && personality.allegiance <= 75u
 		);
 		ordinary += middling ? 1u : 0u;
 	}
