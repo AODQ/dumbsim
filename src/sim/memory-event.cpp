@@ -49,6 +49,7 @@ auto csim::memory_action_category(
 		case MemoryAction::StoodUp:
 		case MemoryAction::Lateness:
 		case MemoryAction::Upbringing:
+		case MemoryAction::History:
 		case MemoryAction::Rebuff:
 		case MemoryAction::Banter:
 		case MemoryAction::Taste:
@@ -91,6 +92,7 @@ auto csim::memory_action_valence(
 		case MemoryAction::Victory:
 			return MemoryActionValence::Good;
 		case MemoryAction::Upbringing:
+		case MemoryAction::History:
 		case MemoryAction::Rebuff:
 		case MemoryAction::Banter:
 		case MemoryAction::Taste:
@@ -132,6 +134,7 @@ auto csim::memory_action_notability(MemoryAction const action) -> u8
 		case MemoryAction::StoodUp: return 50u;
 		case MemoryAction::Lateness: return 20u;
 		case MemoryAction::Upbringing: return 5u;
+		case MemoryAction::History: return 5u;
 		case MemoryAction::Impression: return 5u;
 		case MemoryAction::Taste: return 5u;
 		case MemoryAction::Banter: return 5u;

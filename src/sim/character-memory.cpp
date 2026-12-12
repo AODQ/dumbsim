@@ -155,6 +155,14 @@ auto csim::CharacterComponentMemory::inViewFamiliarize(
 	}
 }
 
+auto csim::CharacterComponentMemory::introduce(
+	CharacterName const name,
+	CalendarTimestamp const now
+) -> MemoryPersona
+{
+	return implPersonas.introduce(name, now);
+}
+
 auto csim::CharacterComponentMemory::personaFamiliarize(
 	MemoryPersona const persona,
 	u16 const amount

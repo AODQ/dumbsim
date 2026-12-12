@@ -36,6 +36,8 @@ namespace csim
 		// getting on someone's nerves
 		Friction,
 		Upbringing,
+		// how it has been between people since before anything is remembered
+		History,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing

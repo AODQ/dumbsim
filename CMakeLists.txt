@@ -118,6 +118,8 @@ add_library(
 	src/sim/faith.cpp
 	src/sim/household.cpp
 	src/sim/person.cpp
+	src/sim/character-romance.cpp
+	src/sim/social-genesis.cpp
 	src/sim/bond.cpp
 	src/sim/workplace.cpp
 	src/sim/world-site.cpp

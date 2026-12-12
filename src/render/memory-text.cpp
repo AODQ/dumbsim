@@ -163,6 +163,7 @@ auto csim::render_memory_action_text(
 		case MemoryAction::Cohabitation: return "lives with";
 		case MemoryAction::Friction: return "annoyed";
 		case MemoryAction::Upbringing: return "was raised with";
+		case MemoryAction::History: return "has a history with";
 		case MemoryAction::Drunk: return "was completely wasted";
 		case MemoryAction::PassedOut: return "passed out drunk";
 		case MemoryAction::Stare: return "stared at";
@@ -409,6 +410,7 @@ auto csim::render_memory_reason_text(
 		case MemoryAction::Cohabitation: text = "live together"; break;
 		case MemoryAction::Friction: text = "got on nerves"; break;
 		case MemoryAction::Upbringing: text = "raised that way"; break;
+		case MemoryAction::History: text = "way back"; break;
 		case MemoryAction::Drunk: text = "was wasted"; break;
 		case MemoryAction::PassedOut: text = "passed out"; break;
 		case MemoryAction::Stare: text = "kept staring"; break;

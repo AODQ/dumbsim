@@ -173,6 +173,13 @@ namespace csim
 			CalendarTimestamp const now
 		) -> MemoryPersona;
 
+		// learns of someone by name, returning the best known of the name and
+		//   adding someone never met when there is none
+		auto introduce(
+			CharacterName const name,
+			CalendarTimestamp const now
+		) -> MemoryPersona;
+
 		// finds out that both are the same person
 		auto identify(
 			MemoryPersona const into,
