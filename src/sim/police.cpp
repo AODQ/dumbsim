@@ -198,6 +198,30 @@ auto csim::police_person_described(
 	return static_cast<u32>(people.size() - 1u);
 }
 
+auto csim::police_person_described_in(
+	PoliceCase const & policeCase,
+	CharacterTraits const & looks,
+	CalendarTimestamp const now
+) -> u32
+{
+	std::vector<PolicePerson> & people = impl_police().people;
+	for (PoliceLink const & link : policeCase.links) {
+		if (link.to.kind != PoliceNodeKind::Person) { continue; }
+		u32 const index = police_person_resolve(static_cast<u32>(link.to.index));
+		PolicePerson & person = people[index];
+		bool const fits = (
+			!person.name
+			&& person.entity == entt::null
+			&& person.looks.shared(looks) >= skImplPoliceLooksLeast
+			&& person.looks.agrees(looks)
+		);
+		if (!fits) { continue; }
+		person.looks.learn(looks);
+		return index;
+	}
+	return police_person_described(looks, now);
+}
+
 auto csim::police_person_merge(u32 into, u32 from) -> void
 {
 	into = police_person_resolve(into);
@@ -273,6 +297,7 @@ auto csim::police_link_reason_name(
 		case PoliceLinkReason::About: return "about";
 		case PoliceLinkReason::At: return "at";
 		case PoliceLinkReason::LivesAt: return "lives at";
+		case PoliceLinkReason::WorksAt: return "works at";
 		case PoliceLinkReason::NameMatches: return "name matches";
 		case PoliceLinkReason::LooksMatch: return "looks match";
 		case PoliceLinkReason::LooksLike: return "looks like";
@@ -525,8 +550,12 @@ auto impl_police_lives_there(
 	return std::ranges::any_of(
 		policeCase.links,
 		[&](csim::PoliceLink const & link) {
-			return (
+			bool const belongs = (
 				link.reason == csim::PoliceLinkReason::LivesAt
+				|| link.reason == csim::PoliceLinkReason::WorksAt
+			);
+			return (
+				belongs
 				&& link.from.kind == csim::PoliceNodeKind::Person
 				&& csim::police_person_resolve(static_cast<u32>(link.from.index))
 					== person
@@ -577,6 +606,7 @@ auto csim::police_case_suspects_update(PoliceCase & policeCase) -> void
 // returns the person the report describes, or skPoliceNone
 static
 auto impl_police_actor_person(
+	csim::PoliceCase const & policeCase,
 	csim::MemoryReportActor const & actor,
 	u32 const teller,
 	csim::CalendarTimestamp const now
@@ -591,7 +621,7 @@ auto impl_police_actor_person(
 			if (actor.looks.count() < skImplPoliceLooksLeast) {
 				return csim::skPoliceNone;
 			}
-			return csim::police_person_described(actor.looks, now);
+			return csim::police_person_described_in(policeCase, actor.looks, now);
 	}
 	return csim::skPoliceNone;
 }
@@ -680,12 +710,12 @@ auto csim::police_report_take(PoliceReportInfo const & reportInfo) -> u32
 	}
 	u32 const subject = (
 		report.actorCount > 0u
-		? impl_police_actor_person(report.actors[0], caller, now)
+		? impl_police_actor_person(policeCase, report.actors[0], caller, now)
 		: skPoliceNone
 	);
 	u32 const victim = (
 		report.actorCount > 1u
-		? impl_police_actor_person(report.actors[1], caller, now)
+		? impl_police_actor_person(policeCase, report.actors[1], caller, now)
 		: skPoliceNone
 	);
 
@@ -751,7 +781,11 @@ auto csim::police_report_take(PoliceReportInfo const & reportInfo) -> u32
 			.added = now,
 		}
 	);
-	if (caller != skPoliceNone) {
+	bool const atScene = (
+		reportInfo.callerHome && report.site
+		&& *reportInfo.callerHome == *report.site
+	);
+	if (caller != skPoliceNone && !atScene) {
 		police_case_lead_add(
 			policeCase,
 			PoliceLead {

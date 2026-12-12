@@ -373,6 +373,7 @@ auto impl_police_link_color(
 			color = { 0.5f, 0.5f, 0.8f, alpha };
 			break;
 		case csim::PoliceLinkReason::LivesAt:
+		case csim::PoliceLinkReason::WorksAt:
 			color = { 0.4f, 0.8f, 0.4f, alpha };
 			break;
 		case csim::PoliceLinkReason::NameMatches:

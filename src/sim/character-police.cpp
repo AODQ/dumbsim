@@ -30,6 +30,7 @@
 #include <sim/household.hpp>
 #include <sim/house.hpp>
 #include <sim/sampler.hpp>
+#include <sim/workplace.hpp>
 
 #include <srat/core-array.hpp>
 
@@ -260,6 +261,48 @@ auto impl_police_notice_best(
 	return best;
 }
 
+// how long after seeing something people stop thinking of calling it in
+static constexpr csim::CalendarDuration skImplPoliceForget = (
+	csim::calendar_hours(1u)
+);
+
+// returns true if the site is someone's home, where anyone else being inside
+//   is worth something
+static
+auto impl_police_private(csim::WorldSite const site) -> bool
+{
+	return (
+		csim::world_site_valid(site)
+		&& csim::world_site_kind(site) == csim::WorldSiteKind::Home
+	);
+}
+
+// returns the notice of the crime about whoever the character is watching
+//   for being up to something, if any
+static
+auto impl_police_notice_watched(
+	entt::registry const & registry,
+	entt::entity const character,
+	u32 const crime,
+	csim::CalendarTimestamp const now
+) -> csim::CrimeNotice const *
+{
+	auto const * const watch = (
+		registry.try_get<csim::CharacterComponentWatch>(character)
+	);
+	auto const * const witness = (
+		registry.try_get<csim::CharacterComponentWitness>(character)
+	);
+	if (!watch || !witness || watch->subject == entt::null) { return nullptr; }
+	if (now >= watch->until) { return nullptr; }
+	for (csim::CrimeNotice const & notice : witness->notices) {
+		if (notice.crime == crime && notice.entity == watch->subject) {
+			return &notice;
+		}
+	}
+	return nullptr;
+}
+
 // has the character call the tip line
 static
 auto impl_police_call(
@@ -403,13 +446,30 @@ auto impl_police_witness_report(
 		}
 		csim::Crime const & crime = csim::crimes()[notice.crime];
 		if (csim::crime_lives(registry, witness, crime.household)) { continue; }
+
+		// -- anyone inside someone's home, or whoever it caught up to
+		//   something somewhere open to all, while it still remembers
+		csim::CrimeNotice const * best = (
+			impl_police_notice_best(registry, witness, notice.crime)
+		);
+		if (!impl_police_private(crime.home)) {
+			best = impl_police_notice_watched(
+				registry,
+				witness,
+				notice.crime,
+				now
+			);
+			if (!best) {
+				if (now - notice.timestamp > skImplPoliceForget) {
+					reporter.reported.emplace_back(notice.crime);
+				}
+				continue;
+			}
+		}
 		reporter.reported.emplace_back(notice.crime);
 
 		// -- told by the law abiding, unless covering for a friend, and by
 		//   crooks only about someone they can't stand
-		csim::CrimeNotice const * const best = (
-			impl_police_notice_best(registry, witness, notice.crime)
-		);
 		std::optional<csim::MemoryPersona> const persona = (
 			best->name ? memory.personas().named(*best->name) : std::nullopt
 		);
@@ -677,6 +737,7 @@ auto impl_police_there(
 // returns the person the report actor describes, or skPoliceNone
 static
 auto impl_police_person_of_actor(
+	csim::PoliceCase const & policeCase,
 	csim::MemoryReportActor const & actor,
 	csim::CalendarTimestamp const now
 ) -> u32
@@ -686,7 +747,11 @@ auto impl_police_person_of_actor(
 			return csim::police_person_of_name(actor.name, now);
 		case csim::MemoryReportActorKind::Looks:
 			if (actor.looks.count() < 3u) { return csim::skPoliceNone; }
-			return csim::police_person_described(actor.looks, now);
+			return csim::police_person_described_in(
+				policeCase,
+				actor.looks,
+				now
+			);
 		case csim::MemoryReportActorKind::Unknown:
 		case csim::MemoryReportActorKind::Teller:
 			break;
@@ -1086,7 +1151,7 @@ auto impl_police_interview(
 	bool const told = answer.question.answer == csim::CommunicationAnswer::Told;
 	u32 const subject = (
 		told
-		? impl_police_person_of_actor(answer.report.actors[0], now)
+		? impl_police_person_of_actor(policeCase, answer.report.actors[0], now)
 		: csim::skPoliceNone
 	);
 	bool const self = (
@@ -1094,7 +1159,10 @@ auto impl_police_interview(
 		&& csim::police_person_resolve(subject) == person
 	);
 	if (subject != csim::skPoliceNone && !self) {
-		bool const inside = answer.report.confidence >= 100u;
+		bool const inside = (
+			answer.report.confidence >= 100u
+			&& impl_police_private(policeCase.site)
+		);
 		(void)csim::police_case_statement_add(
 			policeCase,
 			csim::PoliceStatement {
@@ -1328,11 +1396,40 @@ auto impl_police_desk_residents(
 			count += 1u;
 		}
 	}
+
+	// -- or works there
+	std::optional<csim::Workplace> const workplace = (
+		csim::workplace_of_site(policeCase.site)
+	);
+	u32 staff = 0u;
+	if (workplace) {
+		for (entt::entity const worker : csim::workplace_workers(*workplace)) {
+			u32 const person = csim::police_person_of_entity(
+				worker,
+				impl_police_name(registry, worker),
+				info.timestamp
+			);
+			csim::police_case_link_add(
+				policeCase,
+				csim::PoliceLink {
+					.reason = csim::PoliceLinkReason::WorksAt,
+					.from = { csim::PoliceNodeKind::Person, person },
+					.to = { csim::PoliceNodeKind::Place, policeCase.site.id },
+					.weight = 0,
+				}
+			);
+			staff += 1u;
+		}
+	}
 	impl_police_radio(
 		info,
 		policeCase,
 		officer,
-		std::format("records show {} living at the scene", count)
+		(
+			workplace
+			? std::format("records show {} working at the scene", staff)
+			: std::format("records show {} living at the scene", count)
+		)
 	);
 }
 
@@ -1444,6 +1541,46 @@ auto impl_police_desk_looks(
 	std::vector<u32> fitting = (
 		csim::police_people_fitting(person.looks, resolved)
 	);
+
+	// -- and whoever any officer knows by name who looks like that
+	for (csim::PolicePair const & pair : csim::police_pairs()) {
+		for (entt::entity const each : { pair.field, pair.desk }) {
+			if (!info.registry.valid(each)) { continue; }
+			auto const & memory = (
+				info.registry.get<csim::CharacterComponentMemory>(each)
+			);
+			for (csim::MemoryPersona const known : memory.personas().personas()) {
+				csim::MemoryPersonaData const & data = (
+					memory.personas().data(known)
+				);
+				csim::CharacterTraits const & traits = data.appearance.traits;
+				bool const fits = (
+					data.name
+					&& data.believed != entt::null
+					&& info.registry.valid(data.believed)
+					&& !info.registry.all_of<csim::CharacterComponentOfficer>(
+						data.believed
+					)
+					&& traits.shared(person.looks) >= 3u
+					&& traits.agrees(person.looks)
+				);
+				if (!fits) { continue; }
+				u32 const other = csim::police_person_of_entity(
+					data.believed,
+					*data.name,
+					info.timestamp
+				);
+				csim::PolicePerson & noted = csim::police_person_mut(other);
+				noted.looks.learn(traits);
+				if (!noted.home) {
+					noted.home = impl_police_home(info.registry, data.believed);
+				}
+				if (other != resolved && !std::ranges::contains(fitting, other)) {
+					fitting.emplace_back(other);
+				}
+			}
+		}
+	}
 	std::erase_if(
 		fitting,
 		[&](u32 const other) {
@@ -1454,7 +1591,18 @@ auto impl_police_desk_looks(
 		}
 	);
 	std::string const name = csim::police_person_text(resolved);
+	bool const first = std::ranges::none_of(
+		policeCase.leadsDone,
+		[&](csim::PoliceLead const & lead) {
+			return (
+				lead.kind == csim::PoliceLeadKind::Looks
+				&& csim::police_person_resolve(lead.person) == resolved
+				&& lead.tries > 0u
+			);
+		}
+	);
 	if (fitting.empty() || fitting.size() > skImplPoliceLooksMost) {
+		if (!first) { return false; }
 		impl_police_radio(
 			info,
 			policeCase,
@@ -1722,10 +1870,7 @@ auto impl_police_lead_retry(
 ) -> void
 {
 	lead.tries += 1u;
-	if (lead.tries >= skImplPoliceTries) {
-		policeCase.leadsDone.emplace_back(lead);
-		return;
-	}
+	if (lead.tries >= skImplPoliceTries) { return; }
 	lead.added = info.timestamp + skImplPoliceRetry;
 	policeCase.leads.emplace_back(lead);
 }
@@ -1753,6 +1898,7 @@ auto impl_police_lead_take(
 	);
 	if (it == policeCase.leads.end()) { return false; }
 	component.lead = *it;
+	policeCase.leadsDone.emplace_back(*it);
 	policeCase.leads.erase(it);
 	component.headed = impl_police_lead_region(*component.lead);
 	component.stage = csim::PoliceOfficerStage::Going;
@@ -1813,25 +1959,29 @@ auto impl_police_lead_work(
 			csim::PolicePerson const & visited = (
 				csim::police_people()[csim::police_person_resolve(lead.person)]
 			);
-			bool const in = (
+			// anyone at home answers the door, even if woken by it
+			bool const valid = (
 				entity != entt::null
 				&& registry.valid(entity)
 				&& !impl_police_jailed(registry, entity)
-				&& csim::crime_awake(registry, entity)
-				&& (
-					(
-						visited.home
-						&& csim::world_site_contains(
-							*visited.home,
-							impl_police_position(registry, entity)
-						)
-					)
-					|| impl_police_distance(
-						impl_police_position(registry, officer),
-						impl_police_position(registry, entity)
-					).value_or(INT32_MAX) <= 3
+			);
+			bool const home = (
+				valid
+				&& visited.home
+				&& csim::world_site_contains(
+					*visited.home,
+					impl_police_position(registry, entity)
 				)
 			);
+			bool const near = (
+				valid
+				&& csim::crime_awake(registry, entity)
+				&& impl_police_distance(
+					impl_police_position(registry, officer),
+					impl_police_position(registry, entity)
+				).value_or(INT32_MAX) <= 3
+			);
+			bool const in = home || near;
 			if (!in) {
 				if (now < component.busyUntil) { return false; }
 				impl_police_radio(
@@ -1969,10 +2119,7 @@ auto impl_police_officer_update(
 	if (component.stage != Stage::Working) { return; }
 	impl_police_go(info, officer, *component.headed);
 	if (!impl_police_lead_work(info, policeCase, officer)) { return; }
-	if (component.lead) {
-		policeCase.leadsDone.emplace_back(*component.lead);
-		component.lead.reset();
-	}
+	component.lead.reset();
 	component.stage = component.desk ? Stage::Station : Stage::Returning;
 	if (
 		!component.desk

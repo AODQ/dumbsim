@@ -183,6 +183,7 @@ namespace csim
 		// where it happened
 		At,
 		LivesAt,
+		WorksAt,
 		// the same name, or the description fits only them
 		NameMatches,
 		LooksMatch,
@@ -411,6 +412,15 @@ namespace csim
 
 	// notes someone only described
 	auto police_person_described(
+		CharacterTraits const & looks,
+		CalendarTimestamp const now
+	) -> u32;
+
+	// returns someone the case already has who fits the description and
+	//   isn't known by name, learning more of their looks, or notes someone
+	//   new
+	auto police_person_described_in(
+		PoliceCase const & policeCase,
 		CharacterTraits const & looks,
 		CalendarTimestamp const now
 	) -> u32;
