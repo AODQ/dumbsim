@@ -140,6 +140,15 @@ namespace csim
 		CharactersContactsInfo const & contactsInfo
 	) -> void;
 
+	// makes friends of the two if they like each other enough and know each
+	//   other well, and ends their friendship if it went sour
+	auto character_friendship_update(
+		entt::registry & registry,
+		entt::entity const a,
+		entt::entity const b,
+		CalendarTimestamp const now
+	) -> void;
+
 	// makes friends of contacts who like each other enough and know each
 	//   other well, and ends friendships gone sour, once a day
 	auto characters_contacts_friendships(

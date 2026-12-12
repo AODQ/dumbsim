@@ -47,6 +47,7 @@
 #include <sim/bond.hpp>
 #include <sim/character-contacts.hpp>
 #include <sim/character-romance.hpp>
+#include <sim/lore.hpp>
 #include <sim/person.hpp>
 #include <sim/social-genesis.hpp>
 #include <sim/character-speech.hpp>
@@ -4872,6 +4873,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	speech_clear();
 	memory_events_clear();
 	bonds_clear();
+	lore_clear();
 	persons_clear();
 }
 

@@ -126,6 +126,7 @@ add_library(
 	src/sim/person.cpp
 	src/sim/character-romance.cpp
 	src/sim/character-contacts.cpp
+	src/sim/lore.cpp
 	src/sim/social-genesis.cpp
 	src/sim/bond.cpp
 	src/sim/workplace.cpp
@@ -336,6 +337,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-social-genesis.cpp
 		tests/test-character-contacts.cpp
 		tests/test-character-romance.cpp
+		tests/test-lore.cpp
 		tests/test-character-personality.cpp
 		tests/test-match.cpp
 		tests/test-character-appointment.cpp

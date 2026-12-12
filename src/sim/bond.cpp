@@ -81,6 +81,20 @@ auto csim::romance_stage_current(RomanceStage const stage) -> bool
 	return stage != RomanceStage::Ex;
 }
 
+auto csim::romance_stage_rank(RomanceStage const stage) -> i32
+{
+	switch (stage) {
+		case RomanceStage::Flirting: return 0;
+		case RomanceStage::Dating:
+		case RomanceStage::Hookup:
+			return 1;
+		case RomanceStage::Steady: return 2;
+		case RomanceStage::Married: return 3;
+		case RomanceStage::Ex: return -1;
+	}
+	return -1;
+}
+
 // -----------------------------------------------------------------------------
 // -- bond
 // -----------------------------------------------------------------------------

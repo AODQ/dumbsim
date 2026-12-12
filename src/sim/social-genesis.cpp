@@ -7,6 +7,7 @@
 #include <sim/character-name.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/character-romance.hpp>
+#include <sim/lore.hpp>
 #include <sim/person.hpp>
 #include <sim/sampler.hpp>
 
@@ -1102,6 +1103,114 @@ auto impl_genesis_beliefs(ImplGenesis & genesis) -> void
 }
 
 // -----------------------------------------------------------------------------
+// -- impl lore
+// -----------------------------------------------------------------------------
+
+static
+auto impl_genesis_lore(
+	ImplGenesis const & genesis,
+	csim::LoreKind const kind,
+	std::array<csim::PersonId, csim::skLoreActorsMax> const & actors,
+	csim::RomanceStage const stage = csim::RomanceStage::Flirting,
+	bool const secret = false
+) -> void
+{
+	csim::lore_record(
+		csim::LoreRecordInfo {
+			.kind = kind,
+			.actors = actors,
+			.stage = stage,
+			.timestamp = genesis.info.timestamp,
+			.secret = secret,
+			.seeded = true,
+		}
+	);
+}
+
+// writes down everything as it is when the world begins
+static
+auto impl_genesis_chronicle(ImplGenesis const & genesis) -> void
+{
+	csim::PersonId const none = csim::skPersonIdSentinel;
+	for (ImplGenesisMade const & made : genesis.made) {
+		std::optional<csim::Bond> const bond = csim::bond_find(
+			genesis.people[made.a].person,
+			genesis.people[made.b].person,
+			made.kind
+		);
+		if (!bond) { continue; }
+		csim::PersonId const a = genesis.people[made.a].person;
+		csim::PersonId const b = genesis.people[made.b].person;
+		switch (bond->kind) {
+			case csim::BondKind::Parent:
+				impl_genesis_lore(
+					genesis,
+					csim::LoreKind::Parent,
+					{ a, b, none }
+				);
+				continue;
+			case csim::BondKind::Sibling:
+				impl_genesis_lore(
+					genesis,
+					csim::LoreKind::Siblings,
+					{ a, b, none }
+				);
+				continue;
+			case csim::BondKind::Friend:
+				impl_genesis_lore(
+					genesis,
+					csim::LoreKind::Befriended,
+					{ a, b, none }
+				);
+				continue;
+			case csim::BondKind::Rival:
+				impl_genesis_lore(
+					genesis,
+					csim::LoreKind::Rivals,
+					{ a, b, none }
+				);
+				continue;
+			case csim::BondKind::Romance:
+				break;
+		}
+
+		// -- how far it went, and if it is over
+		impl_genesis_lore(
+			genesis,
+			csim::LoreKind::Courted,
+			{ a, b, none },
+			bond->peak
+		);
+		if (!csim::romance_stage_current(bond->stage)) {
+			impl_genesis_lore(
+				genesis,
+				csim::LoreKind::BrokeUp,
+				{ a, b, none },
+				bond->peak
+			);
+			continue;
+		}
+
+		// -- behind someone's back
+		for (bool const first : { true, false }) {
+			csim::PersonId const cheat = first ? a : b;
+			csim::PersonId const lover = first ? b : a;
+			std::optional<csim::PersonId> const partner = (
+				csim::bond_partner(cheat)
+			);
+			if (!partner || *partner == lover) { continue; }
+			impl_genesis_lore(
+				genesis,
+				csim::LoreKind::Affair,
+				{ cheat, lover, *partner },
+				bond->stage,
+				true
+			);
+		}
+	}
+}
+
+// -----------------------------------------------------------------------------
 // -- impl contacts
 // -----------------------------------------------------------------------------
 
@@ -1220,4 +1329,5 @@ auto csim::social_genesis(SocialGenesisInfo const & genesisInfo) -> void
 	impl_genesis_feelings_apply(genesis);
 	impl_genesis_beliefs(genesis);
 	impl_genesis_contacts(genesis);
+	impl_genesis_chronicle(genesis);
 }
