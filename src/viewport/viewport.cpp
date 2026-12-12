@@ -122,6 +122,8 @@ uniform int uGlass;
 uniform float uGlassAlpha;
 uniform vec3 uEye;
 uniform float uWet;
+// negative in first person, where the distance decides
+uniform float uGrainFade;
 out vec4 oColor;
 
 float hash(vec2 p)
@@ -139,6 +141,54 @@ float valueNoise(vec2 p)
 		mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
 		f.y
 	);
+}
+
+// a multiplier on the base colour, the pattern follows the building so that
+// neighbours differ; it is sized in metres and fades out with distance
+float surfaceGrain(vec3 world, vec3 n, float building, float dist)
+{
+	float seed = hash(vec2(building, 3.7));
+	float kind = floor(seed * 3.0);
+	float shift = 0.9 + 0.2 * hash(vec2(building, 9.1));
+	float fade = uGrainFade >= 0.0
+		? uGrainFade : 1.0 - smoothstep(8.0, 30.0, dist);
+	float grain = 0.0;
+	if (n.y > 0.5) {
+		// roof shingles in offset rows
+		float row = floor(world.z / 0.25);
+		float col = floor(world.x / 0.4 + 0.5 * mod(row, 2.0));
+		float edge = smoothstep(0.0, 0.08, fract(world.z / 0.25));
+		grain = (hash(vec2(col, row)) - 0.5) * 0.18 - (1.0 - edge) * 0.12;
+	}
+	else {
+		vec2 face = abs(n.x) > abs(n.z)
+			? vec2(world.z, world.y) : vec2(world.x, world.y);
+		if (kind < 1.0) {
+			// brick in running bond
+			float row = floor(face.y / 0.075);
+			float col = floor(face.x / 0.22 + 0.5 * mod(row, 2.0));
+			float mortar = (
+				step(fract(face.y / 0.075), 0.1)
+				+ step(fract(face.x / 0.22 + 0.5 * mod(row, 2.0)), 0.06)
+			);
+			grain = (hash(vec2(col, row)) - 0.5) * 0.22 - min(mortar, 1.0) * 0.14;
+		}
+		else if (kind < 2.0) {
+			// horizontal boards
+			float board = floor(face.y / 0.14);
+			float seam = step(fract(face.y / 0.14), 0.07);
+			grain = (hash(vec2(board, 1.0)) - 0.5) * 0.14 - seam * 0.12
+				+ (valueNoise(vec2(face.x * 3.0, board)) - 0.5) * 0.08;
+		}
+		else {
+			// plaster mottling
+			grain = (valueNoise(face * 6.0) - 0.5) * 0.16
+				+ (valueNoise(face * 23.0) - 0.5) * 0.06;
+		}
+		// grime gathers toward the ground
+		grain -= exp(-max(world.y, 0.0) * 3.0) * 0.12;
+	}
+	return shift * (1.0 + grain * fade);
 }
 
 void main()
@@ -217,7 +267,13 @@ void main()
 		}
 		if (uShadowOn == 0) { lit = 1.0; }
 		float diffuse = max(dot(n, uSunDir), 0.0) * lit;
-		color = vColor * (uAmbient + uSunColor * diffuse);
+		vec3 albedo = vColor;
+		if (vBuilding > 0.5 && vWorld.y > 0.02) {
+			albedo *= surfaceGrain(
+				vWorld, n, vBuilding, distance(vWorld, uEye)
+			);
+		}
+		color = albedo * (uAmbient + uSunColor * diffuse);
 
 		// light from the windows is only a fill on the street and the
 		// lower walls
@@ -1423,6 +1479,11 @@ auto impl_viewport_draw_scene(
 	impl_viewport_uniform_f32(program, "uNight", light.night);
 	impl_viewport_uniform_f32(program, "uWet", viewport.wet);
 	impl_viewport_uniform_v3(program, "uEye", pass.camera.eye);
+	impl_viewport_uniform_f32(
+		program, "uGrainFade",
+		pass.cascaded
+		? -1.0f : 1.0f - f32_clamp((viewport.zoom - 10.0f) / 20.0f, 0.0f, 1.0f)
+	);
 	impl_viewport_uniform_f32(program, "uDim", pass.dim);
 	glUniform4f(
 		glGetUniformLocation(program, "uSpillRect"),
