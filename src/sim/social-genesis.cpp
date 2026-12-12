@@ -42,12 +42,11 @@ static constexpr i32 skImplGenesisNearby = 3;
 static constexpr f32 skImplGenesisNearbyChance = 0.5f;
 
 // chance of having an ex, and of that having been a marriage
-static constexpr f32 skImplGenesisExChance = 0.3f;
+static constexpr f32 skImplGenesisExChance = 0.2f;
 static constexpr f32 skImplGenesisExMarriedChance = 0.25f;
 
-// chance of a single person seeing someone, and how many it looks at
+// chance of a single person seeing someone
 static constexpr f32 skImplGenesisSeeingChance = 0.25f;
-static constexpr u32 skImplGenesisSeeingTries = 6u;
 
 // chance of someone committed having an affair, at middling loyalty, and of
 //   a friend knowing of it
@@ -247,6 +246,33 @@ auto impl_genesis_suited(
 	return a != b && x.sex != y.sex && std::abs(x.age - y.age) <= 1;
 }
 
+// how many people are looked at when looking for someone to be with
+static constexpr u32 skImplGenesisSuitorTries = 6u;
+
+// returns someone the person could be with that it has no bond with yet, if
+//   the stream finds anyone
+[[nodiscard]]
+static
+auto impl_genesis_suitor(
+	ImplGenesis const & genesis,
+	u32 const person,
+	csim::SampleStream & stream
+) -> std::optional<u32>
+{
+	for (u32 attempt = 0u; attempt < skImplGenesisSuitorTries; ++attempt) {
+		std::optional<u32> const other = (
+			impl_genesis_acquaintance(genesis, person, stream)
+		);
+		bool const fits = (
+			other
+			&& impl_genesis_suited(genesis, person, *other)
+			&& !impl_genesis_linked(genesis, person, *other)
+		);
+		if (fits) { return other; }
+	}
+	return std::nullopt;
+}
+
 // -----------------------------------------------------------------------------
 // -- impl households
 // -----------------------------------------------------------------------------
@@ -440,14 +466,9 @@ auto impl_genesis_exes(ImplGenesis & genesis) -> void
 		);
 		if (!stream.nextChance(skImplGenesisExChance)) { continue; }
 		std::optional<u32> const other = (
-			impl_genesis_acquaintance(genesis, person, stream)
+			impl_genesis_suitor(genesis, person, stream)
 		);
-		bool const fits = (
-			other
-			&& impl_genesis_suited(genesis, person, *other)
-			&& !impl_genesis_linked(genesis, person, *other)
-		);
-		if (!fits) { continue; }
+		if (!other) { continue; }
 		bool const married = stream.nextChance(skImplGenesisExMarriedChance);
 		impl_genesis_bond(
 			genesis,
@@ -479,7 +500,7 @@ auto impl_genesis_seeing_stage(
 	u32 const romantic = (
 		(a.personality.romanticism + b.personality.romanticism) / 2u
 	);
-	if (romantic < 35u) { return csim::RomanceStage::Hookup; }
+	if (romantic < 40u) { return csim::RomanceStage::Hookup; }
 	if (romantic > 65u) { return csim::RomanceStage::Dating; }
 	return (
 		stream.nextChance(0.5f)
@@ -505,7 +526,7 @@ auto impl_genesis_seeing(ImplGenesis & genesis) -> void
 		// -- the one it has the most chemistry with, both ways
 		std::optional<u32> best {};
 		i32 bestChemistry = 0;
-		for (u32 attempt = 0u; attempt < skImplGenesisSeeingTries; ++attempt) {
+		for (u32 attempt = 0u; attempt < skImplGenesisSuitorTries; ++attempt) {
 			std::optional<u32> const other = (
 				impl_genesis_acquaintance(genesis, person, stream)
 			);
@@ -560,14 +581,9 @@ auto impl_genesis_affairs(ImplGenesis & genesis) -> void
 		);
 		if (!stream.nextChance(disloyal)) { continue; }
 		std::optional<u32> const other = (
-			impl_genesis_acquaintance(genesis, person, stream)
+			impl_genesis_suitor(genesis, person, stream)
 		);
-		bool const fits = (
-			other
-			&& impl_genesis_suited(genesis, person, *other)
-			&& !impl_genesis_linked(genesis, person, *other)
-		);
-		if (!fits) { continue; }
+		if (!other) { continue; }
 		bool const fling = cheat.personality.romanticism < 50u;
 		impl_genesis_bond(
 			genesis,

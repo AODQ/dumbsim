@@ -324,6 +324,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-memory-report.cpp
 		tests/test-memory-tie.cpp
 		tests/test-bond.cpp
+		tests/test-social-genesis.cpp
 		tests/test-character-personality.cpp
 		tests/test-match.cpp
 		tests/test-character-appointment.cpp
