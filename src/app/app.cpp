@@ -6800,10 +6800,27 @@ static constexpr f32 skImplAppPlayHeadLift = 2.0f;
 // returns the speech and bubbles floating over characters in the viewport
 static
 auto impl_app_play_labels(
-	csim::App const & app
+	csim::App const & app,
+	std::optional<entt::entity> const viewer
 ) -> std::vector<csim::ViewportLabel>
 {
 	std::vector<csim::ViewportLabel> labels;
+	// a viewer only hears what reached them, and sees who they can see
+	auto const * const hearing = (
+		viewer
+		? app.registry.try_get<csim::CharacterComponentHearing>(*viewer)
+		: nullptr
+	);
+	auto const * const perception = (
+		viewer
+		? app.registry.try_get<csim::CharacterComponentPerception>(*viewer)
+		: nullptr
+	);
+	auto const unseen = [&](entt::entity const character) -> bool {
+		if (!viewer) { return false; }
+		if (character == *viewer) { return true; }
+		return perception == nullptr || !perception->sees(character);
+	};
 	f32 const head = skImplAppPlayHeadLift;
 	f32 const size = csim::skTileSizeMeters;
 
@@ -6821,6 +6838,19 @@ auto impl_app_play_labels(
 		);
 		if (noise) { continue; }
 		if (std::ranges::contains(said, action.speaker)) { continue; }
+
+		// -- as heard by the viewer, in what they make of it
+		std::string text = impl_app_speech_line_text(action.content);
+		if (viewer && action.speaker != *viewer) {
+			std::optional<csim::CharacterHearingEntry> heard;
+			if (hearing != nullptr) {
+				for (auto const & entry : hearing->entries) {
+					if (entry.speech == index - 1u) { heard = entry; }
+				}
+			}
+			if (!heard) { continue; }
+			text = impl_app_heard_text(*viewer, *heard);
+		}
 		said.emplace_back(action.speaker);
 		if (!app.registry.valid(action.speaker)) { continue; }
 		csim::ViewportActor const actor = csim::play_actor_compose(
@@ -6830,7 +6860,7 @@ auto impl_app_play_labels(
 			csim::ViewportLabel {
 				.position = actor.position,
 				.lift = head,
-				.text = impl_app_speech_line_text(action.content),
+				.text = std::move(text),
 				.radius = 0.0f,
 				.alpha = 1.0f,
 			}
@@ -6842,6 +6872,7 @@ auto impl_app_play_labels(
 		app.registry.view<csim::CharacterComponentActivity const>()
 	);
 	for (auto const [character, activity] : activities.each()) {
+		if (unseen(character)) { continue; }
 		std::string_view const text = csim::render_character_text(
 			app.registry, character
 		);
@@ -6869,6 +6900,7 @@ auto impl_app_play_labels(
 		app.registry.view<csim::CharacterComponentIntoxication const>()
 	);
 	for (auto const [character, intoxication] : view.each()) {
+		if (unseen(character)) { continue; }
 		u32 const count = intoxication.level / 10u / skImplAppBubbleDrunk;
 		if (count == 0u) { continue; }
 		csim::ViewportActor const actor = csim::play_actor_compose(
@@ -6942,7 +6974,9 @@ auto impl_app_panel_graphics(csim::App & app) -> void
 			}
 			ImGui::EndCombo();
 		}
-		static constexpr char const * skSoftNames[] = { "Hard", "8 taps", "16 taps" };
+		static constexpr char const * skSoftNames[] = {
+			"Hard", "8 taps", "16 taps"
+		};
 		if (ImGui::BeginCombo("Shadow filter", skSoftNames[shadow.soft])) {
 			for (i32 option = 0; option < 3; option += 1) {
 				bool const chosen = option == shadow.soft;
@@ -6969,6 +7003,46 @@ auto impl_app_panel_graphics(csim::App & app) -> void
 	if (ImGui::SliderFloat("Wet ground", &wet, 0.0f, 1.0f, "%.2f")) {
 		csim::viewport_wet_set(*app.viewport, wet);
 	}
+	ImGui::End();
+}
+
+// lists the people the one looking through the first person view can see, and
+//   what they know of each
+static
+auto impl_app_panel_in_view(csim::App & app) -> void
+{
+	ImGui::SetNextWindowBgAlpha(0.7f);
+	if (!ImGui::Begin("In view")) {
+		ImGui::End();
+		return;
+	}
+	entt::entity const viewer = *app.cameraLock;
+	auto const * const perception = (
+		app.registry.try_get<csim::CharacterComponentPerception>(viewer)
+	);
+	auto const * const memory = (
+		app.registry.try_get<csim::CharacterComponentMemory>(viewer)
+	);
+	if (perception == nullptr || perception->visibleCharacters().empty()) {
+		ImGui::TextDisabled("nobody in sight");
+	}
+	std::optional<entt::entity> select;
+	if (perception != nullptr && memory != nullptr) {
+		for (entt::entity const seen : perception->visibleCharacters()) {
+			std::optional<csim::MemoryPersona> const persona = (
+				memory->personas().believedPersona(seen)
+			);
+			ImGui::PushID(static_cast<int>(entt::to_integral(seen)));
+			if (persona) {
+				impl_app_memory_persona_node(app, *memory, *persona, select);
+			}
+			else {
+				ImGui::TextDisabled("someone not known yet");
+			}
+			ImGui::PopID();
+		}
+	}
+	if (select) { app.selected = select; }
 	ImGui::End();
 }
 
@@ -7043,10 +7117,19 @@ auto impl_app_panel_play(csim::App & app) -> void
 		*app.viewport, { bodies.data(), bodies.size() }
 	);
 	std::vector<csim::ViewportLabel> const labels = (
-		impl_app_play_labels(app)
+		impl_app_play_labels(app, std::nullopt)
 	);
 	csim::viewport_labels_set(
 		*app.viewport, { labels.data(), labels.size() }
+	);
+	std::vector<csim::ViewportLabel> labelsFirst;
+	bool const watching = (
+		app.cameraLock && app.registry.valid(*app.cameraLock)
+		&& csim::viewport_first_active(*app.viewport)
+	);
+	if (watching) { labelsFirst = impl_app_play_labels(app, app.cameraLock); }
+	csim::viewport_labels_first_set(
+		*app.viewport, { labelsFirst.data(), labelsFirst.size() }
 	);
 	bool const shared = app.grid.dim.x > 0u && app.grid.dim.y > 0u;
 	f32 const tile = csim::skTileSizeMeters;
@@ -7112,6 +7195,7 @@ auto impl_app_panel_play(csim::App & app) -> void
 	}
 	csim::viewport_view_set(*app.viewport, view);
 	csim::viewport_panel_firstperson(*app.viewport);
+	if (watching) { impl_app_panel_in_view(app); }
 
 	// -- and the other way, which lets go of a lock
 	if (shared) {

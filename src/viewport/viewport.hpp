@@ -134,6 +134,17 @@ namespace csim
 		srat::slice<ViewportLabel const> labels
 	) -> void;
 
+	// the labels of the first person view, which shows only what the person
+	//   sees and hears
+	auto viewport_labels_first_set(
+		Viewport & viewport,
+		srat::slice<ViewportLabel const> labels
+	) -> void;
+
+	// returns true if the first person panel showed a view the last time
+	[[nodiscard]]
+	auto viewport_first_active(Viewport const & viewport) -> bool;
+
 	// sets the height of a floor, floors are cut away above the shown one
 	auto viewport_level_height_set(
 		Viewport & viewport,

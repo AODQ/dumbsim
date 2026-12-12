@@ -548,6 +548,8 @@ struct csim::Viewport {
 	std::unordered_map<u32, ImplViewportStride> strides;
 	f32 wet;
 	std::vector<csim::ViewportLabel> labels;
+	std::vector<csim::ViewportLabel> labelsFirst;
+	bool firstActive;
 	// set once the camera has been centered on a scene
 	bool hasScene;
 
@@ -1860,13 +1862,14 @@ auto impl_viewport_labels_draw(
 	ImVec2 const origin,
 	ImVec2 const size,
 	f32 const cut,
-	f32 const reach
+	f32 const reach,
+	std::vector<csim::ViewportLabel> const & labels
 ) -> void
 {
 	ImDrawList * const drawList = ImGui::GetWindowDrawList();
 	ImFont * const font = ImGui::GetFont();
 	drawList->PushClipRect(origin, origin + size, true);
-	for (csim::ViewportLabel const & label : viewport.labels) {
+	for (csim::ViewportLabel const & label : labels) {
 		if (label.position.y > cut) { continue; }
 		if (f32v3_length(label.position - camera.eye) > reach) { continue; }
 
@@ -2652,6 +2655,19 @@ auto csim::viewport_bodies_set(
 	impl_viewport_mesh_set(viewport.bodies, vertices);
 }
 
+auto csim::viewport_labels_first_set(
+	Viewport & viewport,
+	srat::slice<ViewportLabel const> const labels
+) -> void
+{
+	viewport.labelsFirst.assign(labels.begin(), labels.end());
+}
+
+auto csim::viewport_first_active(Viewport const & viewport) -> bool
+{
+	return viewport.firstActive;
+}
+
 auto csim::viewport_labels_set(
 	Viewport & viewport,
 	srat::slice<ViewportLabel const> const labels
@@ -2969,7 +2985,7 @@ auto csim::viewport_panel_isometric(Viewport & viewport) -> void
 	}
 	impl_viewport_labels_draw(
 		viewport, camera, origin, imageSize, impl_viewport_cut(viewport),
-		FLT_MAX
+		FLT_MAX, viewport.labels
 	);
 	impl_viewport_crosshair_draw(viewport, camera, origin, imageSize);
 	impl_viewport_minimap_draw(viewport, camera, origin, imageSize);
@@ -3005,6 +3021,7 @@ auto csim::viewport_panel_firstperson(Viewport & viewport) -> void
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
 	bool const open = ImGui::Begin("View [First person]");
 	ImGui::PopStyleVar();
+	viewport.firstActive = false;
 	if (!open) {
 		ImGui::End();
 		return;
@@ -3019,6 +3036,7 @@ auto csim::viewport_panel_firstperson(Viewport & viewport) -> void
 	}
 
 	// -- draw
+	viewport.firstActive = true;
 	ImVec2 const avail = ImGui::GetContentRegionAvail();
 	bool const capture = (
 		!viewport.capturePath.empty() && viewport.captureFirst
@@ -3075,7 +3093,7 @@ auto csim::viewport_panel_firstperson(Viewport & viewport) -> void
 	f32 const cut = above * viewport.levelHeight - skImplViewportSlabCut;
 	impl_viewport_labels_draw(
 		viewport, pass.camera, origin, imageSize, cut,
-		skImplViewportFirstText
+		skImplViewportFirstText, viewport.labelsFirst
 	);
 	impl_viewport_crosshair_at(
 		origin + imageSize * 0.5f, origin, imageSize
