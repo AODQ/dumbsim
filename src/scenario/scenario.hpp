@@ -44,6 +44,8 @@ namespace csim
 		// receives the systems the scenario needs
 		Schedule schedule;
 		u64 worldSeed;
+		// years of social history to play out before the world begins
+		u32 historyYears { 0u };
 	};
 
 	[[nodiscard]]

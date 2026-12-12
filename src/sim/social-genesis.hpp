@@ -21,7 +21,11 @@
 //   it: households know their own, friends know each other's romances, and an
 //   affair is known to the two of them and perhaps one confidant
 //
-// it says nothing of how things got this way, which a history pass may tell
+// without history it says nothing of how things got this way; with it, only
+//   households are made up, and years of people meeting, flirting, courting,
+//   cheating, gossiping and falling out are played out week by week by the
+//   same rules the world runs by, all of it written in the lore, and long
+//   past by the time the world begins
 
 namespace csim
 {
@@ -31,6 +35,9 @@ namespace csim
 		// only members that are people take part
 		srat::slice<Household const> households;
 		CalendarTimestamp timestamp;
+		// years of history to play out first, coarsely, by the same rules as
+		//   the world runs by, or none to make everything up as it is
+		u32 historyYears { 0u };
 	};
 
 	// makes the bonds between everyone in the households, and what they feel

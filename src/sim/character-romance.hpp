@@ -6,6 +6,7 @@
 #include <sim/conversation.hpp>
 #include <sim/memory-persona.hpp>
 #include <sim/schedule.hpp>
+#include <sim/speech.hpp>
 
 #include <srat/core-types.hpp>
 
@@ -130,6 +131,10 @@ namespace csim
 		) const -> CharacterAccusation const *;
 
 		auto accusationRecord(CharacterAccusation const & accusation) -> void;
+
+		// forgets every last flirt, proposal and accusation, so that history
+		//   made up when building the world holds nobody back
+		auto forget() -> void;
 	};
 
 	// returns the furthest the character wants to go with the other, if
@@ -228,6 +233,15 @@ namespace csim
 		entt::registry & registry;
 		CalendarTimestamp timestamp;
 	};
+
+	// lets the speaker and whoever it says it to take in a line of romance,
+	//   along with anyone who heard it if it carried, a line said with no
+	//   range carrying to nobody else
+	auto character_romance_said(
+		entt::registry & registry,
+		SpeechAction const & action,
+		CalendarTimestamp const now
+	) -> void;
 
 	// lets everyone flirting and proposing on the last tick, and anyone who
 	//   heard it go well, take in how it went

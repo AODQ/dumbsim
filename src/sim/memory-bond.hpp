@@ -73,6 +73,9 @@ namespace csim
 		// drops every belief the person is part of
 		auto forget(MemoryPersona const persona) -> void;
 
+		// moves the time of any belief after the cap back to it
+		auto timestampsCap(CalendarTimestamp const cap) -> void;
+
 	private:
 		// ordered by people and kind
 		std::vector<MemoryBondBelief> implBeliefs;

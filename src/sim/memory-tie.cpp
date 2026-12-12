@@ -333,6 +333,15 @@ auto csim::MemoryTieTable::replace(
 	implTies.erase(doubles.begin(), doubles.end());
 }
 
+auto csim::MemoryTieTable::timestampsCap(CalendarTimestamp const cap) -> void
+{
+	for (MemoryTie & tie : implTies) {
+		for (MemoryTieReason & reason : tie.reasons) {
+			reason.timestamp = std::min(reason.timestamp, cap);
+		}
+	}
+}
+
 auto csim::MemoryTieTable::forget(MemoryPersona const persona) -> void
 {
 	std::erase_if(

@@ -153,3 +153,10 @@ auto csim::MemoryBondTable::forget(MemoryPersona const persona) -> void
 		}
 	);
 }
+
+auto csim::MemoryBondTable::timestampsCap(CalendarTimestamp const cap) -> void
+{
+	for (MemoryBondBelief & belief : implBeliefs) {
+		belief.timestamp = std::min(belief.timestamp, cap);
+	}
+}

@@ -8,6 +8,8 @@
 #include <sim/character-personality.hpp>
 #include <sim/character-romance.hpp>
 #include <sim/lore.hpp>
+#include <sim/memory-tie.hpp>
+#include <sim/character.hpp>
 #include <sim/person.hpp>
 #include <sim/sampler.hpp>
 
@@ -1273,6 +1275,552 @@ auto impl_genesis_contacts(ImplGenesis & genesis) -> void
 }
 
 // -----------------------------------------------------------------------------
+// -- impl history
+// -----------------------------------------------------------------------------
+
+// how many people someone runs into in a week, before sociability adds up to
+//   three more, and who they are: those at home, those already known, the
+//   better liked the likelier, or anyone about town
+static constexpr u32 skImplHistoryEncounters = 2u;
+static constexpr u32 skImplHistorySociable = 33u;
+static constexpr f32 skImplHistoryHousemateChance = 0.35f;
+static constexpr f32 skImplHistoryKnownChance = 0.35f;
+
+// how drawn anyone known is to begin with, before liking and attraction
+static constexpr i32 skImplHistoryDrawn = 10;
+
+// friction past which people argue now and then, how likely it is for each
+//   point past it at middling patience, how likely at most, and what an
+//   argument costs
+static constexpr u32 skImplHistoryArgueFriction = 15u;
+static constexpr f32 skImplHistoryArguePerPoint = 0.01f;
+static constexpr f32 skImplHistoryArgueMost = 0.5f;
+static constexpr i32 skImplHistoryArgueLiking = -6;
+static constexpr i32 skImplHistoryArgueRespect = -3;
+static constexpr i32 skImplHistoryArgueIrritation = 15;
+
+// how well people get to know each other for running into each other
+static constexpr u16 skImplHistoryFamiliarity = 250u;
+
+// friction at which people take to each other or don't, and how much each
+//   meeting moves liking, either way and at random
+static constexpr u32 skImplHistoryFits = 21u;
+static constexpr u32 skImplHistoryClashes = 27u;
+static constexpr i32 skImplHistoryFitLiking = 3;
+static constexpr i32 skImplHistoryClashLiking = -2;
+static constexpr i32 skImplHistoryLikingNoise = 2;
+
+// liking and friction with which respect slowly grows
+static constexpr i32 skImplHistoryRespectLiking = 20;
+static constexpr u32 skImplHistoryRespectFriction = 24u;
+
+// years before history at most that couples living together got together
+static constexpr i64 skImplHistoryCoupleYearsMax = 5;
+
+// returns the persona the one knows the other by, having run into them
+static
+auto impl_history_meet(
+	entt::registry & registry,
+	entt::entity const from,
+	entt::entity const to,
+	csim::CalendarTimestamp const now
+) -> csim::MemoryPersona
+{
+	auto & memory = registry.get<csim::CharacterComponentMemory>(from);
+	return memory.observe(
+		csim::MemoryPersonaObservation {
+			.entity = to,
+			.appearance = (
+				registry.get<csim::CharacterComponentAppearance>(to).value
+			),
+			.cues = (
+				static_cast<u8>(csim::MemoryPersonaCue::Face)
+				| static_cast<u8>(csim::MemoryPersonaCue::Voice)
+			),
+			.name = registry.get<csim::CharacterComponentName>(to).value,
+		},
+		now
+	);
+}
+
+// lets the one get to know the other a little better, liking them more the
+//   better they get on, and respecting them slowly once it likes them
+static
+auto impl_history_get_on(
+	entt::registry & registry,
+	entt::entity const from,
+	entt::entity const to,
+	u32 const friction,
+	csim::SampleStream & stream,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	auto & memory = registry.get<csim::CharacterComponentMemory>(from);
+	csim::MemoryPersona const persona = (
+		impl_history_meet(registry, from, to, now)
+	);
+	memory.personaFamiliarize(persona, skImplHistoryFamiliarity);
+	csim::character_romance_meet(
+		csim::CharacterRomanceMeetInfo {
+			.registry = registry,
+			.character = from,
+			.other = to,
+			.persona = persona,
+			.timestamp = now,
+		},
+		memory
+	);
+	i32 const getOn = (
+		friction <= skImplHistoryFits
+		? skImplHistoryFitLiking
+		: friction >= skImplHistoryClashes
+		? skImplHistoryClashLiking
+		: 1
+	);
+	impl_genesis_tie(
+		memory,
+		persona,
+		csim::MemoryTieKind::Liking,
+		impl_genesis_vary(stream, getOn, skImplHistoryLikingNoise),
+		now
+	);
+	bool const respects = (
+		memory.liking(persona) >= skImplHistoryRespectLiking
+		&& friction <= skImplHistoryRespectFriction
+	);
+	if (respects) {
+		impl_genesis_tie(memory, persona, csim::MemoryTieKind::Respect, 1, now);
+	}
+}
+
+// lets the two argue now and then, the more they rub each other the wrong way
+//   and the less patient the one is, costing both some liking and respect
+static
+auto impl_history_argue(
+	entt::registry & registry,
+	entt::entity const a,
+	entt::entity const b,
+	u32 const friction,
+	csim::SampleStream & stream,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	if (friction <= skImplHistoryArgueFriction) { return; }
+	u8 const patience = csim::character_personality_base(registry, a).patience;
+	f32 const chance = std::min(
+		static_cast<f32>(friction - skImplHistoryArgueFriction)
+			* skImplHistoryArguePerPoint
+			* static_cast<f32>(100u - patience) / 50.0f,
+		skImplHistoryArgueMost
+	);
+	if (!stream.nextChance(chance)) { return; }
+	for (bool const first : { true, false }) {
+		entt::entity const from = first ? a : b;
+		entt::entity const to = first ? b : a;
+		auto & memory = registry.get<csim::CharacterComponentMemory>(from);
+		std::optional<csim::MemoryPersona> const persona = (
+			memory.personas().believedPersona(to)
+		);
+		if (!persona) { continue; }
+		auto const tie = [&](csim::MemoryTieKind const kind, i32 const change) {
+			memory.tiesMut().change(
+				csim::skMemoryPersonaSelf,
+				*persona,
+				kind,
+				csim::MemoryTieReason {
+					.action = csim::MemoryAction::Argument,
+					.change = static_cast<i8>(change),
+					.source = csim::skMemoryPersonaSelf,
+					.timestamp = now,
+				}
+			);
+		};
+		tie(csim::MemoryTieKind::Liking, skImplHistoryArgueLiking);
+		tie(csim::MemoryTieKind::Respect, skImplHistoryArgueRespect);
+		memory.irritate(
+			*persona,
+			skImplHistoryArgueIrritation,
+			csim::MemoryAction::Argument,
+			now
+		);
+	}
+}
+
+// says the line between the two, and the answer to it if there is one, as if
+//   in conversation though nobody else hears
+static
+auto impl_history_say(
+	entt::registry & registry,
+	entt::entity const speaker,
+	entt::entity const addressee,
+	csim::CommunicationContent const & content,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	csim::character_romance_said(
+		registry,
+		csim::SpeechAction {
+			.content = content,
+			.speaker = speaker,
+			.addressee = addressee,
+			.conversation = {},
+			.position = (
+				registry.get<csim::CharacterComponentPosition>(speaker).value
+			),
+			.range = 0u,
+			.timestamp = now,
+			.duration = { 1u },
+		},
+		now
+	);
+}
+
+// lets the speaker bring up whatever romance it has on its mind with the
+//   other, by the same rules as in conversation, and the other answer
+static
+auto impl_history_talk(
+	ImplGenesis & genesis,
+	entt::entity const speaker,
+	entt::entity const other,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	entt::registry & registry = genesis.info.registry;
+	std::array<entt::entity, 2> const pair { speaker, other };
+	csim::CharacterGossipPickInfo const pickInfo {
+		.registry = registry,
+		.speaker = speaker,
+		.participants = { pair.data(), pair.size() },
+		.timestamp = now,
+		.worldSeed = genesis.info.worldSeed,
+	};
+	auto const answered = [&](csim::CommunicationContent const & asked) {
+		impl_history_say(registry, speaker, other, asked, now);
+		csim::CommunicationContent answer = asked;
+		using Kind = csim::CommunicationKind;
+		if (asked.kind == Kind::Accuse) {
+			answer = csim::character_accuse_answer(
+				registry,
+				other,
+				speaker,
+				asked
+			);
+		} else if (asked.kind == Kind::Propose) {
+			answer.kind = csim::character_propose_answer(
+				registry,
+				other,
+				speaker,
+				asked.romance
+			);
+		} else if (asked.kind == Kind::Flirt) {
+			answer.kind = (
+				csim::character_flirt_answer(registry, other, speaker)
+			);
+		} else {
+			return;
+		}
+		impl_history_say(registry, other, speaker, answer, now);
+	};
+
+	// -- in the order it would in conversation
+	std::optional<csim::ConversationQuestion> const accusation = (
+		csim::character_accuse_pick(pickInfo)
+	);
+	if (accusation) {
+		answered(accusation->content);
+		return;
+	}
+	if (csim::character_breakup_pick(pickInfo) == other) {
+		impl_history_say(
+			registry,
+			speaker,
+			other,
+			csim::CommunicationContent {
+				.kind = csim::CommunicationKind::BreakUp,
+				.plan = {},
+			},
+			now
+		);
+		return;
+	}
+	std::optional<csim::CharacterProposalPick> const proposal = (
+		csim::character_propose_pick(pickInfo)
+	);
+	if (proposal) {
+		answered(
+			csim::CommunicationContent {
+				.kind = csim::CommunicationKind::Propose,
+				.plan = {},
+				.romance = proposal->stage,
+			}
+		);
+		return;
+	}
+	if (csim::character_flirt_pick(pickInfo) == other) {
+		answered(
+			csim::CommunicationContent {
+				.kind = csim::CommunicationKind::Flirt,
+				.plan = {},
+			}
+		);
+		return;
+	}
+	std::optional<csim::CommunicationContent> const gossip = (
+		csim::character_romance_gossip_pick(pickInfo)
+	);
+	if (gossip) { impl_history_say(registry, speaker, other, *gossip, now); }
+}
+
+// returns whom the person runs into: someone at home, someone it knows, or
+//   anyone about town
+[[nodiscard]]
+static
+auto impl_history_encounter_pick(
+	ImplGenesis const & genesis,
+	u32 const person,
+	csim::SampleStream & stream
+) -> entt::entity
+{
+	entt::registry const & registry = genesis.info.registry;
+	entt::entity const self = genesis.people[person].entity;
+
+	// -- at home
+	std::vector<u32> const & home = (
+		genesis.members[genesis.people[person].household]
+	);
+	if (home.size() > 1u && stream.nextChance(skImplHistoryHousemateChance)) {
+		u32 const other = home[
+			stream.nextU32Range(0u, static_cast<u32>(home.size()))
+		];
+		if (other == person) { return entt::null; }
+		return genesis.people[other].entity;
+	}
+
+	// -- someone already known, the better liked or fancied the likelier
+	auto const & memory = registry.get<csim::CharacterComponentMemory>(self);
+	std::vector<csim::MemoryPersona> const known = memory.personas().personas();
+	if (!known.empty() && stream.nextChance(skImplHistoryKnownChance)) {
+		std::vector<u32> weights {};
+		u32 total = 0u;
+		for (csim::MemoryPersona const persona : known) {
+			i32 const fancy = memory.ties().strength(
+				csim::skMemoryPersonaSelf,
+				persona,
+				csim::MemoryTieKind::Attraction
+			);
+			i32 const drawn = (
+				memory.liking(persona) + std::max(fancy, 0) + skImplHistoryDrawn
+			);
+			auto const weight = static_cast<u32>(std::max(drawn, 1));
+			weights.emplace_back(weight);
+			total += weight;
+		}
+		u32 pick = stream.nextU32Range(0u, total);
+		usize chosen = known.size() - 1u;
+		for (usize index = 0u; index < known.size(); ++index) {
+			if (pick < weights[index]) {
+				chosen = index;
+				break;
+			}
+			pick -= weights[index];
+		}
+		csim::MemoryPersona const persona = known[chosen];
+		entt::entity const other = memory.personas().data(persona).believed;
+		bool const living = (
+			other != entt::null
+			&& registry.valid(other)
+			&& registry.all_of<csim::CharacterComponentMemory>(other)
+		);
+		return living ? other : entt::entity { entt::null };
+	}
+
+	// -- or anyone about town
+	std::optional<u32> const met = (
+		impl_genesis_acquaintance(genesis, person, stream)
+	);
+	return met ? genesis.people[*met].entity : entt::entity { entt::null };
+}
+
+// writes down the families, and when couples got together, before history
+static
+auto impl_history_founding(ImplGenesis const & genesis) -> void
+{
+	csim::PersonId const none = csim::skPersonIdSentinel;
+	i64 const days = (
+		static_cast<i64>(genesis.info.historyYears) * csim::skLoreDaysPerYear
+	);
+	for (usize index = 0u; index < genesis.made.size(); ++index) {
+		ImplGenesisMade const made = genesis.made[index];
+		csim::PersonId const a = genesis.people[made.a].person;
+		csim::PersonId const b = genesis.people[made.b].person;
+		std::optional<csim::Bond> const bond = csim::bond_find(a, b, made.kind);
+		if (!bond) { continue; }
+		if (bond->kind == csim::BondKind::Parent) {
+			impl_genesis_lore(genesis, csim::LoreKind::Parent, { a, b, none });
+			continue;
+		}
+		if (bond->kind == csim::BondKind::Sibling) {
+			impl_genesis_lore(
+				genesis,
+				csim::LoreKind::Siblings,
+				{ a, b, none }
+			);
+			continue;
+		}
+		if (bond->kind != csim::BondKind::Romance) { continue; }
+
+		// -- some years before it all
+		csim::SampleStream stream = impl_genesis_stream(
+			genesis,
+			csim::hash_tag("social-history-couple"),
+			index
+		);
+		auto const span = static_cast<u32>(
+			skImplHistoryCoupleYearsMax * csim::skLoreDaysPerYear
+		);
+		auto const before = static_cast<i64>(stream.nextU32Range(0u, span));
+		csim::lore_clock_offset_set(-days - before);
+		csim::lore_record(
+			csim::LoreRecordInfo {
+				.kind = csim::LoreKind::Courted,
+				.actors = { a, b, none },
+				.stage = bond->stage,
+				.timestamp = genesis.info.timestamp,
+			}
+		);
+	}
+	csim::lore_clock_offset_set(0);
+}
+
+// plays out years of people running into each other, week by week, then
+//   puts all of it long in the past
+static
+auto impl_history_run(ImplGenesis & genesis) -> void
+{
+	entt::registry & registry = genesis.info.registry;
+	u64 const days = (
+		static_cast<u64>(genesis.info.historyYears)
+		* static_cast<u64>(csim::skLoreDaysPerYear)
+	);
+	u64 const week = csim::skCalendarDaysPerWeek;
+	csim::lore_clock_offset_set(-static_cast<i64>(days));
+	for (u64 day = 0u; day < days; day += week) {
+		csim::CalendarTimestamp const start = (
+			genesis.info.timestamp + csim::calendar_days(day)
+		);
+
+		// -- everyone runs into a few people
+		for (u32 person = 0u; person < genesis.people.size(); ++person) {
+			csim::SampleStream stream = impl_genesis_stream(
+				genesis,
+				csim::hash_tag("social-history-week"),
+				csim::hash_u64_combine(day, person)
+			);
+			ImplGenesisPerson const & self = genesis.people[person];
+			u32 const count = (
+				skImplHistoryEncounters
+				+ self.personality.sociability / skImplHistorySociable
+			);
+			for (u32 encounter = 0u; encounter < count; ++encounter) {
+				entt::entity const other = (
+					impl_history_encounter_pick(genesis, person, stream)
+				);
+				if (other == entt::null || other == self.entity) { continue; }
+				csim::CalendarTimestamp const now = (
+					start + csim::CalendarDuration { encounter + 1u }
+				);
+				u32 const friction = csim::character_personality_friction(
+					self.personality,
+					csim::character_personality_base(registry, other)
+				);
+				impl_history_get_on(
+					registry,
+					self.entity,
+					other,
+					friction,
+					stream,
+					now
+				);
+				impl_history_get_on(
+					registry,
+					other,
+					self.entity,
+					friction,
+					stream,
+					now
+				);
+				impl_history_argue(
+					registry,
+					self.entity,
+					other,
+					friction,
+					stream,
+					now
+				);
+				impl_history_talk(genesis, self.entity, other, now);
+				csim::character_friendship_update(
+					registry,
+					self.entity,
+					other,
+					now
+				);
+			}
+		}
+
+		// -- and feelings settle over the week
+		for (ImplGenesisPerson const & self : genesis.people) {
+			auto & memory = (
+				registry.get<csim::CharacterComponentMemory>(self.entity)
+			);
+			for (u64 night = 0u; night < week; ++night) {
+				memory.tiesMut().fade();
+			}
+		}
+	}
+
+	// -- all of it long past by the time the world begins
+	csim::lore_clock_offset_set(0);
+	csim::bonds_timestamps_cap(genesis.info.timestamp);
+	for (ImplGenesisPerson const & self : genesis.people) {
+		registry.get<csim::CharacterComponentMemory>(self.entity)
+			.timestampsCap(genesis.info.timestamp);
+		auto * const romance = (
+			registry.try_get<csim::CharacterComponentRomance>(self.entity)
+		);
+		if (romance) { romance->forget(); }
+	}
+}
+
+// gives everyone the contacts of family, friends and lovers as they stand
+static
+auto impl_history_contacts(ImplGenesis const & genesis) -> void
+{
+	entt::registry & registry = genesis.info.registry;
+	std::vector<csim::Bond> const all (
+		csim::bonds().begin(),
+		csim::bonds().end()
+	);
+	for (usize index = 0u; index < all.size(); ++index) {
+		entt::entity const a = csim::person_entity(all[index].a);
+		entt::entity const b = csim::person_entity(all[index].b);
+		bool const both = (
+			a != entt::null
+			&& b != entt::null
+			&& registry.all_of<csim::CharacterComponentContacts>(a)
+			&& registry.all_of<csim::CharacterComponentContacts>(b)
+		);
+		if (!both) { continue; }
+		csim::SampleStream stream = impl_genesis_stream(
+			genesis,
+			csim::hash_tag("social-history-contacts"),
+			index
+		);
+		if (!impl_genesis_in_touch(all[index], stream)) { continue; }
+		csim::character_contacts_add(registry, a, b, genesis.info.timestamp);
+	}
+}
+
+// -----------------------------------------------------------------------------
 // -- social genesis
 // -----------------------------------------------------------------------------
 
@@ -1320,7 +1868,18 @@ auto csim::social_genesis(SocialGenesisInfo const & genesisInfo) -> void
 	}
 	genesis.links.resize(genesis.people.size());
 
-	// -- who they are to each other, and what they make of it
+	// -- families at home, then years played out
+	if (genesisInfo.historyYears > 0u) {
+		impl_genesis_households(genesis);
+		impl_genesis_feelings_apply(genesis);
+		impl_genesis_beliefs(genesis);
+		impl_history_founding(genesis);
+		impl_history_run(genesis);
+		impl_history_contacts(genesis);
+		return;
+	}
+
+	// -- or who they are to each other, and what they make of it, made up
 	impl_genesis_households(genesis);
 	impl_genesis_friends(genesis);
 	impl_genesis_exes(genesis);

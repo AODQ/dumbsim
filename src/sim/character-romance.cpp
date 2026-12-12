@@ -156,7 +156,8 @@ static constexpr i32 skImplFlirtBackLeast = 10;
 static constexpr i32 skImplFlirtSeeingLeast = 10;
 
 // how much more it takes while committed to someone else, before loyalty
-static constexpr i32 skImplFlirtCommitted = 30;
+//   and what it still feels for whoever it is with
+static constexpr i32 skImplFlirtCommitted = 10;
 
 // familiarity, out of 100, with which someone knows a partner well enough to
 //   tell on them
@@ -310,8 +311,8 @@ auto impl_romance_held_back(
 		impl_romance_tie(*memory, *persona, Kind::Attraction)
 	);
 	i32 const respect = impl_romance_tie(*memory, *persona, Kind::Respect);
-	held += std::max(attraction, 0) / 2;
-	held += std::max(respect, 0) / 3;
+	held += std::max(attraction, 0) / 3;
+	held += std::max(respect, 0) / 4;
 	held += impl_romance_tie(*memory, *persona, Kind::Fear) / 3;
 	return held;
 }
@@ -509,6 +510,8 @@ auto impl_romance_overheard(
 	u8 const confidence = skImplFlirtSeenConfidence
 ) -> void
 {
+	// -- nothing carries that wasn't said out loud
+	if (action.range == 0u) { return; }
 	auto const view = registry.view<
 		csim::CharacterComponentMemory const,
 		csim::CharacterComponentPosition const
@@ -1305,11 +1308,17 @@ auto impl_romance_gossip_settle(
 		registry.try_get<csim::CharacterComponentMemory>(action.speaker)
 	);
 	if (own) { own->recordTold(action.content.report, now); }
-	if (!csim::conversation_valid(action.conversation)) { return; }
-	std::vector<entt::entity> const listeners (
-		csim::conversation_participants(action.conversation).begin(),
-		csim::conversation_participants(action.conversation).end()
-	);
+
+	// -- the conversation, or whoever it was said to outside of one
+	std::vector<entt::entity> listeners {};
+	if (csim::conversation_valid(action.conversation)) {
+		srat::slice<entt::entity const> const there = (
+			csim::conversation_participants(action.conversation)
+		);
+		listeners.assign(there.begin(), there.end());
+	} else if (registry.valid(action.addressee)) {
+		listeners.emplace_back(action.addressee);
+	}
 	for (entt::entity const listener : listeners) {
 		if (listener == action.speaker) { continue; }
 		impl_romance_gossip_heard(registry, action, listener, now);
@@ -2306,97 +2315,111 @@ auto impl_romance_proposal_settle(
 	impl_romance_proposal_no(registry, action, now);
 }
 
+auto csim::character_romance_said(
+	entt::registry & registry,
+	SpeechAction const & action,
+	CalendarTimestamp const now
+) -> void
+{
+	// -- said to everyone
+	if (!registry.valid(action.speaker)) { return; }
+	if (action.content.kind == CommunicationKind::RomanceGossip) {
+		impl_romance_gossip_settle(registry, action, now);
+		return;
+	}
+
+	// -- or to someone
+	if (!registry.valid(action.addressee)) { return; }
+	bool const proposing = (
+		action.content.kind == CommunicationKind::Propose
+		|| action.content.kind == CommunicationKind::ProposalYes
+		|| action.content.kind == CommunicationKind::ProposalNo
+	);
+	if (proposing) {
+		impl_romance_proposal_settle(registry, action, now);
+		return;
+	}
+	if (action.content.kind == CommunicationKind::BreakUp) {
+		impl_romance_breakup(registry, action, now);
+		return;
+	}
+	if (action.content.kind == CommunicationKind::Accuse) {
+		auto * const romance = (
+			registry.try_get<CharacterComponentRomance>(action.speaker)
+		);
+		if (romance) {
+			romance->accusationRecord(
+				CharacterAccusation { .who = action.addressee, .at = now }
+			);
+		}
+		return;
+	}
+	bool const answered = (
+		action.content.kind == CommunicationKind::Deny
+		|| action.content.kind == CommunicationKind::Admit
+		|| action.content.kind == CommunicationKind::Confess
+	);
+	if (answered) {
+		impl_romance_answered(registry, action, now);
+		return;
+	}
+	if (action.content.kind == CommunicationKind::Flirt) {
+		impl_romance_record(
+			registry,
+			action.speaker,
+			CharacterFlirt {
+				.who = action.addressee,
+				.at = now,
+				.returned = false,
+			}
+		);
+		return;
+	}
+	if (action.content.kind == CommunicationKind::Spurn) {
+		impl_romance_spurned(registry, action, now);
+		return;
+	}
+	if (action.content.kind != CommunicationKind::FlirtBack) { return; }
+
+	// -- flirted back
+	impl_romance_returned(registry, action, now);
+	for (bool const flirter : { true, false }) {
+		impl_romance_record(
+			registry,
+			flirter ? action.addressee : action.speaker,
+			CharacterFlirt {
+				.who = flirter ? action.speaker : action.addressee,
+				.at = now,
+				.returned = true,
+			}
+		);
+	}
+}
+
 auto csim::characters_romance_settle(
 	CharactersRomanceInfo const & romanceInfo
 ) -> void
 {
 	if (romanceInfo.timestamp.tick == 0u) { return; }
-	entt::registry & registry = romanceInfo.registry;
 	CalendarTimestamp const previous = (
 		romanceInfo.timestamp - CalendarDuration { 1u }
 	);
-	CalendarTimestamp const now = romanceInfo.timestamp;
 
-	// -- last tick's flirting and proposing, in log order
+	// -- last tick's flirting, proposing and the rest, in log order
 	for (SpeechAction const & action : speech_log_at(previous)) {
-		bool const valid = (
-			registry.valid(action.speaker) && registry.valid(action.addressee)
+		character_romance_said(
+			romanceInfo.registry,
+			action,
+			romanceInfo.timestamp
 		);
-		if (!valid) { continue; }
-		bool const proposing = (
-			action.content.kind == CommunicationKind::Propose
-			|| action.content.kind == CommunicationKind::ProposalYes
-			|| action.content.kind == CommunicationKind::ProposalNo
-		);
-		if (proposing) {
-			impl_romance_proposal_settle(registry, action, now);
-			continue;
-		}
-		if (action.content.kind == CommunicationKind::BreakUp) {
-			impl_romance_breakup(registry, action, now);
-			continue;
-		}
-		if (action.content.kind == CommunicationKind::RomanceGossip) {
-			impl_romance_gossip_settle(registry, action, now);
-			continue;
-		}
-		if (action.content.kind == CommunicationKind::Accuse) {
-			auto * const romance = (
-				registry.try_get<CharacterComponentRomance>(action.speaker)
-			);
-			if (romance) {
-				romance->accusationRecord(
-					CharacterAccusation { .who = action.addressee, .at = now }
-				);
-			}
-			continue;
-		}
-		bool const answered = (
-			action.content.kind == CommunicationKind::Deny
-			|| action.content.kind == CommunicationKind::Admit
-			|| action.content.kind == CommunicationKind::Confess
-		);
-		if (answered) {
-			impl_romance_answered(registry, action, now);
-			continue;
-		}
-		bool const flirting = (
-			action.content.kind == CommunicationKind::Flirt
-			|| action.content.kind == CommunicationKind::FlirtBack
-			|| action.content.kind == CommunicationKind::Spurn
-		);
-		if (!flirting) { continue; }
-		if (action.content.kind == CommunicationKind::Flirt) {
-			impl_romance_record(
-				registry,
-				action.speaker,
-				CharacterFlirt {
-					.who = action.addressee,
-					.at = now,
-					.returned = false,
-				}
-			);
-			continue;
-		}
-		if (action.content.kind == CommunicationKind::Spurn) {
-			impl_romance_spurned(registry, action, now);
-			continue;
-		}
-
-		// -- flirted back
-		impl_romance_returned(registry, action, now);
-		for (bool const flirter : { true, false }) {
-			impl_romance_record(
-				registry,
-				flirter ? action.addressee : action.speaker,
-				CharacterFlirt {
-					.who = flirter ? action.speaker : action.addressee,
-					.at = now,
-					.returned = true,
-				}
-			);
-		}
 	}
+}
+
+auto csim::CharacterComponentRomance::forget() -> void
+{
+	flirts.clear();
+	proposals.clear();
+	accusations.clear();
 }
 
 auto csim::characters_romance_schedule_add(Schedule const schedule) -> void

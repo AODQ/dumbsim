@@ -4804,6 +4804,7 @@ auto csim::scenario_create(
 			.worldSeed = createInfo.worldSeed,
 			.households = { data.households.data(), data.households.size() },
 			.timestamp = {},
+			.historyYears = createInfo.historyYears,
 		}
 	);
 

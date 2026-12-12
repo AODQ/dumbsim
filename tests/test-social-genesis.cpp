@@ -2,6 +2,7 @@
 #include <sim/bond.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-romance.hpp>
+#include <sim/lore.hpp>
 #include <sim/household.hpp>
 #include <sim/person.hpp>
 #include <sim/schedule.hpp>
@@ -121,4 +122,73 @@ TEST_CASE("social genesis [a town begins with families, friends and lovers]") {
 	CHECK(csim::bonds().empty());
 	CHECK(csim::persons_count() == 0u);
 	csim::schedule_destroy(schedule);
+}
+
+TEST_CASE("social genesis [years of history played out, long past by now]") {
+	// arrange
+	auto const create = [](entt::registry & registry) {
+		csim::Schedule const schedule = csim::schedule_create();
+		csim::Scenario const scenario = csim::scenario_create(
+			csim::ScenarioCreateInfo {
+				.kind = csim::ScenarioKind::SmallTown,
+				.registry = registry,
+				.schedule = schedule,
+				.worldSeed = 1u,
+				.historyYears = 5u,
+			}
+		);
+		return std::pair { schedule, scenario };
+	};
+	entt::registry registry;
+	auto const [schedule, scenario] = create(registry);
+
+	// check
+	// -- told as it happened, before the world began
+	std::array<u32, csim::skLoreKindCount> kinds {};
+	u32 told = 0u;
+	for (csim::LoreEntry const & entry : csim::lore_entries()) {
+		kinds[static_cast<u32>(entry.kind)] += 1u;
+		if (entry.seeded) { continue; }
+		told += 1u;
+		CHECK(entry.day.value < 0);
+		CHECK(entry.day.value >= -10 * csim::skLoreDaysPerYear);
+	}
+	MESSAGE(
+		"told ", told, " flirted ", kinds[5], " courted ", kinds[6],
+		" refused ", kinds[7], " broke up ", kinds[8], " affairs ", kinds[10],
+		" suspected ", kinds[11], " accused ", kinds[12], " befriended ",
+		kinds[2]
+	);
+	CHECK(told > 0u);
+	CHECK(kinds[static_cast<u32>(csim::LoreKind::Flirted)] > 0u);
+	CHECK(kinds[static_cast<u32>(csim::LoreKind::Befriended)] > 0u);
+
+	// -- and nothing of it in the future, nor holding anyone back
+	for (csim::Bond const & bond : csim::bonds()) {
+		CHECK(bond.since.tick == 0u);
+		CHECK(bond.stageSince.tick == 0u);
+	}
+	for (entt::entity const character : csim::scenario_characters(scenario)) {
+		auto const & romance = (
+			registry.get<csim::CharacterComponentRomance>(character)
+		);
+		CHECK(romance.flirts.empty());
+		CHECK(romance.proposals.empty());
+		auto const & memory = (
+			registry.get<csim::CharacterComponentMemory>(character)
+		);
+		for (csim::MemoryBondBelief const & belief : memory.bonds().beliefs()) {
+			CHECK(belief.timestamp.tick == 0u);
+		}
+	}
+
+	// -- the same every time
+	u64 const entries = csim::lore_entries().size();
+	csim::scenario_destroy(scenario);
+	csim::schedule_destroy(schedule);
+	entt::registry again;
+	auto const [scheduleAgain, scenarioAgain] = create(again);
+	CHECK(csim::lore_entries().size() == entries);
+	csim::scenario_destroy(scenarioAgain);
+	csim::schedule_destroy(scheduleAgain);
 }
