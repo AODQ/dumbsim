@@ -204,6 +204,25 @@ target_link_libraries(
 )
 
 # ------------------------------------------------------------------------------
+# -- crime-sim city, plans of generated towns as plain data
+# ------------------------------------------------------------------------------
+
+add_library(
+	crime-sim-city
+	STATIC
+	src/city/city-field.cpp
+	src/city/city-road.cpp
+	src/city/city-lot.cpp
+)
+target_link_libraries(
+	crime-sim-city
+	PUBLIC
+	crime-sim-core
+	PRIVATE
+	crime-sim-flags
+)
+
+# ------------------------------------------------------------------------------
 # -- crime-sim scenario, hand-built worlds for tests and the app
 # ------------------------------------------------------------------------------
 
@@ -216,6 +235,7 @@ target_link_libraries(
 	crime-sim-scenario
 	PUBLIC
 	crime-sim-core
+	crime-sim-city
 	crime-sim-shim
 	PRIVATE
 	crime-sim-flags
@@ -366,6 +386,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-world-site.cpp
 		tests/test-scenario-town.cpp
 		tests/test-scenario-medium.cpp
+		tests/test-city.cpp
 	)
 	target_link_libraries(
 		crime-sim-tests
