@@ -312,7 +312,17 @@ void main()
 			+ uSunColor * pow(max(dot(mirrored, uSunDir), 0.0), 96.0) * 0.6
 		);
 		color *= 1.0 - 0.2 * uWet;
-		color = mix(color * 0.6, sky, puddle * (0.25 + 0.6 * fresnel));
+		// asphalt is told by its colour, which is flat; there the water is
+		// a dark film that only catches a little of the sky
+		float road = 1.0 - smoothstep(
+			0.015, 0.03, distance(vColor, vec3(0.24, 0.24, 0.26))
+		);
+		vec3 water = mix(sky, vec3(0.02, 0.03, 0.04), 0.7);
+		vec3 wetRoad = mix(color * 0.45, water, puddle * (0.3 + 0.5 * fresnel));
+		vec3 wetOther = mix(
+			color * 0.6, sky, puddle * (0.25 + 0.6 * fresnel)
+		);
+		color = mix(wetOther, wetRoad, road);
 	}
 	float low = exp(-max(vWorld.y, 0.0) * 0.35);
 	float fog = 1.0 - exp(-uFogDensity * uViewDepth * low);
