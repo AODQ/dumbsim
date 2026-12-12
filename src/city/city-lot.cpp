@@ -252,6 +252,13 @@ auto impl_city_block_cut(ImplCityLotCut const & cut) -> void
 		|| fronted[static_cast<usize>(sides[1])]
 	);
 	if (anyLong) {
+		// -- towers reach through shallow blocks, facing a single street
+		bool const through = block.zone == csim::CityZone::Core && across <= 44;
+		if (through) {
+			bool const first = fronted[static_cast<usize>(sides[0])];
+			impl_city_lots_side(cut, first ? sides[0] : sides[1], across);
+			return;
+		}
 		for (CitySide const side : sides) {
 			impl_city_lots_side(cut, side, depth);
 		}

@@ -34,6 +34,16 @@ auto impl_render_cell_material_colors(
 			return { { 90, 140, 80, 255 }, { 30, 52, 30, 255 } };
 		case csim::TileMaterial::Glass:
 			return { { 150, 200, 230, 255 }, { 40, 60, 80, 255 } };
+		case csim::TileMaterial::Lawn:
+			return { { 110, 165, 90, 255 }, { 36, 64, 34, 255 } };
+		case csim::TileMaterial::Hedge:
+			return { { 60, 120, 60, 255 }, { 20, 44, 22, 255 } };
+		case csim::TileMaterial::Chainlink:
+			return { { 170, 175, 180, 255 }, { 40, 44, 48, 255 } };
+		case csim::TileMaterial::Soil:
+			return { { 140, 105, 70, 255 }, { 50, 36, 24, 255 } };
+		case csim::TileMaterial::Water:
+			return { { 90, 150, 220, 255 }, { 20, 40, 80, 255 } };
 	}
 	return { { 255, 0, 255, 255 }, { 0, 0, 0, 255 } };
 }
@@ -56,7 +66,15 @@ auto impl_render_cell_tile_glyph(csim::Tile const & tile) -> char32_t
 			}
 			return U'?';
 		}
-		case csim::TileKind::Wall: return U'#';
+		case csim::TileKind::Wall: {
+			switch (tile.material) {
+				case csim::TileMaterial::Hedge: return U'&';
+				case csim::TileMaterial::Chainlink: return U'x';
+				case csim::TileMaterial::Water: return U'~';
+				default: break;
+			}
+			return tile.height == csim::TileHeight::Full ? U'#' : U'-';
+		}
 		case csim::TileKind::Door: return U'+';
 		case csim::TileKind::Window: return U'"';
 		case csim::TileKind::Gap: return U' ';

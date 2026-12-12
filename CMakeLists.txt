@@ -213,6 +213,12 @@ add_library(
 	src/city/city-field.cpp
 	src/city/city-road.cpp
 	src/city/city-lot.cpp
+	src/city/city-building.cpp
+	src/city/city-template.cpp
+	src/city/city-template-work.cpp
+	src/city/city-template-public.cpp
+	src/city/city-program.cpp
+	src/city/city-plan.cpp
 )
 target_link_libraries(
 	crime-sim-city

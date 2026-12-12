@@ -7,7 +7,7 @@
 // -----------------------------------------------------------------------------
 
 // lowest density of each zone, from the busiest
-static constexpr u32 skImplCityCoreDensity = 760u;
+static constexpr u32 skImplCityCoreDensity = 720u;
 static constexpr u32 skImplCityUrbanDensity = 600u;
 static constexpr u32 skImplCityCommercialDensity = 440u;
 static constexpr u32 skImplCityResidentialDensity = 200u;

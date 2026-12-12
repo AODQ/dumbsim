@@ -114,7 +114,12 @@ auto csim::tile_see_through(Tile const & tile) -> bool
 	switch (tile.kind) {
 		case TileKind::Floor: return tile.height != TileHeight::Full;
 		case TileKind::Door: return false;
-		case TileKind::Wall: return false;
+		case TileKind::Wall:
+			// -- fences and water, that don't reach eye height or are wire
+			return (
+				tile.height != TileHeight::Full
+				|| tile.material == TileMaterial::Chainlink
+			);
 		case TileKind::Window: return true;
 		case TileKind::Gap: return true;
 	}

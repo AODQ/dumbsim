@@ -35,6 +35,11 @@ auto impl_play_color(csim::TileMaterial const material) -> f32v3
 		case csim::TileMaterial::Glass: return { 0.55f, 0.75f, 0.86f };
 		case csim::TileMaterial::Grass: return { 0.31f, 0.55f, 0.27f };
 		case csim::TileMaterial::Crosswalk: return { 0.80f, 0.80f, 0.78f };
+		case csim::TileMaterial::Lawn: return { 0.38f, 0.62f, 0.30f };
+		case csim::TileMaterial::Hedge: return { 0.18f, 0.40f, 0.18f };
+		case csim::TileMaterial::Chainlink: return { 0.66f, 0.68f, 0.70f };
+		case csim::TileMaterial::Soil: return { 0.45f, 0.33f, 0.21f };
+		case csim::TileMaterial::Water: return { 0.25f, 0.45f, 0.75f };
 	}
 	return { 1.0f, 0.0f, 1.0f };
 }
@@ -51,6 +56,8 @@ auto impl_play_solid(
 	csim::Tile const tile = csim::zone_tile(zone, local);
 	switch (tile.kind) {
 		case csim::TileKind::Wall: {
+			// -- water lies flat
+			if (tile.height == csim::TileHeight::Flat) { return 0.0f; }
 			bool const waist = tile.height == csim::TileHeight::Waist;
 			return skImplPlayLevelHeight * (waist ? skImplPlayWaist : 1.0f);
 		}

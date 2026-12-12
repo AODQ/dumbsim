@@ -23,7 +23,7 @@ static
 auto impl_city_block_size(csim::CityZone const zone) -> ImplCityBlockSize
 {
 	switch (zone) {
-		case csim::CityZone::Core: return { 52, 68, 30, 35, 65 };
+		case csim::CityZone::Core: return { 62, 76, 34, 40, 60 };
 		case csim::CityZone::Urban: return { 60, 84, 36, 35, 65 };
 		case csim::CityZone::Commercial: return { 64, 112, 36, 35, 65 };
 		case csim::CityZone::Residential: return { 50, 150, 30, 45, 55 };

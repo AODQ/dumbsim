@@ -34,6 +34,15 @@ namespace csim
 		Grass,
 		// the road where people are meant to cross it
 		Crosswalk,
+		// grass in a yard, which belongs to someone
+		Lawn,
+		// a hedge or a tree, that can't be seen through
+		Hedge,
+		// wire fencing, that can be seen through
+		Chainlink,
+		// tilled ground in a field
+		Soil,
+		Water,
 	};
 
 	// how much of a level's height the tile fills
