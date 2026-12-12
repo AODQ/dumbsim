@@ -192,3 +192,44 @@ TEST_CASE("social genesis [years of history played out, long past by now]") {
 	csim::scenario_destroy(scenarioAgain);
 	csim::schedule_destroy(scheduleAgain);
 }
+
+TEST_CASE("social genesis [everyone's themes at once match one at a time]") {
+	// arrange
+	entt::registry registry;
+	csim::Schedule const schedule = csim::schedule_create();
+	csim::Scenario const scenario = csim::scenario_create(
+		csim::ScenarioCreateInfo {
+			.kind = csim::ScenarioKind::SmallTown,
+			.registry = registry,
+			.schedule = schedule,
+			.worldSeed = 1u,
+			.historyYears = 2u,
+		}
+	);
+	csim::LoreDay const now { 10 };
+
+	// act
+	std::vector<csim::LoreThemes> const all = csim::lore_themes_all(now);
+
+	// check
+	REQUIRE(all.size() == csim::persons_count());
+	f32 turmoil = 0.0f;
+	for (u32 id = 0u; id < all.size(); ++id) {
+		csim::LoreThemes const one = (
+			csim::lore_themes(csim::PersonId { id }, now)
+		);
+		turmoil += one.turmoil + one.turmoilHidden;
+		CHECK(one.turmoil == doctest::Approx(all[id].turmoil));
+		CHECK(one.turmoilHidden == doctest::Approx(all[id].turmoilHidden));
+		for (u32 theme = 0u; theme < csim::skLoreThemeCount; ++theme) {
+			CHECK(
+				one.scores[theme].felt
+				== doctest::Approx(all[id].scores[theme].felt)
+			);
+		}
+	}
+	CHECK(turmoil > 0.0f);
+
+	csim::scenario_destroy(scenario);
+	csim::schedule_destroy(schedule);
+}

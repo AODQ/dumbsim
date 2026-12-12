@@ -214,143 +214,186 @@ static constexpr f32 skImplLoreFellOut = 1.0f;
 static constexpr f32 skImplLoreRivals = 2.0f;
 static constexpr f32 skImplLoreBefriended = 1.0f;
 
-auto csim::lore_themes(PersonId const person, LoreDay const now) -> LoreThemes
+// adds what the entry means for the person to its themes
+static
+auto impl_lore_themes_add(
+	csim::LoreThemes & themes,
+	csim::LoreEntry const & entry,
+	csim::PersonId const person,
+	csim::LoreDay const now
+) -> void
 {
-	LoreThemes themes {};
+	using csim::LoreTheme;
+	using csim::LoreKind;
 	auto const add = [&](
 		LoreTheme const theme,
 		f32 const amount,
 		bool const hidden
 	) {
-		LoreThemeScore & score = themes.scores[static_cast<u32>(theme)];
+		csim::LoreThemeScore & score = themes.scores[static_cast<u32>(theme)];
 		(hidden ? score.hidden : score.felt) += amount;
 	};
-
-	// -- everything that happened to it
-	for (LoreEntry const & entry : impl_lore().entries) {
-		if (!lore_entry_involves(entry, person)) { continue; }
-		f32 const weight = impl_lore_weight(entry.day, now);
-		bool const first = entry.actors[0] == person;
-		bool const second = entry.actorCount > 1u && entry.actors[1] == person;
-		bool const third = entry.actorCount > 2u && entry.actors[2] == person;
-		auto const serious = static_cast<f32>(
-			std::max(romance_stage_rank(entry.stage), 0) + 1
-		);
-		switch (entry.kind) {
-			case LoreKind::Affair:
-				if (first) {
-					add(
-						LoreTheme::Unfaithful,
-						skImplLoreUnfaithful * weight,
-						false
-					);
-				}
-				if (third) {
-					add(
-						LoreTheme::Betrayed,
-						skImplLoreBetrayed * weight,
-						entry.secret
-					);
-				}
-				break;
-			case LoreKind::Lied:
-				if (first) {
-					add(
-						LoreTheme::Deceived,
-						skImplLoreDeceived * weight,
-						entry.secret
-					);
-				}
-				break;
-			case LoreKind::BrokeUp:
-				if (first) {
-					add(
-						LoreTheme::Heartbreaker,
-						skImplLoreHeartbreaker * weight,
-						false
-					);
-				}
-				if (second) {
-					add(
-						LoreTheme::Abandoned,
-						skImplLoreAbandoned * serious * weight,
-						false
-					);
-				}
-				break;
-			case LoreKind::Refused:
-				if (first) {
-					add(
-						LoreTheme::Rejected,
-						skImplLoreRejected * serious * weight,
-						false
-					);
-				}
-				break;
-			case LoreKind::Forgave:
-				if (first) {
-					add(
-						LoreTheme::Forgiving,
-						skImplLoreForgiving * weight,
-						false
-					);
-				}
-				break;
-			case LoreKind::FellOut:
-				add(LoreTheme::Feuding, skImplLoreFellOut * weight, false);
-				break;
-			case LoreKind::Rivals:
-				add(LoreTheme::Feuding, skImplLoreRivals * weight, false);
-				break;
-			case LoreKind::Befriended:
+	f32 const weight = impl_lore_weight(entry.day, now);
+	bool const first = entry.actors[0] == person;
+	bool const second = entry.actorCount > 1u && entry.actors[1] == person;
+	bool const third = entry.actorCount > 2u && entry.actors[2] == person;
+	auto const serious = static_cast<f32>(
+		std::max(csim::romance_stage_rank(entry.stage), 0) + 1
+	);
+	switch (entry.kind) {
+		case LoreKind::Affair:
+			if (first) {
+				f32 const amount = skImplLoreUnfaithful * weight;
+				add(LoreTheme::Unfaithful, amount, false);
+			}
+			if (third) {
+				f32 const amount = skImplLoreBetrayed * weight;
+				add(LoreTheme::Betrayed, amount, entry.secret);
+			}
+			return;
+		case LoreKind::Lied:
+			if (first) {
+				f32 const amount = skImplLoreDeceived * weight;
+				add(LoreTheme::Deceived, amount, entry.secret);
+			}
+			return;
+		case LoreKind::BrokeUp:
+			if (first) {
 				add(
-					LoreTheme::Befriending,
-					skImplLoreBefriended * weight,
+					LoreTheme::Heartbreaker,
+					skImplLoreHeartbreaker * weight,
 					false
 				);
-				break;
-			case LoreKind::Parent:
-			case LoreKind::Siblings:
-			case LoreKind::Flirted:
-			case LoreKind::Courted:
-			case LoreKind::Faded:
-			case LoreKind::Suspected:
-			case LoreKind::Accused:
-			case LoreKind::Denied:
-			case LoreKind::Admitted:
-			case LoreKind::Confessed:
-				break;
-		}
-	}
-
-	// -- and the years with whoever it is with, since it got serious
-	std::optional<PersonId> const partner = bond_partner(person);
-	if (partner) {
-		std::optional<LoreDay> since {};
-		for (LoreEntry const & entry : impl_lore().entries) {
-			bool const ours = (
-				entry.kind == LoreKind::Courted
-				&& romance_stage_committed(entry.stage)
-				&& lore_entry_involves(entry, person)
-				&& lore_entry_involves(entry, *partner)
-			);
-			if (ours) {
-				since = entry.day;
-				break;
 			}
-		}
-		if (since) {
-			f32 const years = static_cast<f32>(now.value - since->value)
-				/ static_cast<f32>(skLoreDaysPerYear);
-			add(LoreTheme::Devoted, std::max(years, 0.0f) + 0.5f, false);
-		}
+			if (second) {
+				add(
+					LoreTheme::Abandoned,
+					skImplLoreAbandoned * serious * weight,
+					false
+				);
+			}
+			return;
+		case LoreKind::Refused:
+			if (first) {
+				add(
+					LoreTheme::Rejected,
+					skImplLoreRejected * serious * weight,
+					false
+				);
+			}
+			return;
+		case LoreKind::Forgave:
+			if (first) {
+				add(LoreTheme::Forgiving, skImplLoreForgiving * weight, false);
+			}
+			return;
+		case LoreKind::FellOut:
+			add(LoreTheme::Feuding, skImplLoreFellOut * weight, false);
+			return;
+		case LoreKind::Rivals:
+			add(LoreTheme::Feuding, skImplLoreRivals * weight, false);
+			return;
+		case LoreKind::Befriended:
+			add(LoreTheme::Befriending, skImplLoreBefriended * weight, false);
+			return;
+		case LoreKind::Parent:
+		case LoreKind::Siblings:
+		case LoreKind::Flirted:
+		case LoreKind::Courted:
+		case LoreKind::Faded:
+		case LoreKind::Suspected:
+		case LoreKind::Accused:
+		case LoreKind::Denied:
+		case LoreKind::Admitted:
+		case LoreKind::Confessed:
+			return;
 	}
+}
 
-	// -- all the hurt and wrongdoing in it
-	for (u32 index = 0u; index < skLoreThemeCount; ++index) {
-		if (!lore_theme_troubled(static_cast<LoreTheme>(index))) { continue; }
+// adds the years with whoever the person is with since it got serious, given
+//   when that was, and sums up the turmoil
+static
+auto impl_lore_themes_finish(
+	csim::LoreThemes & themes,
+	std::optional<csim::LoreDay> const together,
+	csim::LoreDay const now
+) -> void
+{
+	if (together) {
+		f32 const years = static_cast<f32>(now.value - together->value)
+			/ static_cast<f32>(csim::skLoreDaysPerYear);
+		themes.scores[static_cast<u32>(csim::LoreTheme::Devoted)].felt += (
+			std::max(years, 0.0f) + 0.5f
+		);
+	}
+	for (u32 index = 0u; index < csim::skLoreThemeCount; ++index) {
+		auto const theme = static_cast<csim::LoreTheme>(index);
+		if (!csim::lore_theme_troubled(theme)) { continue; }
 		themes.turmoil += themes.scores[index].felt;
 		themes.turmoilHidden += themes.scores[index].hidden;
+	}
+}
+
+// returns true if the entry is the two getting serious
+[[nodiscard]]
+static
+auto impl_lore_together(
+	csim::LoreEntry const & entry,
+	csim::PersonId const person,
+	csim::PersonId const partner
+) -> bool
+{
+	return (
+		entry.kind == csim::LoreKind::Courted
+		&& csim::romance_stage_committed(entry.stage)
+		&& csim::lore_entry_involves(entry, person)
+		&& csim::lore_entry_involves(entry, partner)
+	);
+}
+
+auto csim::lore_themes(PersonId const person, LoreDay const now) -> LoreThemes
+{
+	LoreThemes themes {};
+	std::optional<PersonId> const partner = bond_partner(person);
+	std::optional<LoreDay> together {};
+	for (LoreEntry const & entry : impl_lore().entries) {
+		if (!lore_entry_involves(entry, person)) { continue; }
+		impl_lore_themes_add(themes, entry, person, now);
+		bool const serious = (
+			partner && !together && impl_lore_together(entry, person, *partner)
+		);
+		if (serious) { together = entry.day; }
+	}
+	impl_lore_themes_finish(themes, together, now);
+	return themes;
+}
+
+auto csim::lore_themes_all(LoreDay const now) -> std::vector<LoreThemes>
+{
+	// -- everyone at once, in one pass over the chronicle
+	u32 const count = persons_count();
+	std::vector<LoreThemes> themes(count, LoreThemes {});
+	std::vector<std::optional<PersonId>> partners(count);
+	for (u32 id = 0u; id < count; ++id) {
+		partners[id] = bond_partner(PersonId { id });
+	}
+	std::vector<std::optional<LoreDay>> together(count);
+	for (LoreEntry const & entry : impl_lore().entries) {
+		for (u32 index = 0u; index < entry.actorCount; ++index) {
+			PersonId const person = entry.actors[index];
+			if (person.value >= count) { continue; }
+			impl_lore_themes_add(themes[person.value], entry, person, now);
+			std::optional<PersonId> const partner = partners[person.value];
+			bool const serious = (
+				partner
+				&& !together[person.value]
+				&& impl_lore_together(entry, person, *partner)
+			);
+			if (serious) { together[person.value] = entry.day; }
+		}
+	}
+	for (u32 id = 0u; id < count; ++id) {
+		impl_lore_themes_finish(themes[id], together[id], now);
 	}
 	return themes;
 }

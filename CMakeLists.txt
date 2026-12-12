@@ -231,6 +231,7 @@ add_library(
 	src/render/characters.cpp
 	src/render/transit.cpp
 	src/render/memory-text.cpp
+	src/render/lore-text.cpp
 	src/render/milestone.cpp
 	src/render/speech-text.cpp
 	src/render/activity-text.cpp
