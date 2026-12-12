@@ -2,7 +2,10 @@
 
 #include <render/characters.hpp>
 #include <render/transit.hpp>
+#include <render/vehicle.hpp>
 #include <sim/character.hpp>
+#include <sim/delivery.hpp>
+#include <sim/parcel.hpp>
 
 #include <cmath>
 #include <unordered_map>
@@ -519,6 +522,77 @@ auto csim::play_actors_compose(
 	return actors;
 }
 
+// adds every delivery van out on the road, partway between where it was a
+//   tick ago and where it is
+static
+auto impl_play_vans_compose(
+	std::vector<csim::ViewportBody> & bodies,
+	f32 const tickFraction
+) -> void
+{
+	csim::Zone const streets = csim::delivery_streets_zone();
+	if (streets.id == 0u) { return; }
+	f32 const base = static_cast<f32>(csim::zone_level(streets)) * (
+		csim::skPlayLevelHeight
+	);
+	// as wide as the road, so that whoever sits inside stays inside
+	f32 const meters = (
+		static_cast<f32>(csim::skVehicleCarSize) * csim::skTileSizeMeters
+	);
+	for (csim::DeliveryDepot const depot : csim::delivery_depots()) {
+		for (csim::Vehicle const van : csim::delivery_depot_vans(depot)) {
+			csim::RenderVehicleBody const body = (
+				csim::render_vehicle_body(van, tickFraction)
+			);
+			if (body.hidden) { continue; }
+			bodies.push_back(
+				csim::ViewportBody {
+					.position = {
+						body.middle.x * csim::skTileSizeMeters,
+						base,
+						body.middle.y * csim::skTileSizeMeters,
+					},
+					.heading = body.heading,
+					.size = {
+						meters,
+						csim::skPlayLevelHeight * 0.6f,
+						meters * 0.95f,
+					},
+					.color = { 0.62f, 0.40f, 0.18f },
+				}
+			);
+		}
+	}
+}
+
+// adds every parcel left lying, as a small box on its tile
+static
+auto impl_play_parcels_compose(
+	std::vector<csim::ViewportBody> & bodies
+) -> void
+{
+	for (csim::Parcel const parcel : csim::parcels()) {
+		csim::ZonePosition const & tile = csim::parcel_data(parcel).tile;
+		i32v2 const at = csim::zone_local_to_world(tile.zone, tile.position);
+		f32 const base = static_cast<f32>(csim::zone_level(tile.zone)) * (
+			csim::skPlayLevelHeight
+		);
+		f32 const side = csim::skTileSizeMeters * 0.45f;
+		bodies.push_back(
+			csim::ViewportBody {
+				.position = {
+					(static_cast<f32>(at.x) + 0.5f) * csim::skTileSizeMeters,
+					base,
+					(static_cast<f32>(at.y) + 0.5f) * csim::skTileSizeMeters,
+				},
+				.heading = { 1.0f, 0.0f },
+				.size = { side, side * 0.8f, side },
+				.color = { 0.78f, 0.60f, 0.36f },
+			}
+		);
+	}
+}
+
 auto csim::play_bodies_compose(
 	f32 const tickFraction
 ) -> std::vector<ViewportBody>
@@ -561,5 +635,7 @@ auto csim::play_bodies_compose(
 			}
 		}
 	}
+	impl_play_vans_compose(bodies, tickFraction);
+	impl_play_parcels_compose(bodies);
 	return bodies;
 }

@@ -368,6 +368,7 @@ auto csim::delivery_depot_create(
 				.topSpeed = skImplDeliveryVanSpeed,
 				.acceleration = skImplDeliveryVanAcceleration,
 				.braking = skImplDeliveryVanBraking,
+				.turnsInPlace = true,
 			}
 		);
 		vehicle_route_set(

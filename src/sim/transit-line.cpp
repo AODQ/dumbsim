@@ -115,6 +115,7 @@ auto impl_transit_vehicle_create(
 			.topSpeed = top,
 			.acceleration = std::max(top * skImplTransitAcceleration / 100u, 1u),
 			.braking = std::max(top * skImplTransitBraking / 100u, 1u),
+			.turnsInPlace = false,
 		}
 	);
 	csim::vehicle_route_set(

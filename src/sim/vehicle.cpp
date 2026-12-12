@@ -133,6 +133,8 @@ auto csim::vehicle_create(
 			.order = {},
 			.condition = VehicleCondition::Working,
 			.stored = true,
+			.turnedAt = std::nullopt,
+			.turning = false,
 		},
 		loc
 	);
@@ -188,6 +190,8 @@ auto csim::vehicle_route_set(
 	data.routeVersion += 1u;
 	data.cursor = cursor;
 	data.previousCursor = cursor;
+	data.turnedAt.reset();
+	data.turning = false;
 	data.progress = 0u;
 	impl_vehicle_inside_place(vehicle);
 }
@@ -256,5 +260,23 @@ auto csim::vehicle_move(
 	data.cursor = cursor;
 	data.speed = speed;
 	data.progress = progress;
+	data.turning = false;
 	impl_vehicle_inside_place(vehicle);
+}
+
+auto csim::vehicle_turn(Vehicle const vehicle, bool const turning) -> void
+{
+	VehicleData & data = impl_vehicle_data(vehicle);
+	data.turning = turning;
+	if (turning) { data.turnedAt = data.cursor; }
+}
+
+auto csim::vehicle_route_turns_at(Vehicle const vehicle, u32 const at) -> bool
+{
+	VehicleData const & data = impl_vehicle_data(vehicle);
+	std::vector<i32v2> const & tiles = data.route.tiles;
+	if (at == 0u || at + 1u >= tiles.size()) { return false; }
+	i32v2 const before = tiles[at] - tiles[at - 1u];
+	i32v2 const after = tiles[at + 1u] - tiles[at];
+	return before != after;
 }

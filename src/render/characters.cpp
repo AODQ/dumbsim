@@ -1,6 +1,7 @@
 #include <render/characters.hpp>
 
 #include <render/transit.hpp>
+#include <render/vehicle.hpp>
 #include <sim/character-facing.hpp>
 #include <sim/character.hpp>
 #include <sim/sampler.hpp>
@@ -58,6 +59,18 @@ auto impl_render_character_world(
 	if (vehicle) {
 		return csim::render_transit_inside(
 			*vehicle,
+			position.position,
+			tickFraction
+		);
+	}
+
+	// -- or any other, such as a van
+	std::optional<csim::Vehicle> const car = (
+		csim::vehicle_of_zone(position.zone)
+	);
+	if (car) {
+		return csim::render_vehicle_inside(
+			*car,
 			position.position,
 			tickFraction
 		);

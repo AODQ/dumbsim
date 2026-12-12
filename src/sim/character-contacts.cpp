@@ -354,7 +354,10 @@ auto csim::character_contacts_add(
 	};
 	std::string const name = std::format("{} & {}", label(a), label(b));
 	csim::CommsChannel const channel = csim::comms_channel_create(
-		csim::CommsChannelCreateInfo { .name = name.c_str() }
+		csim::CommsChannelCreateInfo {
+			.name = name.c_str(),
+			.kind = csim::CommsChannelKind::Direct,
+		}
 	);
 	csim::comms_channel_member_add(channel, a);
 	csim::comms_channel_member_add(channel, b);

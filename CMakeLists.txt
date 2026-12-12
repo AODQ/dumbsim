@@ -229,6 +229,7 @@ add_library(
 	src/render/cells.cpp
 	src/render/characters.cpp
 	src/render/transit.cpp
+	src/render/vehicle.cpp
 	src/render/memory-text.cpp
 	src/render/milestone.cpp
 	src/render/speech-text.cpp

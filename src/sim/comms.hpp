@@ -25,9 +25,20 @@ namespace csim
 {
 	struct CommsChannel { u64 id; };
 
+	// what a channel is for, so the interface can filter channels
+	enum struct CommsChannelKind : u8 {
+		// a public or business channel, such as trams or public hours
+		Service,
+		// a household's family channel
+		Home,
+		// a direct conversation between two characters
+		Direct,
+	};
+
 	struct CommsChannelCreateInfo {
 		// copied, as shown to characters and in the interface
 		char const * name;
+		CommsChannelKind kind = CommsChannelKind::Service;
 	};
 
 	[[nodiscard]]
@@ -43,6 +54,9 @@ namespace csim
 
 	[[nodiscard]]
 	auto comms_channel_name(CommsChannel const channel) -> std::string_view;
+
+	[[nodiscard]]
+	auto comms_channel_kind(CommsChannel const channel) -> CommsChannelKind;
 
 	// every live channel, in creation order
 	[[nodiscard]]

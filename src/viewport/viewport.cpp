@@ -1502,8 +1502,9 @@ auto impl_viewport_draw_scene(
 	impl_viewport_uniform_v3(program, "uEye", pass.camera.eye);
 	impl_viewport_uniform_f32(
 		program, "uGrainFade",
-		pass.cascaded
-		? -1.0f : 1.0f - f32_clamp((viewport.zoom - 10.0f) / 20.0f, 0.0f, 1.0f)
+		0.0f
+		// pass.cascaded
+		// ? -1.0f : 1.0f - f32_clamp((viewport.zoom - 10.0f) / 20.0f, 0.0f, 1.0f)
 	);
 	impl_viewport_uniform_f32(program, "uDim", pass.dim);
 	glUniform4f(

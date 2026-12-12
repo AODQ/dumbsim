@@ -9,8 +9,10 @@
 #include <render/milestone.hpp>
 #include <render/speech-text.hpp>
 #include <render/transit.hpp>
+#include <render/vehicle.hpp>
 #include <shim/character-idle-region.hpp>
 #include <sim/bond.hpp>
+#include <sim/character-delivery.hpp>
 #include <sim/delivery.hpp>
 #include <sim/parcel.hpp>
 #include <sim/calendar.hpp>
@@ -149,6 +151,8 @@ struct csim::App {
 	// entries in the crime log already there
 	usize forwardCrimeSeen;
 	bool crimesSelectedOnly;
+	// which kinds of crime the crimes panel shows, by CrimeKind
+	srat::array<bool, 3> crimesShowKind {{ true, true, true }};
 	// what the last one turned out to be
 	std::string forwardResult;
 	std::optional<entt::entity> selected;
@@ -157,6 +161,10 @@ struct csim::App {
 	bool speechSelectedOnly;
 	// zero when no channel is selected
 	CommsChannel selectedChannel;
+	// which kinds of channel the comms panel lists
+	bool commsShowHomes = true;
+	bool commsShowServices = true;
+	bool commsShowDirect = true;
 	// zero when no event is selected
 	MemoryEvent selectedEvent;
 
@@ -2044,6 +2052,11 @@ auto impl_app_zones_occupied(csim::App const & app) -> std::vector<csim::Zone>
 			);
 		}
 	}
+	for (csim::DeliveryDepot const depot : csim::delivery_depots()) {
+		for (csim::Vehicle const van : csim::delivery_depot_vans(depot)) {
+			zones.emplace_back(csim::vehicle_data(van).inside);
+		}
+	}
 	return zones;
 }
 
@@ -2271,34 +2284,29 @@ auto impl_app_world_deliveries_draw(
 		streets.id != 0u && csim::zone_level(streets) == app.viewLevel
 	);
 	if (viewed) {
-		f32 const size = static_cast<f32>(csim::skVehicleCarSize);
+		f32 const half = static_cast<f32>(csim::skVehicleCarSize) * 0.5f;
 		for (csim::DeliveryDepot const depot : csim::delivery_depots()) {
 			for (csim::Vehicle const van : csim::delivery_depot_vans(depot)) {
-				csim::VehicleData const & data = csim::vehicle_data(van);
-				if (data.stored) { continue; }
-				i32v2 const at = (
-					csim::zone_local_to_world(
-						streets,
-						csim::delivery_van_position(van)
-					)
+				csim::RenderVehicleBody const body = (
+					csim::render_vehicle_body(van, app.tickFraction)
 				);
-				ImVec2 const min = impl_app_world_point(
-					app,
-					origin,
-					cellSize,
-					{ static_cast<f32>(at.x), static_cast<f32>(at.y) }
+				if (body.hidden) { continue; }
+
+				// -- a box turned the way it heads
+				ImVec2 const middle = (
+					impl_app_world_point(app, origin, cellSize, body.middle)
 				);
-				ImVec2 const max = min + ImVec2(size, size) * cellSize;
-				drawList->AddRectFilled(min, max, IM_COL32(150, 95, 40, 255));
-				drawList->AddRect(
-					min,
-					max,
-					IM_COL32(240, 200, 120, 255),
-					0.0f,
-					0,
-					2.0f
+				ImVec2 const ahead = (
+					ImVec2(body.heading.x, body.heading.y) * (half * cellSize)
 				);
-				drawList->AddText(min, IM_COL32(255, 240, 210, 255), "van");
+				ImVec2 const side { -ahead.y, ahead.x };
+				ImVec2 const a = middle + ahead + side;
+				ImVec2 const b = middle + ahead - side;
+				ImVec2 const c = middle - ahead - side;
+				ImVec2 const d = middle - ahead + side;
+				drawList->AddQuadFilled(a, b, c, d, IM_COL32(150, 95, 40, 255));
+				drawList->AddQuad(a, b, c, d, IM_COL32(240, 200, 120, 255), 2.0f);
+				drawList->AddLine(a, b, IM_COL32(255, 255, 200, 255), 3.0f);
 			}
 		}
 	}
@@ -3078,8 +3086,9 @@ auto impl_app_panel_world(csim::App & app) -> void
 		}
 	}
 
-	// -- vehicles, with everyone aboard on top
+	// -- vehicles and parcels, with everyone aboard on top
 	impl_app_world_vehicles_draw(app, drawList, origin, cellSize);
+	impl_app_world_deliveries_draw(app, drawList, origin, cellSize);
 
 	// -- characters
 	for (csim::RenderCharacter const & character : app.characters) {
@@ -3174,7 +3183,6 @@ auto impl_app_panel_world(csim::App & app) -> void
 	// -- layers, with recent speech on top
 	if (app.layers.transit) {
 		impl_app_world_transit_draw(app, drawList, origin, cellSize);
-		impl_app_world_deliveries_draw(app, drawList, origin, cellSize);
 	}
 	if (app.layers.crosswalks) {
 		impl_app_world_crosswalks_draw(app, drawList, origin, cellSize);
@@ -3427,6 +3435,151 @@ auto impl_app_shift_text(csim::WorkShift const & shift) -> std::string
 		end.hour,
 		end.minute
 	);
+}
+
+// returns what a kind of workplace is called, many of them
+static
+auto impl_app_workplace_kind_name(
+	csim::WorkplaceKind const kind
+) -> std::string_view
+{
+	switch (kind) {
+		case csim::WorkplaceKind::Office: return "offices";
+		case csim::WorkplaceKind::Store: return "stores";
+		case csim::WorkplaceKind::Tavern: return "taverns";
+		case csim::WorkplaceKind::TramDepot: return "tram depots";
+		case csim::WorkplaceKind::ParcelDepot: return "parcel depots";
+	}
+	return "?";
+}
+
+// returns what those with a job role are called, many of them
+static
+auto impl_app_job_role_name(csim::JobRole const role) -> std::string_view
+{
+	switch (role) {
+		case csim::JobRole::Worker: return "team members";
+		case csim::JobRole::Manager: return "managers";
+		case csim::JobRole::Clerk: return "clerks";
+		case csim::JobRole::Bartender: return "bartenders";
+		case csim::JobRole::TramDriver: return "drivers";
+		case csim::JobRole::Courier: return "couriers";
+	}
+	return "?";
+}
+
+// lists everyone with a job, by kind of workplace and then by role
+static
+auto impl_app_panel_jobs(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Jobs")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- everyone working, in id order
+	std::vector<entt::entity> workers {};
+	for (
+		entt::entity const character
+		: app.registry.view<csim::CharacterComponentJob const>()
+	) {
+		workers.emplace_back(character);
+	}
+	std::ranges::sort(workers);
+	ImGui::Text("%zu people with a job", workers.size());
+	if (workers.empty()) {
+		ImGui::End();
+		return;
+	}
+
+	// -- each kind of workplace, then each role in it
+	std::optional<entt::entity> select;
+	srat::array<csim::WorkplaceKind, 5> const kinds {{
+		csim::WorkplaceKind::Office,
+		csim::WorkplaceKind::Store,
+		csim::WorkplaceKind::Tavern,
+		csim::WorkplaceKind::TramDepot,
+		csim::WorkplaceKind::ParcelDepot,
+	}};
+	srat::array<csim::JobRole, 6> const roles {{
+		csim::JobRole::Manager,
+		csim::JobRole::Worker,
+		csim::JobRole::Clerk,
+		csim::JobRole::Bartender,
+		csim::JobRole::TramDriver,
+		csim::JobRole::Courier,
+	}};
+	for (csim::WorkplaceKind const kind : kinds) {
+		auto const ofKind = [&](entt::entity const worker) {
+			auto const & job = app.registry.get<csim::CharacterComponentJob>(worker);
+			return csim::workplace_kind(job.workplace) == kind;
+		};
+		usize const inKind = static_cast<usize>(
+			std::ranges::count_if(workers, ofKind)
+		);
+		if (inKind == 0u) { continue; }
+		std::string const kindHeader = std::format(
+			"{}  {}###{}",
+			impl_app_workplace_kind_name(kind),
+			inKind,
+			static_cast<u32>(kind)
+		);
+		if (!ImGui::CollapsingHeader(kindHeader.c_str())) { continue; }
+		ImGui::PushID(static_cast<int>(kind));
+		for (csim::JobRole const role : roles) {
+			std::vector<entt::entity> held {};
+			for (entt::entity const worker : workers) {
+				if (!ofKind(worker)) { continue; }
+				auto const & job = (
+					app.registry.get<csim::CharacterComponentJob>(worker)
+				);
+				if (job.role == role) { held.emplace_back(worker); }
+			}
+			if (held.empty()) { continue; }
+			std::string const roleHeader = std::format(
+				"{}  {}###{}",
+				impl_app_job_role_name(role),
+				held.size(),
+				static_cast<u32>(role)
+			);
+			if (!ImGui::TreeNode(roleHeader.c_str())) { continue; }
+
+			// -- each with where, when, and whether at work now
+			for (entt::entity const worker : held) {
+				auto const & job = (
+					app.registry.get<csim::CharacterComponentJob>(worker)
+				);
+				auto const * const activity = (
+					app.registry.try_get<csim::CharacterComponentActivity>(worker)
+				);
+				bool const working = (
+					activity
+					&& activity->kind == csim::CharacterActivityKind::Working
+				);
+				u64 const start = job.shift.start.ticks;
+				u64 const end = start + job.shift.length.ticks;
+				u64 const hour = csim::calendar_hours(1u).ticks;
+				u64 const minute = csim::skCalendarTicksPerMinute;
+				ImGui::PushID(static_cast<int>(entt::to_integral(worker)));
+				impl_app_entity_button(app, worker, select);
+				ImGui::SameLine();
+				ImGui::Text(
+					"%s, %02llu:%02llu-%02llu:%02llu%s",
+					std::string { csim::workplace_name(job.workplace) }.c_str(),
+					static_cast<unsigned long long>(start / hour % 24u),
+					static_cast<unsigned long long>(start % hour / minute),
+					static_cast<unsigned long long>(end / hour % 24u),
+					static_cast<unsigned long long>(end % hour / minute),
+					working ? ", at work now" : ""
+				);
+				ImGui::PopID();
+			}
+			ImGui::TreePop();
+		}
+		ImGui::PopID();
+	}
+	if (select) { app.selected = select; }
+	ImGui::End();
 }
 
 static
@@ -5011,6 +5164,21 @@ auto impl_app_panel_comms(csim::App & app) -> void
 		return;
 	}
 
+	// -- channel filters
+	ImGui::Checkbox("Homes", &app.commsShowHomes);
+	ImGui::SameLine();
+	ImGui::Checkbox("Services", &app.commsShowServices);
+	ImGui::SameLine();
+	ImGui::Checkbox("DMs", &app.commsShowDirect);
+	auto const shown = [&app](csim::CommsChannel const channel) -> bool {
+		switch (csim::comms_channel_kind(channel)) {
+			case csim::CommsChannelKind::Home: return app.commsShowHomes;
+			case csim::CommsChannelKind::Service: return app.commsShowServices;
+			case csim::CommsChannelKind::Direct: return app.commsShowDirect;
+		}
+		return true;
+	};
+
 	// -- channel list
 	ImGui::BeginChild(
 		"channels",
@@ -5018,6 +5186,7 @@ auto impl_app_panel_comms(csim::App & app) -> void
 		ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX
 	);
 	for (csim::CommsChannel const channel : csim::comms_channels()) {
+		if (!shown(channel)) { continue; }
 		std::string const name { csim::comms_channel_name(channel) };
 		ImGui::PushID(static_cast<int>(channel.id));
 		bool const isSelected = channel.id == app.selectedChannel.id;
@@ -5601,6 +5770,49 @@ auto impl_app_crime_plan(
 	}
 }
 
+// returns what a kind of crime is called
+static
+auto impl_app_crime_kind_name(csim::CrimeKind const kind) -> std::string_view
+{
+	switch (kind) {
+		case csim::CrimeKind::Burglary: return "burglary";
+		case csim::CrimeKind::Shoplifting: return "shoplifting";
+		case csim::CrimeKind::PorchPiracy: return "porch piracy";
+	}
+	return "?";
+}
+
+// every kind of crime, in the order the panel lists them
+static constexpr srat::array<csim::CrimeKind, 3> skImplAppCrimeKinds {{
+	csim::CrimeKind::Burglary,
+	csim::CrimeKind::Shoplifting,
+	csim::CrimeKind::PorchPiracy,
+}};
+
+// returns whether the crimes panel shows a kind of crime
+static
+auto impl_app_crime_kind_shown(
+	csim::App const & app,
+	csim::CrimeKind const kind
+) -> bool
+{
+	return app.crimesShowKind[static_cast<usize>(kind)];
+}
+
+// lets the crimes panel show only some kinds of crime
+static
+auto impl_app_crimes_filter(csim::App & app) -> void
+{
+	for (csim::CrimeKind const kind : skImplAppCrimeKinds) {
+		std::string const name { impl_app_crime_kind_name(kind) };
+		if (kind != skImplAppCrimeKinds[0]) { ImGui::SameLine(); }
+		ImGui::Checkbox(
+			name.c_str(),
+			&app.crimesShowKind[static_cast<usize>(kind)]
+		);
+	}
+}
+
 // shows everyone up to something, and all they know
 static
 auto impl_app_crimes_burglars(
@@ -5612,9 +5824,21 @@ auto impl_app_crimes_burglars(
 	auto const view = (
 		app.registry.view<csim::CharacterComponentBurglar const>()
 	);
+	srat::slice<csim::Crime const> const all = csim::crimes();
 	bool any = false;
 	for (auto const [character, burglar] : view.each()) {
 		if (burglar.stage == csim::BurglarStage::None) { continue; }
+		// filtered by kind once its crime is on record
+		csim::Crime const * const crime = (
+			burglar.crime < all.size() ? &all[burglar.crime] : nullptr
+		);
+		bool const hidden = (
+			crime
+			&& crime->thief == character
+			&& crime->victim == burglar.target
+			&& !impl_app_crime_kind_shown(app, crime->kind)
+		);
+		if (hidden) { continue; }
 		any = true;
 		ImGui::PushID(static_cast<int>(entt::to_integral(character)));
 		std::string const stage { csim::enum_name(burglar.stage) };
@@ -5623,11 +5847,7 @@ auto impl_app_crimes_burglars(
 			impl_app_character_label(app, character),
 			stage
 		);
-		bool const open = ImGui::TreeNodeEx(
-			title.c_str(),
-			ImGuiTreeNodeFlags_DefaultOpen
-		);
-		if (!open) {
+		if (!ImGui::TreeNode(title.c_str())) {
 			ImGui::PopID();
 			continue;
 		}
@@ -5681,6 +5901,18 @@ auto impl_app_crimes_log(
 	}
 }
 
+// returns how the thief is said to go about a kind of crime
+static
+auto impl_app_crime_kind_verb(csim::CrimeKind const kind) -> std::string_view
+{
+	switch (kind) {
+		case csim::CrimeKind::Burglary: return "robs";
+		case csim::CrimeKind::Shoplifting: return "steals from a store, for";
+		case csim::CrimeKind::PorchPiracy: return "takes a parcel left for";
+	}
+	return "?";
+}
+
 // shows every crime as it really happened, next to what people make of it
 static
 auto impl_app_panel_crimes(csim::App & app) -> void
@@ -5691,6 +5923,7 @@ auto impl_app_panel_crimes(csim::App & app) -> void
 	}
 	std::optional<entt::entity> select {};
 	impl_app_crimes_jump(app);
+	impl_app_crimes_filter(app);
 	impl_app_crimes_burglars(app, select);
 	impl_app_crimes_log(app, select);
 	ImGui::SeparatorText("cases");
@@ -5731,22 +5964,39 @@ auto impl_app_panel_crimes(csim::App & app) -> void
 	}
 	ImGui::EndDisabled();
 
-	// -- latest first
+	// -- how many of each kind, and how many came off
 	srat::slice<csim::Crime const> const all = csim::crimes();
+	for (csim::CrimeKind const kind : skImplAppCrimeKinds) {
+		if (!impl_app_crime_kind_shown(app, kind)) { continue; }
+		u32 count = 0u;
+		u32 done = 0u;
+		for (csim::Crime const & crime : all) {
+			if (crime.kind != kind) { continue; }
+			count += 1u;
+			done += crime.status == csim::CrimeStatus::Done ? 1u : 0u;
+		}
+		ImGui::Text(
+			"%s: %u, %u done",
+			impl_app_crime_kind_name(kind).data(),
+			count,
+			done
+		);
+	}
+
+	// -- latest first
 	if (all.empty()) { ImGui::TextDisabled("nothing yet"); }
 	for (usize index = all.size(); index > 0u; --index) {
 		csim::Crime const & crime = all[index - 1u];
+		if (!impl_app_crime_kind_shown(app, crime.kind)) { continue; }
 		ImGui::PushID(static_cast<int>(index));
 		std::string_view const status = csim::enum_name(crime.status);
 		std::string const title = std::format(
-			"{}, {}###crime",
+			"{}, {}, {}###crime",
+			impl_app_crime_kind_name(crime.kind),
 			status,
 			impl_app_time_text(crime.planned)
 		);
-		bool const open = ImGui::CollapsingHeader(
-			title.c_str(),
-			ImGuiTreeNodeFlags_DefaultOpen
-		);
+		bool const open = ImGui::CollapsingHeader(title.c_str());
 		if (!open || !app.registry.valid(crime.thief)) {
 			ImGui::PopID();
 			continue;
@@ -5764,7 +6014,11 @@ auto impl_app_panel_crimes(csim::App & app) -> void
 			&& burglar.crime + 1u == index
 		);
 		std::string const stage { csim::enum_name(burglar.stage) };
-		ImGui::Text("%s robs", active ? stage.c_str() : "");
+		ImGui::Text(
+			"%s %s",
+			active ? stage.c_str() : "",
+			impl_app_crime_kind_verb(crime.kind).data()
+		);
 		ImGui::SameLine();
 		ImGui::PushID("victim");
 		impl_app_entity_button(app, crime.victim, select);
@@ -6216,6 +6470,119 @@ auto impl_app_panel_matches(csim::App & app) -> void
 }
 
 // shows every line, and who rides its vehicles
+// returns what a courier is doing, in a few words
+static
+auto impl_app_courier_stage_text(
+	csim::CourierStage const stage
+) -> std::string_view
+{
+	switch (stage) {
+		case csim::CourierStage::Idle: return "at the depot";
+		case csim::CourierStage::ToVan: return "walking out to the van";
+		case csim::CourierStage::Driving: return "driving";
+		case csim::CourierStage::ToDoor: return "walking to a door";
+		case csim::CourierStage::ToVanBack: return "walking back to the van";
+	}
+	return "?";
+}
+
+// lists every parcel depot with its orders and vans, and parcels left lying
+static
+auto impl_app_transit_deliveries(
+	csim::App & app,
+	std::optional<entt::entity> & select
+) -> void
+{
+	ImGui::SeparatorText("deliveries");
+	if (csim::delivery_depots().empty()) {
+		ImGui::TextDisabled("no parcel depot here");
+		return;
+	}
+	csim::DeliveryStats const stats = csim::delivery_stats();
+	ImGui::Text(
+		"%llu ordered, %llu handed over, %llu left outside, %llu taken back",
+		static_cast<unsigned long long>(stats.ordered),
+		static_cast<unsigned long long>(stats.handed),
+		static_cast<unsigned long long>(stats.left),
+		static_cast<unsigned long long>(stats.returned)
+	);
+
+	// -- depots, and each van's courier
+	csim::Zone const streets = csim::delivery_streets_zone();
+	for (csim::DeliveryDepot const depot : csim::delivery_depots()) {
+		csim::DeliveryDepotCreateInfo const & info = (
+			csim::delivery_depot_info(depot)
+		);
+		std::string const header = std::format(
+			"{}  {} orders waiting###depot{}",
+			info.name,
+			csim::delivery_orders(depot).size(),
+			depot.id
+		);
+		if (!ImGui::TreeNodeEx(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+			continue;
+		}
+		if (ImGui::SmallButton("go to depot")) {
+			app.cameraGoToPlace = csim::ZonePosition {
+				.zone = streets,
+				.position = info.garage.at,
+			};
+		}
+		for (csim::Vehicle const van : csim::delivery_depot_vans(depot)) {
+			csim::VehicleData const & data = csim::vehicle_data(van);
+			ImGui::PushID(static_cast<int>(van.id));
+			if (ImGui::SmallButton(data.info.name.c_str())) {
+				app.cameraGoToPlace = csim::ZonePosition {
+					.zone = streets,
+					.position = csim::delivery_van_position(van),
+				};
+			}
+			ImGui::SameLine();
+			entt::entity const driver = csim::delivery_van_driver(van);
+			auto const * const courier = (
+				app.registry.valid(driver)
+				? app.registry.try_get<csim::CharacterComponentCourier>(driver)
+				: nullptr
+			);
+			if (!courier) {
+				ImGui::TextDisabled("in the garage");
+				ImGui::PopID();
+				continue;
+			}
+			impl_app_entity_button(app, driver, select);
+			ImGui::SameLine();
+			ImGui::Text(
+				"%s, %zu stops left",
+				impl_app_courier_stage_text(courier->stage).data(),
+				courier->orders.size()
+			);
+			ImGui::PopID();
+		}
+		ImGui::TreePop();
+	}
+
+	// -- parcels nobody took in yet
+	srat::slice<csim::Parcel const> const lying = csim::parcels();
+	std::string const header = std::format(
+		"{} parcels left outside###parcels",
+		lying.size()
+	);
+	if (!ImGui::TreeNode(header.c_str())) { return; }
+	for (csim::Parcel const parcel : lying) {
+		csim::ParcelData const & data = csim::parcel_data(parcel);
+		ImGui::PushID(static_cast<int>(parcel.id));
+		if (ImGui::SmallButton("go to")) { app.cameraGoToPlace = data.tile; }
+		ImGui::SameLine();
+		ImGui::Text(
+			"for %s, since %s",
+			std::string { csim::world_site_name(data.to) }.c_str(),
+			impl_app_time_text(data.placed).c_str()
+		);
+		ImGui::PopID();
+	}
+	ImGui::TreePop();
+}
+
 static
 auto impl_app_panel_transit(csim::App & app) -> void
 {
@@ -6223,11 +6590,15 @@ auto impl_app_panel_transit(csim::App & app) -> void
 		ImGui::End();
 		return;
 	}
+	std::optional<entt::entity> select;
+	impl_app_transit_deliveries(app, select);
 	if (csim::transit_lines().empty()) {
 		ImGui::TextDisabled("no transit here");
+		if (select) { app.selected = select; }
 		ImGui::End();
 		return;
 	}
+	ImGui::SeparatorText("lines");
 
 	// -- how it is doing
 	csim::CharactersTransitStats const stats = csim::characters_transit_stats();
@@ -6255,7 +6626,6 @@ auto impl_app_panel_transit(csim::App & app) -> void
 	}
 
 	// -- lines
-	std::optional<entt::entity> select;
 	for (csim::TransitLine const line : csim::transit_lines()) {
 		csim::TransitLineCreateInfo const & info = csim::transit_line_info(line);
 		csim::TransitLineStatus const status = csim::transit_line_status(line);
@@ -6290,6 +6660,16 @@ auto impl_app_panel_transit(csim::App & app) -> void
 						csim::transit_line_car_position(line, moving.cursor, 0u)
 					),
 				};
+			}
+			ImGui::SameLine();
+			if (app.registry.valid(data.driver)) {
+				ImGui::PushID("driver");
+				impl_app_entity_button(app, data.driver, select);
+				ImGui::PopID();
+				ImGui::SameLine();
+				ImGui::TextUnformatted("drives,");
+			} else if (csim::transit_line_service(line).depot) {
+				ImGui::TextDisabled("no driver,");
 			}
 			ImGui::SameLine();
 			bool const homeward = data.nextCall >= info.calls.size();
@@ -6961,7 +7341,18 @@ auto impl_app_play_labels(
 		? app.registry.try_get<csim::CharacterComponentPerception>(*viewer)
 		: nullptr
 	);
+	// from above, only those on the viewed floor, which a viewer's own eyes
+	//   and ears decide for itself
+	auto const elsewhere = [&](entt::entity const character) -> bool {
+		if (viewer) { return false; }
+		i32 const level = csim::zone_level(
+			app.registry.get<csim::CharacterComponentPosition>(character)
+				.value.zone
+		);
+		return level != app.viewLevel;
+	};
 	auto const unseen = [&](entt::entity const character) -> bool {
+		if (elsewhere(character)) { return true; }
 		if (!viewer) { return false; }
 		if (character == *viewer) { return true; }
 		return perception == nullptr || !perception->sees(character);
@@ -7008,6 +7399,7 @@ auto impl_app_play_labels(
 		}
 		said.emplace_back(action.speaker);
 		if (!app.registry.valid(action.speaker)) { continue; }
+		if (elsewhere(action.speaker)) { continue; }
 		csim::ViewportActor const actor = csim::play_actor_compose(
 			app.registry, action.speaker, app.tickFraction
 		);
@@ -7491,6 +7883,7 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_households(app);
 	impl_app_panel_layers(app);
 	impl_app_panel_workplaces(app);
+	impl_app_panel_jobs(app);
 	impl_app_panel_play(app);
 	impl_app_panel_graphics(app);
 }

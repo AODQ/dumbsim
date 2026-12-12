@@ -15,6 +15,7 @@
 
 struct ImplCommsChannelData {
 	std::string name;
+	csim::CommsChannelKind kind;
 	// members and their first unread message, in joining order
 	csim::MultiVector<entt::entity, csim::CommsMessageIndex> members;
 	std::vector<csim::CommsMessage> messages;
@@ -84,6 +85,7 @@ auto csim::comms_channel_create(
 	CommsChannel const channel = impl_comms_channel_pool().allocate(
 		ImplCommsChannelData {
 			.name = createInfo.name,
+			.kind = createInfo.kind,
 			.members = {},
 			.messages = {},
 		},
@@ -105,6 +107,13 @@ auto csim::comms_channel_destroy(CommsChannel const channel) -> void
 auto csim::comms_channel_name(CommsChannel const channel) -> std::string_view
 {
 	return impl_comms_channel_data(channel).name;
+}
+
+auto csim::comms_channel_kind(
+	CommsChannel const channel
+) -> CommsChannelKind
+{
+	return impl_comms_channel_data(channel).kind;
 }
 
 auto csim::comms_channels() -> srat::slice<CommsChannel const>

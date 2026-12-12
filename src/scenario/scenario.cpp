@@ -495,7 +495,10 @@ auto impl_scenario_household_create(
 	std::string const name = std::format("home {}", householdInfo.number);
 	csim::CommsChannel const channel = (
 		csim::comms_channel_create(
-			csim::CommsChannelCreateInfo { .name = name.c_str() }
+			csim::CommsChannelCreateInfo {
+				.name = name.c_str(),
+				.kind = csim::CommsChannelKind::Home,
+			}
 		)
 	);
 	data.channels.emplace_back(channel);

@@ -747,6 +747,22 @@ auto impl_traffic_vehicle_drive(
 		impl_traffic_gates(vehicle, room, lookahead, horizon, timestamp)
 	);
 
+	// -- a tick spent turning where the route turns, slowing down for it
+	bool turns = false;
+	if (data.info.turnsInPlace) {
+		turns = (
+			csim::vehicle_route_turns_at(vehicle, data.cursor)
+			&& data.turnedAt != data.cursor
+		);
+		if (turns) { limit = 0u; }
+		u32 const last = data.cursor + limit;
+		for (u32 at = data.cursor + 1u; !turns && at <= last; ++at) {
+			if (!csim::vehicle_route_turns_at(vehicle, at)) { continue; }
+			limit = at - data.cursor;
+			break;
+		}
+	}
+
 	// -- as fast as it may, and can still stop in time
 	u32 const braking = data.info.braking;
 	u64 const distance = (
@@ -759,7 +775,7 @@ auto impl_traffic_vehicle_drive(
 	u32 const safe = impl_traffic_speed_within(distance, wanted, braking);
 	u32 const hardest = data.speed - std::min(data.speed, braking);
 	bool const working = data.condition == csim::VehicleCondition::Working;
-	u32 const speed = working ? std::max(safe, hardest) : 0u;
+	u32 const speed = working && !turns ? std::max(safe, hardest) : 0u;
 
 	// -- unless something is in the way after all
 	u32 const units = data.progress + speed;
@@ -801,6 +817,7 @@ auto impl_traffic_vehicle_drive(
 	}
 	impl_traffic_body_mark(vehicle, 0u);
 	csim::vehicle_move(vehicle, cursor, moved, progress);
+	if (turns) { csim::vehicle_turn(vehicle, true); }
 	impl_traffic_body_mark(vehicle, vehicle.id);
 	impl_traffic_gates_release(vehicle, lookahead, timestamp);
 }

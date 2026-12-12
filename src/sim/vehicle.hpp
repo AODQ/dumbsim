@@ -51,6 +51,9 @@ namespace csim
 		u32 topSpeed;
 		u32 acceleration;
 		u32 braking;
+		// comes to a stop at every turn of its route, and takes a tick to turn
+		//   there, as a car at a crossing does
+		bool turnsInPlace { false };
 	};
 
 	// the way a vehicle goes, from its start to its end
@@ -92,6 +95,10 @@ namespace csim
 		VehicleCondition condition;
 		// off the road, such as in a depot
 		bool stored;
+		// the turn of the route it last turned at, and whether it turned there
+		//   during the last tick
+		std::optional<u32> turnedAt {};
+		bool turning {};
 	};
 
 	[[nodiscard]]
@@ -159,4 +166,12 @@ namespace csim
 		u32 const speed,
 		u32 const progress
 	) -> void;
+
+	// notes the vehicle turning at the turn of its route it stands at
+	auto vehicle_turn(Vehicle const vehicle, bool const turning) -> void;
+
+	// returns true if its route changes direction at the point, which never
+	//   happens at either end
+	[[nodiscard]]
+	auto vehicle_route_turns_at(Vehicle const vehicle, u32 const at) -> bool;
 }

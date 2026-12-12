@@ -494,6 +494,7 @@ auto csim::crime_plan(
 	burglar.belief.recordEntered(victim, now);
 	(void)crime_add(
 		Crime {
+			.kind = CrimeKind::Burglary,
 			.thief = thief,
 			.victim = victim,
 			.household = *household,
@@ -1287,6 +1288,7 @@ auto impl_crime_parcel_plan(
 	burglar.since = now;
 	(void)csim::crime_add(
 		csim::Crime {
+			.kind = csim::CrimeKind::PorchPiracy,
 			.thief = thief,
 			.victim = victim,
 			.household = *household,
@@ -1426,6 +1428,11 @@ auto impl_crime_chances_take(
 		burglar.since = now;
 		(void)csim::crime_add(
 			csim::Crime {
+				.kind = (
+					theirs
+					? csim::CrimeKind::Burglary
+					: csim::CrimeKind::Shoplifting
+				),
 				.thief = character,
 				.victim = victim,
 				.household = household.value_or(csim::Household { 0u }),

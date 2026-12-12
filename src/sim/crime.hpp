@@ -30,7 +30,17 @@ namespace csim
 		GivenUp,
 	};
 
+	enum struct CrimeKind : u8 {
+		// breaking into a home
+		Burglary,
+		// taking from a store
+		Shoplifting,
+		// taking a parcel left outside a door
+		PorchPiracy,
+	};
+
 	struct Crime {
+		CrimeKind kind;
 		entt::entity thief;
 		// whoever of the household it is about
 		entt::entity victim;
