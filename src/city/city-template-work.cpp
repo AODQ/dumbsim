@@ -42,8 +42,7 @@ auto impl_city_office(
 		building,
 		ground,
 		bounds,
-		{ doors.data(), doors.size() },
-		skImplCityConcrete
+		{ doors.data(), doors.size() }
 	);
 	for (i32 x = 3; x < right - 1; x += 3) {
 		bool const nearDoor = x >= doorX - 1 && x <= doorX + 2;
@@ -103,9 +102,9 @@ auto impl_city_office(
 			static_cast<i32>(level),
 			floorName,
 			bounds,
-			skImplCityConcrete
+			skImplCityWood
 		);
-		impl_city_walls(building, floor, bounds, {}, skImplCityConcrete);
+		impl_city_walls(building, floor, bounds, {});
 		for (i32 x = 3; x < right - 1; x += 3) {
 			impl_city_dot(
 				building,

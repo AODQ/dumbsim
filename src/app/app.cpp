@@ -64,6 +64,7 @@
 #include <scenario/scenario.hpp>
 #include <sim/schedule.hpp>
 #include <sim/police.hpp>
+#include <sim/character-police.hpp>
 #include <app/police-panel.hpp>
 #include <sim/speech.hpp>
 
@@ -72,6 +73,7 @@
 #include <entt/entity/registry.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <cstdio>
 #include <cstdlib>
@@ -3554,6 +3556,104 @@ auto impl_app_job_role_name(csim::JobRole const role) -> std::string_view
 }
 
 // lists everyone with a job, by kind of workplace and then by role
+// writes what the officer is doing, after its button
+static
+auto impl_app_jobs_officer(
+	csim::App & app,
+	entt::entity const officer,
+	std::optional<entt::entity> & select
+) -> void
+{
+	ImGui::PushID(static_cast<int>(entt::to_integral(officer)));
+	impl_app_entity_button(app, officer, select);
+	ImGui::PopID();
+	auto const * const data = (
+		app.registry.try_get<csim::CharacterComponentOfficer>(officer)
+	);
+	if (!data) { return; }
+	ImGui::SameLine();
+	std::string_view const stage = csim::enum_name(data->stage);
+	ImGui::Text("%.*s", static_cast<int>(stage.size()), stage.data());
+	if (data->lead) {
+		ImGui::SameLine();
+		ImGui::TextDisabled(
+			"(%s)",
+			csim::police_lead_kind_name(data->lead->kind)
+		);
+	}
+}
+
+// lists the police in pairs: who is out in the field, who crunches the
+//   evidence at a desk, and the case they work together
+static
+auto impl_app_jobs_police(
+	csim::App & app,
+	std::optional<entt::entity> & select
+) -> void
+{
+	srat::slice<csim::PolicePair const> const pairs = csim::police_pairs();
+	if (pairs.empty()) { return; }
+	std::string const header = std::format(
+		"Police pairs  {}###police-pairs",
+		pairs.size()
+	);
+	if (!ImGui::CollapsingHeader(header.c_str())) { return; }
+	ImGuiTableFlags const flags = (
+		ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg
+		| ImGuiTableFlags_SizingStretchProp
+	);
+	if (!ImGui::BeginTable("police-pairs", 4, flags)) { return; }
+	ImGui::TableSetupColumn("pair");
+	ImGui::TableSetupColumn("field worker");
+	ImGui::TableSetupColumn("evidence cruncher");
+	ImGui::TableSetupColumn("case");
+	ImGui::TableHeadersRow();
+	for (usize index = 0u; index < pairs.size(); ++index) {
+		csim::PolicePair const & pair = pairs[index];
+		ImGui::PushID(static_cast<int>(index));
+		ImGui::TableNextRow();
+
+		// -- the pair and its two officers
+		ImGui::TableNextColumn();
+		ImGui::Text("%zu", index + 1u);
+		ImGui::TableNextColumn();
+		impl_app_jobs_officer(app, pair.field, select);
+		ImGui::TableNextColumn();
+		impl_app_jobs_officer(app, pair.desk, select);
+
+		// -- the case they work, if any
+		ImGui::TableNextColumn();
+		srat::slice<csim::PoliceCase const> const cases = csim::police_cases();
+		auto const found = std::ranges::find(
+			cases,
+			pair.caseId,
+			&csim::PoliceCase::id
+		);
+		if (pair.caseId == csim::skPoliceNone || found == cases.end()) {
+			ImGui::TextDisabled("no case");
+		} else {
+			std::string_view const action = csim::enum_name(found->action);
+			std::string const place { csim::world_site_name(found->site) };
+			ImGui::Text(
+				"case %u, %s: %.*s at %s",
+				found->id,
+				csim::police_case_status_name(found->status),
+				static_cast<int>(action.size()),
+				action.data(),
+				place.c_str()
+			);
+			ImGui::TextDisabled(
+				"%zu suspects, %zu leads open, %zu statements",
+				found->suspects.size(),
+				found->leads.size(),
+				found->statements.size()
+			);
+		}
+		ImGui::PopID();
+	}
+	ImGui::EndTable();
+}
+
 static
 auto impl_app_panel_jobs(csim::App & app) -> void
 {
@@ -3664,6 +3764,84 @@ auto impl_app_panel_jobs(csim::App & app) -> void
 			ImGui::TreePop();
 		}
 		ImGui::PopID();
+	}
+	impl_app_jobs_police(app, select);
+	if (select) { app.selected = select; }
+	ImGui::End();
+}
+
+// what the people panel is searching for
+static
+auto impl_app_people_query() -> srat::array<char, 64> &
+{
+	static srat::array<char, 64> sQuery {};
+	return sQuery;
+}
+
+// most people listed at once
+static constexpr usize skImplAppPeopleListedMost = 200u;
+
+// lists everyone whose name has the text typed in, any case
+static
+auto impl_app_panel_people(csim::App & app) -> void
+{
+	if (!ImGui::Begin("People")) {
+		ImGui::End();
+		return;
+	}
+
+	// -- what to look for
+	srat::array<char, 64> & query = impl_app_people_query();
+	ImGui::TextUnformatted("name");
+	ImGui::SetNextItemWidth(-1.0f);
+	ImGui::InputText("##people-name", query.ptr(), query.size());
+	auto const lower = [](std::string text) {
+		for (char & c : text) {
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		}
+		return text;
+	};
+	std::string const wanted = lower(query.ptr());
+
+	// -- everyone it matches, by name
+	struct Match { std::string name; entt::entity who; };
+	std::vector<Match> matches {};
+	auto const named = app.registry.view<csim::CharacterComponentName const>();
+	for (auto const [character, name] : named.each()) {
+		std::string const text = csim::character_name_text(name.value);
+		if (!wanted.empty() && !lower(text).contains(wanted)) { continue; }
+		matches.emplace_back(Match { .name = text, .who = character });
+	}
+	std::ranges::sort(matches, {}, &Match::name);
+	ImGui::Text("%zu people", matches.size());
+
+	// -- each with where they are, and where they work
+	std::optional<entt::entity> select;
+	usize const listed = std::min(matches.size(), skImplAppPeopleListedMost);
+	for (usize index = 0u; index < listed; ++index) {
+		entt::entity const who = matches[index].who;
+		ImGui::PushID(static_cast<int>(entt::to_integral(who)));
+		impl_app_entity_button(app, who, select);
+		auto const * const position = (
+			app.registry.try_get<csim::CharacterComponentPosition>(who)
+		);
+		std::optional<csim::WorldSite> const site = (
+			position ? csim::world_site_at(position->value) : std::nullopt
+		);
+		auto const * const job = (
+			app.registry.try_get<csim::CharacterComponentJob>(who)
+		);
+		ImGui::SameLine();
+		ImGui::TextDisabled(
+			"%s%s%s",
+			site ? std::string { csim::world_site_name(*site) }.c_str() : "out",
+			job ? ", works at " : "",
+			job ? std::string { csim::workplace_name(job->workplace) }.c_str() : ""
+		);
+		ImGui::PopID();
+	}
+	if (matches.size() > listed) {
+		ImGui::TextDisabled("and %zu more", matches.size() - listed);
 	}
 	if (select) { app.selected = select; }
 	ImGui::End();
@@ -8707,6 +8885,7 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_layers(app);
 	impl_app_panel_workplaces(app);
 	impl_app_panel_jobs(app);
+	impl_app_panel_people(app);
 	impl_app_panel_stats(app);
 	impl_app_panel_play(app);
 	impl_app_panel_graphics(app);

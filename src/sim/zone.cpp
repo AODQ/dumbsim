@@ -93,6 +93,15 @@ auto csim::tile_passable(Tile const & tile) -> bool
 	return false;
 }
 
+auto csim::tile_material_indoor(TileMaterial const material) -> bool
+{
+	return (
+		material == TileMaterial::Wood
+		|| material == TileMaterial::Carpet
+		|| material == TileMaterial::Tiles
+	);
+}
+
 auto csim::tile_road(Tile const & tile) -> bool
 {
 	return (

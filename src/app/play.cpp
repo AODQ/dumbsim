@@ -41,6 +41,11 @@ auto impl_play_color(csim::TileMaterial const material) -> f32v3
 		case csim::TileMaterial::Soil: return { 0.45f, 0.33f, 0.21f };
 		case csim::TileMaterial::Water: return { 0.25f, 0.45f, 0.75f };
 		case csim::TileMaterial::Parking: return { 0.30f, 0.30f, 0.32f };
+		case csim::TileMaterial::Plaster: return { 0.86f, 0.82f, 0.72f };
+		case csim::TileMaterial::Stone: return { 0.62f, 0.62f, 0.58f };
+		case csim::TileMaterial::Steel: return { 0.45f, 0.53f, 0.63f };
+		case csim::TileMaterial::Carpet: return { 0.40f, 0.42f, 0.58f };
+		case csim::TileMaterial::Tiles: return { 0.74f, 0.78f, 0.76f };
 	}
 	return { 1.0f, 0.0f, 1.0f };
 }
@@ -108,7 +113,7 @@ auto impl_play_class(
 			return ImplPlayClass::Wall;
 		case csim::TileKind::Floor:
 			return (
-				tile.material == csim::TileMaterial::Wood
+				csim::tile_material_indoor(tile.material)
 				? ImplPlayClass::Indoor
 				: ImplPlayClass::Outdoor
 			);
@@ -249,6 +254,44 @@ auto impl_play_walled(
 	return false;
 }
 
+// returns the color of a roof over a room floored with the material
+static
+auto impl_play_roof_color(csim::TileMaterial const material) -> f32v3
+{
+	switch (material) {
+		// -- clay tiles over homes and taverns
+		case csim::TileMaterial::Wood: return { 0.55f, 0.27f, 0.20f };
+		// -- slate over offices and hotels
+		case csim::TileMaterial::Carpet: return { 0.28f, 0.31f, 0.38f };
+		// -- green copper over shops
+		case csim::TileMaterial::Tiles: return { 0.30f, 0.48f, 0.42f };
+		default: break;
+	}
+	return { 0.36f, 0.22f, 0.20f };
+}
+
+// returns the floor of the room under a roof tile: the tile's own, or for a
+//   wall, that of a room beside it
+static
+auto impl_play_roof_floor(
+	csim::Zone const zone,
+	i32v2 const local
+) -> csim::TileMaterial
+{
+	csim::TileMaterial const own = csim::zone_tile(zone, local).material;
+	if (csim::tile_material_indoor(own)) { return own; }
+	srat::array<i32v2, 4> const steps {{
+		{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+	}};
+	for (i32v2 const step : steps) {
+		i32v2 const beside = local + step;
+		if (!csim::zone_contains(zone, beside)) { continue; }
+		csim::TileMaterial const floor = csim::zone_tile(zone, beside).material;
+		if (csim::tile_material_indoor(floor)) { return floor; }
+	}
+	return own;
+}
+
 // adds an opaque roof over each room tile that has no floor above it
 static
 auto impl_play_roofs(
@@ -262,7 +305,6 @@ auto impl_play_roofs(
 	i32v2 const origin = csim::zone_world_origin(zone);
 	f32 const size = csim::skTileSizeMeters;
 	f32 const base = static_cast<f32>(level + 1) * skImplPlayLevelHeight;
-	f32v3 const color { 0.36f, 0.22f, 0.20f };
 	for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
 		for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
 			i32v2 const local { x, y };
@@ -275,6 +317,9 @@ auto impl_play_roofs(
 			if (!room) { continue; }
 			i32v2 const world { origin.x + x, origin.y + y };
 			if (impl_play_covered(zones, level + 1, world)) { continue; }
+			f32v3 const color = (
+				impl_play_roof_color(impl_play_roof_floor(zone, local))
+			);
 			f32 const px = static_cast<f32>(world.x) * size;
 			f32 const pz = static_cast<f32>(world.y) * size;
 			out.push_back(

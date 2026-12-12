@@ -1041,6 +1041,91 @@ auto impl_city_template_residential_tower(
 }
 
 // -----------------------------------------------------------------------------
+// -- palettes
+// -----------------------------------------------------------------------------
+
+// what a building's walls and floors are made of
+struct ImplCityPalette {
+	csim::TileMaterial wall;
+	csim::TileMaterial floor;
+};
+
+// returns what the building is made of, from what it is for, with homes
+//   varying from one to the next by how wealthy their street is
+static
+auto impl_city_palette(csim::CityTemplateInfo const & info) -> ImplCityPalette
+{
+	using csim::CityUse;
+	using M = csim::TileMaterial;
+	csim::SampleStream stream = (
+		impl_city_stream(info, csim::hash_tag("city-palette"))
+	);
+	auto const pick = [&](std::initializer_list<M> const choices) {
+		u32 const at = stream.nextU32Range(
+			0u,
+			static_cast<u32>(choices.size())
+		);
+		return *(choices.begin() + at);
+	};
+	u32 const wealth = info.lot->wealth;
+	switch (info.use) {
+		case CityUse::House: {
+			M const wall = (
+				wealth >= 680u ? pick({ M::Plaster, M::Stone })
+				: wealth >= 330u ? pick({ M::Brick, M::Plaster, M::Wood })
+				: pick({ M::Brick, M::Wood })
+			);
+			return { wall, pick({ M::Wood, M::Carpet, M::Tiles }) };
+		}
+		case CityUse::Farm: return { M::Wood, M::Wood };
+		case CityUse::Apartments: {
+			M const wall = pick({ M::Brick, M::Plaster });
+			return { wall, pick({ M::Wood, M::Carpet }) };
+		}
+		case CityUse::ResidentialTower:
+			return { pick({ M::Steel, M::Plaster }), M::Carpet };
+		case CityUse::Office:
+		case CityUse::OfficeTower:
+			return { M::Steel, M::Carpet };
+		case CityUse::Hotel: return { M::Plaster, M::Carpet };
+		case CityUse::ParcelDepot:
+		case CityUse::Warehouse:
+			return { M::Steel, M::Tiles };
+		case CityUse::CornerStore:
+		case CityUse::Supermarket:
+		case CityUse::StripMall:
+			return { M::Plaster, M::Tiles };
+		case CityUse::Mall: return { M::Stone, M::Tiles };
+		case CityUse::Tavern: return { M::Brick, M::Wood };
+		case CityUse::Cafe: return { M::Plaster, M::Tiles };
+		case CityUse::Restaurant: return { M::Brick, M::Tiles };
+		case CityUse::GamesHall: return { M::Steel, M::Carpet };
+		case CityUse::PoliceStation: return { M::Stone, M::Tiles };
+		case CityUse::Church: return { M::Stone, M::Carpet };
+		default: break;
+	}
+	return { M::Brick, M::Wood };
+}
+
+// remakes the building's brick walls and wooden floors out of the palette
+static
+auto impl_city_palette_apply(
+	csim::CityBuilding & building,
+	ImplCityPalette const & palette
+) -> void
+{
+	auto const recolor = [&](csim::Tile & tile) {
+		if (tile == skImplCityWall) { tile.material = palette.wall; }
+		if (tile == skImplCityWood) { tile.material = palette.floor; }
+	};
+	for (csim::CityPaint & paint : building.ground) { recolor(paint.tile); }
+	for (csim::CityFloor & floor : building.floors) {
+		recolor(floor.fill);
+		for (csim::CityPaint & paint : floor.paints) { recolor(paint.tile); }
+	}
+}
+
+// -----------------------------------------------------------------------------
 // -- city templates
 // -----------------------------------------------------------------------------
 
@@ -1089,6 +1174,7 @@ auto csim::city_template_build(CityTemplateInfo const & info) -> CityBuilding
 		return {};
 	};
 	CityBuilding building = build();
+	impl_city_palette_apply(building, impl_city_palette(info));
 	building.lot = info.lotIndex;
 	building.use = info.use;
 	building.name = info.name;

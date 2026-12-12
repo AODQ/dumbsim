@@ -46,6 +46,16 @@ auto impl_render_cell_material_colors(
 			return { { 90, 150, 220, 255 }, { 20, 40, 80, 255 } };
 		case csim::TileMaterial::Parking:
 			return { { 85, 85, 92, 255 }, { 34, 34, 38, 255 } };
+		case csim::TileMaterial::Plaster:
+			return { { 225, 215, 190, 255 }, { 86, 80, 68, 255 } };
+		case csim::TileMaterial::Stone:
+			return { { 170, 170, 160, 255 }, { 70, 70, 66, 255 } };
+		case csim::TileMaterial::Steel:
+			return { { 140, 160, 185, 255 }, { 44, 52, 64, 255 } };
+		case csim::TileMaterial::Carpet:
+			return { { 120, 120, 165, 255 }, { 40, 40, 60, 255 } };
+		case csim::TileMaterial::Tiles:
+			return { { 190, 200, 195, 255 }, { 58, 64, 62, 255 } };
 	}
 	return { { 255, 0, 255, 255 }, { 0, 0, 0, 255 } };
 }

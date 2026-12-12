@@ -45,7 +45,18 @@ namespace csim
 		Water,
 		// paving vehicles drive over off the road, such as a parking lot
 		Parking,
+		// walls: smooth render, dressed stone, and steel and glass panels
+		Plaster,
+		Stone,
+		Steel,
+		// floors indoors
+		Carpet,
+		Tiles,
 	};
+
+	// returns true if the material floors a room, rather than the open air
+	[[nodiscard]]
+	auto tile_material_indoor(TileMaterial const material) -> bool;
 
 	// how much of a level's height the tile fills
 	enum struct TileHeight : u8 {
