@@ -20,7 +20,7 @@ struct ImplCommsChannelData {
 	std::vector<csim::CommsMessage> messages;
 };
 
-static constexpr u32 skImplCommsChannelMaxCount = 1u << 14u;
+static constexpr u32 skImplCommsChannelMaxCount = 1u << 16u;
 
 using ImplCommsChannelPool = // (
 	srat::HandlePool<csim::CommsChannel, ImplCommsChannelData>

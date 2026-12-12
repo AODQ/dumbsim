@@ -457,6 +457,7 @@ auto csim::memory_action_effects(
 		case MemoryAction::Friction:
 		case MemoryAction::Upbringing:
 		case MemoryAction::History:
+		case MemoryAction::ContactShared:
 		case MemoryAction::Victory:
 		case MemoryAction::Defeat:
 		case MemoryAction::Theft:

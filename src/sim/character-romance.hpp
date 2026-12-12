@@ -1,5 +1,8 @@
 #pragma once
 
+#include <sim/calendar.hpp>
+#include <sim/memory-persona.hpp>
+
 #include <srat/core-types.hpp>
 
 #include <entt/entity/registry.hpp>
@@ -11,6 +14,8 @@
 
 namespace csim
 {
+	struct CharacterComponentMemory;
+
 	// chemistry is at most this, either way
 	static constexpr i32 skCharacterChemistryMax = 40;
 
@@ -33,4 +38,20 @@ namespace csim
 		entt::entity const from,
 		entt::entity const to
 	) -> i32;
+
+	struct CharacterRomanceMeetInfo {
+		entt::registry const & registry;
+		entt::entity character;
+		entt::entity other;
+		// whoever the character takes the other to be
+		MemoryPersona persona;
+		CalendarTimestamp timestamp;
+	};
+
+	// lets the character feel the chemistry it has with someone it meets for
+	//   the first time, which its attraction to them settles back to
+	auto character_romance_meet(
+		CharacterRomanceMeetInfo const & meetInfo,
+		CharacterComponentMemory & memory
+	) -> void;
 }

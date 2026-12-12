@@ -1,6 +1,7 @@
 #include <sim/character-romance.hpp>
 
 #include <sim/character-appearance.hpp>
+#include <sim/character-memory.hpp>
 #include <sim/person.hpp>
 #include <sim/sampler.hpp>
 
@@ -83,5 +84,50 @@ auto csim::character_chemistry(
 			-skCharacterChemistryMax,
 			skCharacterChemistryMax
 		)
+	);
+}
+
+auto csim::character_romance_meet(
+	CharacterRomanceMeetInfo const & meetInfo,
+	CharacterComponentMemory & memory
+) -> void
+{
+	// -- only someone it could fall for, and only the first time
+	entt::registry const & registry = meetInfo.registry;
+	bool const possible = character_romance_possible(
+		registry,
+		meetInfo.character,
+		meetInfo.other
+	);
+	if (!possible) { return; }
+	MemoryTieTable & ties = memory.tiesMut();
+	bool const known = ties.find(
+		skMemoryPersonaSelf,
+		meetInfo.persona,
+		MemoryTieKind::Attraction
+	).has_value();
+	if (known) { return; }
+
+	// -- however much there is between them
+	i32 const chemistry = (
+		character_chemistry(registry, meetInfo.character, meetInfo.other)
+	);
+	ties.restAssign(
+		skMemoryPersonaSelf,
+		meetInfo.persona,
+		MemoryTieKind::Attraction,
+		chemistry
+	);
+	if (chemistry == 0) { return; }
+	ties.change(
+		skMemoryPersonaSelf,
+		meetInfo.persona,
+		MemoryTieKind::Attraction,
+		MemoryTieReason {
+			.action = MemoryAction::Impression,
+			.change = static_cast<i8>(chemistry),
+			.source = skMemoryPersonaSelf,
+			.timestamp = meetInfo.timestamp,
+		}
 	);
 }

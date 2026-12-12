@@ -164,6 +164,7 @@ auto csim::render_memory_action_text(
 		case MemoryAction::Friction: return "annoyed";
 		case MemoryAction::Upbringing: return "was raised with";
 		case MemoryAction::History: return "has a history with";
+		case MemoryAction::ContactShared: return "swapped numbers with";
 		case MemoryAction::Drunk: return "was completely wasted";
 		case MemoryAction::PassedOut: return "passed out drunk";
 		case MemoryAction::Stare: return "stared at";
@@ -328,6 +329,8 @@ auto csim::render_memory_question_text(
 					"when is {} usually out?",
 					impl_memory_report_actor_text(actor, 0u)
 				);
+			case MemoryTopic::Contact:
+				return "can I get your number?";
 			case MemoryTopic::Whereabouts:
 				if (!about) { return "where were you at " + when + "?"; }
 				return std::format(
@@ -336,6 +339,12 @@ auto csim::render_memory_question_text(
 					when
 				);
 		}
+	}
+
+	// -- giving a way to message, or not
+	if (question.topic == MemoryTopic::Contact) {
+		bool const given = question.answer == CommunicationAnswer::Told;
+		return given ? "sure, here you go" : "I'd rather not";
 	}
 
 	// -- not answering
@@ -411,6 +420,7 @@ auto csim::render_memory_reason_text(
 		case MemoryAction::Friction: text = "got on nerves"; break;
 		case MemoryAction::Upbringing: text = "raised that way"; break;
 		case MemoryAction::History: text = "way back"; break;
+		case MemoryAction::ContactShared: text = "swapped numbers"; break;
 		case MemoryAction::Drunk: text = "was wasted"; break;
 		case MemoryAction::PassedOut: text = "passed out"; break;
 		case MemoryAction::Stare: text = "kept staring"; break;

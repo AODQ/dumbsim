@@ -16,6 +16,7 @@
 #include <sim/character-agenda.hpp>
 #include <sim/character-argument.hpp>
 #include <sim/character-appearance.hpp>
+#include <sim/character-contacts.hpp>
 #include <sim/person.hpp>
 #include <sim/character-name.hpp>
 #include <sim/character-household.hpp>
@@ -4538,6 +4539,28 @@ auto impl_app_panel_character(csim::App & app) -> void
 				: impl_app_character_label(app, entity)
 			);
 			ImGui::Text("%s %s", kind.c_str(), name.c_str());
+		}
+	}
+
+	// -- who it can message directly
+	auto const * const contacts = (
+		registry.try_get<csim::CharacterComponentContacts>(character)
+	);
+	if (contacts && !contacts->list.empty()) {
+		std::string const label = (
+			std::format("contacts ({})###contacts", contacts->list.size())
+		);
+		if (ImGui::TreeNode(label.c_str())) {
+			for (csim::CharacterContact const & contact : contacts->list) {
+				usize const messages = (
+					csim::comms_channel_messages(contact.channel).size()
+				);
+				std::string const who = (
+					impl_app_character_label(app, contact.who)
+				);
+				ImGui::Text("%s  (%zu messages)", who.c_str(), messages);
+			}
+			ImGui::TreePop();
 		}
 	}
 

@@ -1,5 +1,6 @@
 #include <sim/character-conversation.hpp>
 
+#include <sim/character-contacts.hpp>
 #include <sim/character-mood.hpp>
 #include <sim/character-crime.hpp>
 #include <sim/character-cult.hpp>
@@ -1693,7 +1694,8 @@ auto csim::characters_conversation_schedule_add(
 	);
 
 	// -- turn
-	srat::array<ScheduleSection, 19> const turnSections {{
+	srat::array<ScheduleSection, 20> const turnSections {{
+		schedule_section_read<CharacterComponentContacts>(),
 		schedule_section_read<Crime>(),
 		schedule_section_read<CharacterComponentWitness>(),
 		schedule_section_read<CharacterComponentInvestigation>(),

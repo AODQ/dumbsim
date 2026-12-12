@@ -15,6 +15,8 @@
 //   their grown children at home, siblings, friends and enemies about town,
 //   people seeing each other, exes, and the odd affair
 //
+// family, friends and lovers have each other's contact
+//
 // everyone involved gets feelings to match, and believes what it would know of
 //   it: households know their own, friends know each other's romances, and an
 //   affair is known to the two of them and perhaps one confidant

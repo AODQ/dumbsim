@@ -38,6 +38,8 @@ namespace csim
 		Upbringing,
 		// how it has been between people since before anything is remembered
 		History,
+		// giving someone a way to message directly
+		ContactShared,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing

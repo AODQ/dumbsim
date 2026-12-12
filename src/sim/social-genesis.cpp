@@ -2,6 +2,7 @@
 
 #include <sim/bond.hpp>
 #include <sim/character-appearance.hpp>
+#include <sim/character-contacts.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-name.hpp>
 #include <sim/character-personality.hpp>
@@ -1101,6 +1102,68 @@ auto impl_genesis_beliefs(ImplGenesis & genesis) -> void
 }
 
 // -----------------------------------------------------------------------------
+// -- impl contacts
+// -----------------------------------------------------------------------------
+
+// chance of still having an ex's contact, once it was serious
+static constexpr f32 skImplGenesisExContactChance = 0.5f;
+
+// returns true if the two would have each other's contact
+[[nodiscard]]
+static
+auto impl_genesis_in_touch(
+	csim::Bond const & bond,
+	csim::SampleStream & stream
+) -> bool
+{
+	switch (bond.kind) {
+		case csim::BondKind::Parent:
+		case csim::BondKind::Sibling:
+		case csim::BondKind::Friend:
+			return true;
+		case csim::BondKind::Rival:
+			return false;
+		case csim::BondKind::Romance:
+			break;
+	}
+	if (csim::romance_stage_current(bond.stage)) { return true; }
+	return (
+		csim::romance_stage_committed(bond.peak)
+		&& stream.nextChance(skImplGenesisExContactChance)
+	);
+}
+
+// gives everyone the contacts of family, friends and lovers
+static
+auto impl_genesis_contacts(ImplGenesis & genesis) -> void
+{
+	entt::registry & registry = genesis.info.registry;
+	for (usize index = 0u; index < genesis.made.size(); ++index) {
+		ImplGenesisMade const made = genesis.made[index];
+		entt::entity const a = genesis.people[made.a].entity;
+		entt::entity const b = genesis.people[made.b].entity;
+		bool const both = (
+			registry.all_of<csim::CharacterComponentContacts>(a)
+			&& registry.all_of<csim::CharacterComponentContacts>(b)
+		);
+		if (!both) { continue; }
+		std::optional<csim::Bond> const bond = csim::bond_find(
+			genesis.people[made.a].person,
+			genesis.people[made.b].person,
+			made.kind
+		);
+		if (!bond) { continue; }
+		csim::SampleStream stream = impl_genesis_stream(
+			genesis,
+			csim::hash_tag("social-genesis-contacts"),
+			index
+		);
+		if (!impl_genesis_in_touch(*bond, stream)) { continue; }
+		csim::character_contacts_add(registry, a, b, genesis.info.timestamp);
+	}
+}
+
+// -----------------------------------------------------------------------------
 // -- social genesis
 // -----------------------------------------------------------------------------
 
@@ -1156,4 +1219,5 @@ auto csim::social_genesis(SocialGenesisInfo const & genesisInfo) -> void
 	impl_genesis_affairs(genesis);
 	impl_genesis_feelings_apply(genesis);
 	impl_genesis_beliefs(genesis);
+	impl_genesis_contacts(genesis);
 }

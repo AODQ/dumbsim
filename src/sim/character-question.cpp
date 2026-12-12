@@ -1,6 +1,7 @@
 #include <sim/character-question.hpp>
 
 #include <sim/character-mood.hpp>
+#include <sim/character-contacts.hpp>
 #include <sim/character-crime.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-name.hpp>
@@ -101,6 +102,7 @@ auto impl_question_private(csim::MemoryTopic const topic) -> i32
 		case csim::MemoryTopic::Prowler: return 0;
 		case csim::MemoryTopic::Address: return 25;
 		case csim::MemoryTopic::Schedule: return 35;
+		case csim::MemoryTopic::Contact: return 30;
 	}
 	return 0;
 }
@@ -367,6 +369,17 @@ auto csim::character_question_pick(
 		);
 	}
 
+	// -- or a way to message someone it likes
+	entt::entity const wanted = character_contact_ask_pick(pickInfo);
+	if (wanted != entt::null) {
+		return ask(
+			wanted,
+			MemoryTopic::Contact,
+			skMemoryPersonaSentinel,
+			pickInfo.timestamp
+		);
+	}
+
 	// -- or getting to know someone
 	f32 const outspoken = static_cast<f32>(personality.outspokenness) / 50.0f;
 	if (!stream.nextChance(skImplQuestionChance * outspoken)) {
@@ -579,6 +592,17 @@ auto csim::character_question_answer(
 	);
 	if (!memory) { return content; }
 	MemoryTopic const topic = question.content.question.topic;
+
+	// -- a way to message it, to those it doesn't mind hearing from
+	if (topic == MemoryTopic::Contact) {
+		bool const willing = (
+			character_contact_willing(registry, character, question.asker)
+		);
+		content.question.answer = (
+			willing ? CommunicationAnswer::Told : CommunicationAnswer::Refused
+		);
+		return content;
+	}
 	bool const open = (
 		character_question_open(registry, character, question.asker, topic, true)
 	);
@@ -593,6 +617,7 @@ auto csim::character_question_answer(
 	if (topic != MemoryTopic::Whereabouts && !open) { return content; }
 	switch (topic) {
 		case MemoryTopic::Whereabouts: break;
+		case MemoryTopic::Contact: return content;
 		// told as gossip instead, if there is any
 		case MemoryTopic::Prowler:
 		case MemoryTopic::Address:
@@ -901,6 +926,9 @@ auto csim::character_question_hear(
 	SpeechAction const & action = hearInfo.action;
 	if (character_crime_topic(action.content.question.topic)) { return; }
 	CommunicationQuestion const & question = action.content.question;
+
+	// -- swapping contacts is taken in by the exchange instead
+	if (question.topic == MemoryTopic::Contact) { return; }
 	bool const asker = action.addressee == hearInfo.listener;
 
 	// -- not being told
