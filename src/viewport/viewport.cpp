@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -334,6 +335,8 @@ static constexpr usize skImplViewportPrintMax = 600u;
 static constexpr f32 skImplViewportWetDefault = 0.3f;
 // how far the outline of a person stands off their body
 static constexpr f32 skImplViewportOutline = 0.03f;
+// people stand a little above the floor so their feet do not z fight with it
+static constexpr f32 skImplViewportActorLift = 0.012f;
 // how opaque a window pane is
 static constexpr f32 skImplViewportGlassAlpha = 0.28f;
 // side of the square shadow map in texels
@@ -490,7 +493,15 @@ struct ImplViewportPass {
 	f32v2 selfAt;
 };
 
+static constexpr u32 skImplViewportLowerLeft = 0x8CA1u;
+static constexpr u32 skImplViewportZeroToOne = 0x935Fu;
+static constexpr u32 skImplViewportMinusOneToOne = 0x935Eu;
+using ImplViewportClipControl = void (*)(u32 const, u32 const);
+
 struct csim::Viewport {
+	// depth runs from 1 at the near plane to 0, when the GPU can do it
+	bool reverseZ;
+	ImplViewportClipControl clipControl;
 	// -- camera
 	f32v3 target;
 	// turn around the up axis, in radians
@@ -873,7 +884,9 @@ auto impl_viewport_actor(
 		: actor.color
 	);
 	f32 const half = skImplViewportActorWidth * 0.5f;
-	f32v3 const feet = actor.position;
+	f32v3 const feet = (
+		actor.position + f32v3 { 0.0f, skImplViewportActorLift, 0.0f }
+	);
 	f32 const body = skImplViewportActorBody;
 	f32 const head = skImplViewportActorHead;
 	impl_viewport_box(
@@ -974,7 +987,7 @@ auto impl_viewport_resize(
 	);
 	glBindRenderbuffer(GL_RENDERBUFFER, target.msDepth);
 	glRenderbufferStorageMultisample(
-		GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24, size.x, size.y
+		GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT32F, size.x, size.y
 	);
 	glBindTexture(GL_TEXTURE_2D, target.colorTexture);
 	glTexImage2D(
@@ -983,7 +996,7 @@ auto impl_viewport_resize(
 	);
 	glBindRenderbuffer(GL_RENDERBUFFER, target.depthBuffer);
 	glRenderbufferStorage(
-		GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, size.x, size.y
+		GL_RENDERBUFFER, GL_DEPTH_COMPONENT32F, size.x, size.y
 	);
 }
 
@@ -1054,9 +1067,18 @@ auto impl_viewport_camera(
 	f32v3 const right = f32v3_normalize(f32v3_cross(forward, up));
 	f32v2 const half { viewport.zoom * aspect, viewport.zoom };
 	f32m44 const view = f32m44_lookat(eye, viewport.target, up);
-	f32m44 const proj = (
-		f32m44_ortho(half, 1.0f, skImplViewportClipFar)
-	);
+	f32m44 ortho = f32m44_ortho(half, 1.0f, skImplViewportClipFar);
+	if (viewport.reverseZ) {
+		// depth from -1 .. 1 to 1 .. 0
+		f32m44 const flip {
+			1.0f, 0.0f, 0.0f, 0.0f,
+			0.0f, 1.0f, 0.0f, 0.0f,
+			0.0f, 0.0f, -0.5f, 0.0f,
+			0.0f, 0.0f, 0.5f, 1.0f,
+		};
+		ortho = flip * ortho;
+	}
+	f32m44 const proj = ortho;
 	return {
 		.eye = eye,
 		.forward = forward,
@@ -1282,6 +1304,8 @@ auto impl_viewport_draw_shadow(
 	glBindFramebuffer(GL_FRAMEBUFFER, viewport.shadowFbo);
 	glViewport(0, 0, viewport.shadowSize, viewport.shadowSize);
 	glUseProgram(viewport.depthProgram);
+	glClearDepth(1.0);
+	glDepthFunc(GL_LESS);
 	impl_viewport_uniform_cut(pass, viewport.depthProgram);
 	// what the camera cuts away is not cut from the shadows, they would move
 	//   with the view
@@ -1319,6 +1343,8 @@ auto impl_viewport_draw_scene(
 	);
 	glViewport(0, 0, target.size.x, target.size.y);
 	glClearColor(sky.x, sky.y, sky.z, 1.0f);
+	glClearDepth(viewport.reverseZ ? 0.0 : 1.0);
+	glDepthFunc(viewport.reverseZ ? GL_GEQUAL : GL_LEQUAL);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 	// -- the sky, which is not in the depth buffer
@@ -1430,7 +1456,7 @@ auto impl_viewport_draw_scene(
 	//   only passes where the world is in front of them
 	if (pass.silhouette) {
 		glUniform1i(glGetUniformLocation(program, "uSilhouette"), 1);
-		glDepthFunc(GL_GREATER);
+		glDepthFunc(viewport.reverseZ ? GL_LESS : GL_GREATER);
 		glDepthMask(GL_FALSE);
 		glEnable(GL_CULL_FACE);
 		glCullFace(GL_BACK);
@@ -1440,7 +1466,7 @@ auto impl_viewport_draw_scene(
 		glDisable(GL_BLEND);
 		glDisable(GL_CULL_FACE);
 		glDepthMask(GL_TRUE);
-		glDepthFunc(GL_LESS);
+		glDepthFunc(viewport.reverseZ ? GL_GEQUAL : GL_LEQUAL);
 		glUniform1i(glGetUniformLocation(program, "uSilhouette"), 0);
 	}
 
@@ -1593,10 +1619,25 @@ auto impl_viewport_draw(
 			pass.cascaded ? reach / skImplViewportCascadeReach[0] : 1.0f
 		);
 	}
+	if (viewport.reverseZ) {
+		viewport.clipControl(
+			skImplViewportLowerLeft, skImplViewportMinusOneToOne
+		);
+	}
 	if (viewport.shadowOn) {
 		impl_viewport_draw_shadow(viewport, pass, cascades);
 	}
+	if (viewport.reverseZ) {
+		viewport.clipControl(
+			skImplViewportLowerLeft, skImplViewportZeroToOne
+		);
+	}
 	impl_viewport_draw_scene(viewport, target, pass, cascades, light);
+	if (viewport.reverseZ) {
+		viewport.clipControl(
+			skImplViewportLowerLeft, skImplViewportMinusOneToOne
+		);
+	}
 	if (viewport.samples > 1) {
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, target.msFbo);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.colorFbo);
@@ -2178,6 +2219,19 @@ auto csim::viewport_create(ViewportLoader const loader) -> Viewport *
 		return nullptr;
 	}
 	Viewport * const viewport = new Viewport {};
+	viewport->clipControl = reinterpret_cast<ImplViewportClipControl>(
+		loader("glClipControl")
+	);
+	i32 extensions = 0;
+	glGetIntegerv(GL_NUM_EXTENSIONS, &extensions);
+	for (i32 at = 0; at < extensions; ++at) {
+		char const * const name = reinterpret_cast<char const *>(
+			glGetStringi(GL_EXTENSIONS, static_cast<u32>(at))
+		);
+		if (std::string_view(name) == "GL_ARB_clip_control") {
+			viewport->reverseZ = viewport->clipControl != nullptr;
+		}
+	}
 	viewport->levelHeight = 1.0f;
 	viewport->yaw = 0.7853982f;
 	viewport->pitch = skImplViewportPitch;
@@ -2454,7 +2508,9 @@ auto impl_viewport_outlines_set(
 		) {
 			color = { 0.25f, 0.95f, 0.4f };
 		}
-		f32v3 const feet = actor.position;
+		f32v3 const feet = (
+			actor.position + f32v3 { 0.0f, skImplViewportActorLift, 0.0f }
+		);
 		f32 const body = skImplViewportActorBody;
 		f32 const head = skImplViewportActorHead;
 		impl_viewport_box(
@@ -2713,11 +2769,22 @@ auto impl_viewport_perspective(
 	f32 const fovY,
 	f32 const aspect,
 	f32 const nearPlane,
-	f32 const farPlane
+	f32 const farPlane,
+	bool const reversed
 ) -> f32m44
 {
 	f32 const f = 1.0f / std::tan(fovY * 0.5f);
 	f32 const d = farPlane - nearPlane;
+	// with a depth of 0 to 1 the near plane is 1 and the far one 0, where
+	//   floating point depth has the most precision far away
+	if (reversed) {
+		return f32m44 {
+			f / aspect, 0.0f, 0.0f, 0.0f,
+			0.0f, f, 0.0f, 0.0f,
+			0.0f, 0.0f, nearPlane / d, -1.0f,
+			0.0f, 0.0f, nearPlane * farPlane / d, 0.0f,
+		};
+	}
 	return f32m44 {
 		f / aspect, 0.0f, 0.0f, 0.0f,
 		0.0f, f, 0.0f, 0.0f,
@@ -2779,7 +2846,8 @@ auto impl_viewport_pass_first(
 	f32v3 const right = f32v3_normalize(f32v3_cross(forward, up));
 	f32 const fovY = viewport.fov * (std::numbers::pi_v<f32> / 180.0f);
 	f32m44 const proj = impl_viewport_perspective(
-		fovY, aspect, skImplViewportNear, skImplViewportClipFar
+		fovY, aspect, skImplViewportNear, skImplViewportClipFar,
+		viewport.reverseZ
 	);
 	f32m44 const view44 = f32m44_lookat(eye, eye + forward, up);
 	ImplViewportCamera const camera {
