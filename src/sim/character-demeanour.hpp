@@ -39,6 +39,8 @@ namespace csim
 		// about to break in somewhere, or looking in
 		Sneaking,
 		Fleeing,
+		// standing in someone else's yard
+		Trespassing,
 	};
 
 	struct CharacterDemeanour {

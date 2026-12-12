@@ -13,6 +13,7 @@
 #include <sim/character-household.hpp>
 #include <sim/character-inventory.hpp>
 #include <sim/character-routine.hpp>
+#include <sim/address.hpp>
 #include <sim/delivery.hpp>
 #include <sim/door.hpp>
 #include <sim/parcel.hpp>
@@ -4875,6 +4876,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	}
 	zone_destroy(data.zone);
 	if (data.cityPlan) { city_plan_destroy(*data.cityPlan); }
+	addresses_clear();
 
 	// -- conversations left running
 	srat::slice<Conversation const> const activeSlice = conversations_active();

@@ -44,6 +44,8 @@ auto impl_render_cell_material_colors(
 			return { { 140, 105, 70, 255 }, { 50, 36, 24, 255 } };
 		case csim::TileMaterial::Water:
 			return { { 90, 150, 220, 255 }, { 20, 40, 80, 255 } };
+		case csim::TileMaterial::Parking:
+			return { { 85, 85, 92, 255 }, { 34, 34, 38, 255 } };
 	}
 	return { { 255, 0, 255, 255 }, { 0, 0, 0, 255 } };
 }

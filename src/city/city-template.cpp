@@ -196,7 +196,7 @@ auto impl_city_driveway(
 		building,
 		csim::skCityFloorGround,
 		{ { x, -info.sidewalk }, { x + width - 1, -1 } },
-		skImplCityAsphalt
+		skImplCityParking
 	);
 }
 
@@ -206,7 +206,7 @@ auto impl_city_parking(
 ) -> void
 {
 	// -- asphalt, with wheel stops at the back of each stall
-	impl_city_paint(building, csim::skCityFloorGround, bounds, skImplCityAsphalt);
+	impl_city_paint(building, csim::skCityFloorGround, bounds, skImplCityParking);
 	i32 const stall = 3;
 	for (i32 x = bounds.min.x + 1; x + stall - 1 < bounds.max.x; x += stall) {
 		impl_city_dot(
@@ -649,7 +649,12 @@ auto impl_city_slab(
 				impl_city_paint(building, floor, box(left, top, left, bottom), skImplCityWall);
 				impl_city_dot(building, floor, at(left + 2, wall), skImplCityDoor);
 				i32bbox2 const room = box(left + 1, top, left + pitch - 1, bottom);
-				std::string const name = std::format("{} {}{:02}", slab.name, level, column * 2 + (near ? 1 : 2));
+				i32 const unit = column * 2 + (near ? 1 : 2);
+				std::string const name = (
+					slab.roomsOf || info.address.empty()
+					? std::format("{} {}{:02}", slab.name, level, unit)
+					: std::format("flat {}{:02}, {}", level, unit, info.address)
+				);
 				if (slab.roomsOf) {
 					impl_city_area(building, floor, room, name, csim::WorldSiteAreaRole::Bedroom, *slab.roomsOf);
 					continue;

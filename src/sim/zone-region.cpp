@@ -17,7 +17,7 @@ struct ImplZoneRegionData {
 	i32bbox2 bounds;
 };
 
-static constexpr u32 skImplZoneRegionMaxCount = 1u << 14u;
+static constexpr u32 skImplZoneRegionMaxCount = 1u << 17u;
 
 // random picks attempted before scanning every tile
 static constexpr u32 skImplZoneRegionPickAttempts = 8u;

@@ -129,7 +129,9 @@ static
 auto impl_delivery_drivable(csim::Tile const & tile) -> bool
 {
 	return (
-		csim::tile_road(tile) || tile.material == csim::TileMaterial::Crosswalk
+		csim::tile_road(tile)
+		|| tile.material == csim::TileMaterial::Crosswalk
+		|| tile.material == csim::TileMaterial::Parking
 	);
 }
 

@@ -21,6 +21,8 @@ namespace csim
 		CityLot const * lot;
 		CityUse use;
 		std::string name;
+		// the lot's street and number, such as "12 elm street"
+		std::string address;
 		// tiles of sidewalk between the lot and its road
 		i32 sidewalk;
 		// for churches

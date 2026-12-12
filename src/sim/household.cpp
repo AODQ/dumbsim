@@ -22,7 +22,7 @@ struct ImplHouseholdData {
 	u32 food;
 };
 
-static constexpr u32 skImplHouseholdMaxCount = 1u << 14u;
+static constexpr u32 skImplHouseholdMaxCount = 1u << 15u;
 
 using ImplHouseholdPool = // (
 	srat::HandlePool<csim::Household, ImplHouseholdData>

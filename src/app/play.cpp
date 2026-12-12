@@ -40,6 +40,7 @@ auto impl_play_color(csim::TileMaterial const material) -> f32v3
 		case csim::TileMaterial::Chainlink: return { 0.66f, 0.68f, 0.70f };
 		case csim::TileMaterial::Soil: return { 0.45f, 0.33f, 0.21f };
 		case csim::TileMaterial::Water: return { 0.25f, 0.45f, 0.75f };
+		case csim::TileMaterial::Parking: return { 0.30f, 0.30f, 0.32f };
 	}
 	return { 1.0f, 0.0f, 1.0f };
 }

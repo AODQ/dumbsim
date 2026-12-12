@@ -85,6 +85,7 @@ add_library(
 	crime-sim-core
 	STATIC
 	src/sim/zone.cpp
+	src/sim/address.cpp
 	src/sim/path.cpp
 	src/sim/character.cpp
 	src/sim/executor.cpp
@@ -300,6 +301,7 @@ if(CRIME_SIM_BUILD_APP)
 		src/app/app.cpp
 		src/app/play.cpp
 		src/app/stats.cpp
+		src/app/city-lab.cpp
 	)
 	target_link_libraries(
 		crime-sim

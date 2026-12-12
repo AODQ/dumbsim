@@ -89,6 +89,8 @@ namespace csim
 		std::vector<CityRoad> roads;
 		std::vector<CityBlock> blocks;
 		std::vector<CityCrosswalk> crosswalks;
+		// trees along the avenues' sidewalks
+		std::vector<i32v2> trees;
 	};
 
 	[[nodiscard]]

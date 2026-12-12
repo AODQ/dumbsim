@@ -18,9 +18,10 @@ static constexpr csim::Tile skImplCityConcrete {
 	.material = csim::TileMaterial::Concrete,
 	.height = csim::TileHeight::Flat,
 };
-static constexpr csim::Tile skImplCityAsphalt {
+// paving for vehicles off the road, walked over like a sidewalk
+static constexpr csim::Tile skImplCityParking {
 	.kind = csim::TileKind::Floor,
-	.material = csim::TileMaterial::Asphalt,
+	.material = csim::TileMaterial::Parking,
 	.height = csim::TileHeight::Flat,
 };
 static constexpr csim::Tile skImplCityGrass {

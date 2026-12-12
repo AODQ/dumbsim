@@ -1,6 +1,7 @@
 #include <scenario/scenario-impl.hpp>
 
 #include <city/city-plan.hpp>
+#include <sim/address.hpp>
 #include <sim/sampler.hpp>
 #include <sim/zone-region.hpp>
 #include <sim/zone.hpp>
@@ -58,6 +59,19 @@ auto impl_scenario_city_roads_lay(
 		if (road.laid) { fill(road.asphalt, asphalt); }
 	}
 
+	// -- trees along the avenues
+	for (i32v2 const tree : roads.trees) {
+		csim::zone_tile_set(
+			data.zone,
+			tree,
+			csim::Tile {
+				.kind = csim::TileKind::Wall,
+				.material = csim::TileMaterial::Hedge,
+				.height = csim::TileHeight::Full,
+			}
+		);
+	}
+
 	// -- crosswalks, painted or only where vehicles take turns
 	for (csim::CityCrosswalk const & crosswalk : roads.crosswalks) {
 		if (crosswalk.painted) {
@@ -86,6 +100,7 @@ auto impl_scenario_city_building_create(
 	ImplScenarioData & data,
 	csim::ScenarioCreateInfo const & createInfo,
 	csim::CityBuilding const & building,
+	std::string const & address,
 	std::vector<ImplScenarioCityResidents> & residents
 ) -> void
 {
@@ -142,6 +157,7 @@ auto impl_scenario_city_building_create(
 		csim::WorldSite const created = csim::world_site_create(
 			csim::WorldSiteCreateInfo { .name = site.name.c_str(), .kind = site.kind }
 		);
+		csim::address_set(created, address);
 		data.sites.emplace_back(created);
 		sites.emplace_back(created);
 	}
@@ -415,7 +431,13 @@ auto impl_scenario_city_create(
 	// -- every building, and the people living in them
 	std::vector<ImplScenarioCityResidents> residents {};
 	for (csim::CityBuilding const & building : csim::city_plan_buildings(plan)) {
-		impl_scenario_city_building_create(data, createInfo, building, residents);
+		impl_scenario_city_building_create(
+			data,
+			createInfo,
+			building,
+			csim::city_plan_address_text(plan, building.lot),
+			residents
+		);
 	}
 	if (data.strollSpots.empty()) {
 		data.strollSpots.emplace_back(data.regions.front());

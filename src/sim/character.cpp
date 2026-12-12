@@ -234,6 +234,7 @@ auto csim::character_travel_to_region(
 			.dst = *tile,
 			.scratch = travelInfo.scratch,
 			.doors = door_route_filter(doors),
+			.trespass = travelInfo.trespass,
 		}
 	);
 	if (steps.empty()) {

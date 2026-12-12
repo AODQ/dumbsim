@@ -46,6 +46,9 @@ namespace csim
 	// how much more a step onto the road costs, away from crosswalks
 	static constexpr u32 skPathCostRoadScale = 50u;
 
+	// how much more a step onto someone's lawn costs, unless trespassing
+	static constexpr u32 skPathCostLawnScale = 8u;
+
 	// which doors may be walked through, every one of them when unset
 	struct PathDoorFilter {
 		auto (*open)(
@@ -62,6 +65,8 @@ namespace csim
 		i32v2 dst;
 		PathScratch scratch;
 		PathDoorFilter doors {};
+		// cuts across lawns as if they were anywhere else
+		bool trespass { false };
 	};
 
 	// returns the steps to travel from `src` to `dst` within a single zone
@@ -106,6 +111,8 @@ namespace csim
 		ZonePosition dst;
 		PathScratch scratch;
 		PathDoorFilter doors {};
+		// cuts across lawns as if they were anywhere else
+		bool trespass { false };
 	};
 
 	// returns the steps to travel from `src` to `dst`, crossing zone links

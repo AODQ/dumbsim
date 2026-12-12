@@ -470,6 +470,47 @@ auto impl_city_crosswalks_create(
 	return unique;
 }
 
+// distance between trees along an avenue, and how far they keep from
+//   crossings
+static constexpr i32 skImplCityTreeSpacing = 10;
+static constexpr i32 skImplCityTreeClear = 6;
+
+// returns where trees stand along both sides of every avenue, clear of roads
+//   crossing it
+static
+auto impl_city_trees_plant(
+	std::vector<csim::CityRoad> const & roads
+) -> std::vector<i32v2>
+{
+	std::vector<i32v2> trees {};
+	for (usize index = 0u; index < roads.size(); ++index) {
+		csim::CityRoad const & road = roads[index];
+		if (road.roadClass != csim::CityRoadClass::Avenue) { continue; }
+		for (i32 along = road.from + 4; along <= road.to - 4; along += skImplCityTreeSpacing) {
+			// -- away from crossings
+			bool clear = true;
+			for (csim::CityRoad const & other : roads) {
+				if (!other.laid || other.vertical == road.vertical) { continue; }
+				bool const near = (
+					along >= other.band - skImplCityTreeClear
+					&& along <= other.band + other.width + skImplCityTreeClear
+				);
+				i32 const reachLow = road.vertical ? other.paving.min.x : other.paving.min.y;
+				i32 const reachHigh = road.vertical ? other.paving.max.x : other.paving.max.y;
+				bool const touches = reachLow <= road.band + road.width && reachHigh >= road.band - 1;
+				if (near && touches) { clear = false; }
+			}
+			if (!clear) { continue; }
+
+			// -- a row in from the outer edge of both sidewalks
+			for (i32 const across : { road.band + 1, road.band + road.width - 2 }) {
+				trees.emplace_back(road.vertical ? i32v2 { across, along } : i32v2 { along, across });
+			}
+		}
+	}
+	return trees;
+}
+
 // splits the land with a street, or keeps it as a block once it is the size
 //   its zone wants
 static
@@ -658,6 +699,7 @@ auto csim::city_roads_create(
 	impl_city_roads_join(roads);
 	impl_city_roads_pave(roads);
 	result.crosswalks = impl_city_crosswalks_create(roads, *createInfo.fields);
+	result.trees = impl_city_trees_plant(roads);
 	return result;
 }
 

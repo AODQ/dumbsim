@@ -1,4 +1,5 @@
 #include <app/app.hpp>
+#include <app/city-lab.hpp>
 #include <app/play.hpp>
 
 #include <core/core-enum.hpp>
@@ -15,6 +16,7 @@
 #include <shim/character-idle-region.hpp>
 #include <sim/bond.hpp>
 #include <sim/character-delivery.hpp>
+#include <sim/address.hpp>
 #include <sim/delivery.hpp>
 #include <sim/parcel.hpp>
 #include <sim/calendar.hpp>
@@ -779,7 +781,7 @@ auto impl_app_panel_controls(csim::App & app) -> void
 	std::string const currentName { csim::enum_name(current) };
 	std::optional<csim::ScenarioKind> next;
 	if (ImGui::BeginCombo("##scenario", currentName.c_str())) {
-		srat::array<csim::ScenarioKind, 7> const kinds {{
+		srat::array<csim::ScenarioKind, 9> const kinds {{
 			csim::ScenarioKind::Doorway,
 			csim::ScenarioKind::Eavesdrop,
 			csim::ScenarioKind::Plaza,
@@ -787,6 +789,8 @@ auto impl_app_panel_controls(csim::App & app) -> void
 			csim::ScenarioKind::MediumTown,
 			csim::ScenarioKind::LargeTown,
 			csim::ScenarioKind::HugeTown,
+			csim::ScenarioKind::City,
+			csim::ScenarioKind::Metropolis,
 		}};
 		for (csim::ScenarioKind const kind : kinds) {
 			std::string const name { csim::enum_name(kind) };
@@ -3308,6 +3312,19 @@ auto impl_app_panel_world(csim::App & app) -> void
 			impl_app_text_enum("kind", tileData.kind);
 			impl_app_text_enum("material", tileData.material);
 			impl_app_text_enum("height", tileData.height);
+			std::optional<csim::WorldSite> const site = (
+				csim::world_site_at(*picked)
+			);
+			std::optional<std::string_view> const address = (
+				site ? csim::address_of_site(*site) : std::nullopt
+			);
+			if (address) {
+				ImGui::Text(
+					"%.*s",
+					static_cast<int>(address->size()),
+					address->data()
+				);
+			}
 			ImGui::EndTooltip();
 		}
 		if (ImGui::IsItemClicked()) { app.selected = character; }
@@ -8654,6 +8671,15 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_stats(app);
 	impl_app_panel_play(app);
 	impl_app_panel_graphics(app);
+	std::optional<i32v2> const cityClicked = (
+		csim::app_city_lab_panel(app.scenario)
+	);
+	if (cityClicked) {
+		app.cameraGoToPlace = csim::ZonePosition {
+			.zone = csim::scenario_zone(app.scenario),
+			.position = *cityClicked,
+		};
+	}
 }
 
 auto csim::app_viewport_set(App & app, Viewport * const viewport) -> void

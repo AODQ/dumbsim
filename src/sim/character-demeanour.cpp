@@ -1,11 +1,13 @@
 #include <sim/character-demeanour.hpp>
 
 #include <sim/character-crime.hpp>
+#include <sim/character-household.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-perception.hpp>
 #include <sim/character-watch.hpp>
 #include <sim/character.hpp>
 #include <sim/crime-log.hpp>
+#include <sim/house.hpp>
 
 #include <srat/core-array.hpp>
 
@@ -26,6 +28,46 @@ static constexpr i32 skImplDemeanourClose = 6;
 static constexpr csim::CalendarDuration skImplDemeanourForgotten = (
 	csim::calendar_days(1u)
 );
+
+// how far from a house its yard reaches
+static constexpr i32 skImplDemeanourYardRange = 12;
+
+// returns trespassing when the character stands on a lawn by a house it
+//   doesn't live in, calm otherwise
+static
+auto impl_demeanour_yard(
+	entt::registry const & registry,
+	entt::entity const character
+) -> csim::CharacterDemeanour
+{
+	// -- on a lawn
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	csim::Tile const tile = csim::zone_tile(position.zone, position.position);
+	if (tile.material != csim::TileMaterial::Lawn) { return {}; }
+
+	// -- by somebody else's house
+	csim::House const * const house = (
+		csim::house_door_near(position, skImplDemeanourYardRange)
+	);
+	if (!house) { return {}; }
+	std::optional<csim::Household> const household = (
+		csim::house_household(house->site)
+	);
+	auto const * const own = (
+		registry.try_get<csim::CharacterComponentHousehold>(character)
+	);
+	bool const home = (
+		household && own && own->household.id == household->id
+	);
+	if (home) { return {}; }
+	return csim::CharacterDemeanour {
+		.kind = csim::CharacterDemeanourKind::Trespassing,
+		.subject = entt::null,
+		.site = house->site,
+	};
+}
 
 // -----------------------------------------------------------------------------
 // -- demeanour
@@ -65,7 +107,9 @@ auto csim::character_demeanour(
 	auto const * const follow = (
 		registry.try_get<CharacterComponentFollow>(character)
 	);
-	if (!follow || !registry.valid(follow->target)) { return {}; }
+	if (!follow || !registry.valid(follow->target)) {
+		return impl_demeanour_yard(registry, character);
+	}
 	auto const * const chased = (
 		registry.try_get<CharacterComponentBurglar>(follow->target)
 	);

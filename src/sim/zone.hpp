@@ -43,6 +43,8 @@ namespace csim
 		// tilled ground in a field
 		Soil,
 		Water,
+		// paving vehicles drive over off the road, such as a parking lot
+		Parking,
 	};
 
 	// how much of a level's height the tile fills

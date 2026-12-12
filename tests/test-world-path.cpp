@@ -2,6 +2,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <vector>
 
 static constexpr csim::Tile skTestFloor {
@@ -399,4 +400,51 @@ TEST_CASE("world path [same request gives the same path]") {
 	csim::path_scratch_destroy(scratch);
 	csim::zone_destroy(west);
 	csim::zone_destroy(east);
+}
+
+TEST_CASE("world path [keeps off lawns unless trespassing]") {
+	// arrange
+	// a lawn between two strips of concrete, with a way around it above
+	csim::Zone const zone = test_zone_create({ 0, 0 }, 0, { 9u, 5u });
+	for (i32 y = 1; y <= 4; ++y) {
+		for (i32 x = 1; x <= 7; ++x) {
+			csim::zone_tile_set(
+				zone,
+				{ x, y },
+				csim::Tile {
+					.kind = csim::TileKind::Floor,
+					.material = csim::TileMaterial::Lawn,
+					.height = csim::TileHeight::Flat,
+				}
+			);
+		}
+	}
+	csim::PathScratch const scratch = csim::path_scratch_create();
+	auto const crosses = [&](bool const trespass) {
+		srat::slice<csim::ZonePosition const> const steps = csim::world_path_find(
+			csim::WorldPathFindInfo {
+				.src = { zone, { 0, 3 } },
+				.dst = { zone, { 8, 3 } },
+				.scratch = scratch,
+				.trespass = trespass,
+			}
+		);
+		REQUIRE_FALSE(steps.empty());
+		return std::ranges::any_of(
+			steps,
+			[](csim::ZonePosition const & step) {
+				return (
+					csim::zone_tile(step.zone, step.position).material
+					== csim::TileMaterial::Lawn
+				);
+			}
+		);
+	};
+
+	// check
+	CHECK_FALSE(crosses(false));
+	CHECK(crosses(true));
+
+	csim::path_scratch_destroy(scratch);
+	csim::zone_destroy(zone);
 }

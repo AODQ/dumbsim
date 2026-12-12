@@ -389,6 +389,9 @@ auto csim::characters_agenda_follow(
 						.scratch = path_scratch_worker(worker),
 						.stream = stream,
 						.timestamp = now,
+						.trespass = (
+							entry->purpose == CharacterAgendaPurpose::Flee
+						),
 					}
 				);
 			}

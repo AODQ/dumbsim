@@ -327,6 +327,35 @@ auto impl_city_homes_empty(ImplCityPlanData & data) -> void
 	}
 }
 
+// how far trees keep from the stairs of stations
+static constexpr i32 skImplCityTreeStationClear = 8;
+
+// takes away trees standing where station stairs come down
+static
+auto impl_city_trees_clear(ImplCityPlanData & data) -> void
+{
+	std::erase_if(
+		data.roads.trees,
+		[&](i32v2 const tree) {
+			for (csim::CityTransitLine const & line : data.transit) {
+				csim::CityRoad const & road = data.roads.roads[line.road];
+				i32 const across = road.vertical ? tree.x : tree.y;
+				i32 const along = road.vertical ? tree.y : tree.x;
+				bool const on = across >= road.band && across < road.band + road.width;
+				if (!on) { continue; }
+				for (i32 const station : line.stations) {
+					bool const near = (
+						along >= station - skImplCityTreeStationClear
+						&& along <= station + skImplCityTreeStationClear
+					);
+					if (near) { return true; }
+				}
+			}
+			return false;
+		}
+	);
+}
+
 // -----------------------------------------------------------------------------
 // -- city plan
 // -----------------------------------------------------------------------------
@@ -396,6 +425,11 @@ auto csim::city_plan_create(
 				.lot = &lot,
 				.use = placement.use,
 				.name = name,
+				.address = std::format(
+					"{} {}",
+					data.addresses[index].number,
+					data.streets[lot.road].name
+				),
 				.sidewalk = road.sidewalk,
 				.faith = placement.faith,
 				.groundUse = placement.groundUse,
@@ -412,6 +446,7 @@ auto csim::city_plan_create(
 	// -- no more people than the town is built for, and trams along the avenues
 	impl_city_homes_empty(data);
 	impl_city_transit_plan(data);
+	impl_city_trees_clear(data);
 	return impl_city_plan_pool().allocate(std::move(data), loc);
 }
 

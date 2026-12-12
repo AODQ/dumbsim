@@ -129,6 +129,7 @@ auto impl_watch_stands_out(
 			case csim::CharacterDemeanourKind::Staring: return 0.15f;
 			case csim::CharacterDemeanourKind::Sneaking: return 0.4f;
 			case csim::CharacterDemeanourKind::Fleeing: return 0.6f;
+			case csim::CharacterDemeanourKind::Trespassing: return 0.25f;
 		}
 		return 0.0f;
 	}();

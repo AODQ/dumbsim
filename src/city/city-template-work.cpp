@@ -270,7 +270,7 @@ auto impl_city_template_parcel_depot(
 	i32v2 const dim { i32_min(frame.x - 2, 16), 10 };
 	i32 const top = frame.y - dim.y - 1;
 	i32 const left = (frame.x - dim.x) / 2;
-	impl_city_paint(building, ground, { { 1, 0 }, { frame.x - 2, top - 1 } }, skImplCityAsphalt);
+	impl_city_paint(building, ground, { { 1, 0 }, { frame.x - 2, top - 1 } }, skImplCityParking);
 	impl_city_driveway(building, info, left + dim.x / 2 - 2, 4);
 	(void)impl_city_hall(
 		building,
@@ -297,7 +297,7 @@ auto impl_city_template_warehouse(
 	// -- a yard, and a long hall of racks
 	impl_city_paint(building, ground, impl_city_box(0, 0, frame.x, frame.y), skImplCityConcrete);
 	i32 const yard = 6;
-	impl_city_paint(building, ground, { { 1, 0 }, { frame.x - 2, yard - 1 } }, skImplCityAsphalt);
+	impl_city_paint(building, ground, { { 1, 0 }, { frame.x - 2, yard - 1 } }, skImplCityParking);
 	impl_city_driveway(building, info, 2, 4);
 	(void)impl_city_hall(
 		building,
@@ -483,8 +483,10 @@ auto impl_city_template_mall(
 		i32 const x1 = west ? low - 2 : outer.max.x - 1;
 		i32 const doorX = west ? low - 1 : high + 1;
 		for (i32 y = outer.min.y + 1; y + pitch - 2 < outer.max.y; y += pitch) {
-			i32 const y1 = i32_min(y + pitch - 2, outer.max.y - 1);
-			if (y1 + 1 < outer.max.y) {
+			// the last shop reaches the back wall
+			bool const last = y + pitch * 2 - 2 >= outer.max.y;
+			i32 const y1 = last ? outer.max.y - 1 : y + pitch - 2;
+			if (!last) {
 				impl_city_paint(building, ground, { { x0, y1 + 1 }, { x1, y1 + 1 } }, skImplCityWall);
 			}
 			impl_city_dot(building, ground, { doorX, (y + y1) / 2 }, skImplCityDoor);

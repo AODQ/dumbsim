@@ -18,7 +18,7 @@ struct ImplWorldSiteData {
 	std::vector<csim::WorldSiteArea> areas;
 };
 
-static constexpr u32 skImplWorldSiteMaxCount = 1u << 14u;
+static constexpr u32 skImplWorldSiteMaxCount = 1u << 16u;
 
 using ImplWorldSitePool = // (
 	srat::HandlePool<csim::WorldSite, ImplWorldSiteData>

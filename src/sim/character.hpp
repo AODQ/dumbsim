@@ -123,6 +123,8 @@ namespace csim
 		// picks the free tile to travel to
 		SampleStream & stream;
 		CalendarTimestamp timestamp;
+		// cuts across other people's lawns, as when fleeing
+		bool trespass { false };
 	};
 
 	// travels the character to a free tile of the region, unless already

@@ -14,6 +14,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -145,6 +146,86 @@ TEST_CASE("scenario huge town [every place can be walked to]") {
 
 TEST_CASE("scenario city [every place can be walked to]") {
 	test_places_reachable(csim::ScenarioKind::City);
+}
+
+// returns every tile that can be walked to from the start, by zone
+static
+auto test_flood(
+	csim::ZonePosition const start
+) -> std::unordered_map<u64, std::vector<bool>>
+{
+	std::unordered_map<u64, std::vector<bool>> reached {};
+	auto const mark = [&](csim::ZonePosition const & at) {
+		std::vector<bool> & tiles = reached[at.zone.id];
+		u32v2 const dim = csim::zone_dim(at.zone);
+		if (tiles.empty()) { tiles.assign(static_cast<usize>(dim.x) * dim.y, false); }
+		usize const index = static_cast<usize>(at.position.y) * dim.x + static_cast<usize>(at.position.x);
+		if (tiles[index]) { return false; }
+		tiles[index] = true;
+		return true;
+	};
+	std::vector<csim::ZonePosition> open { start };
+	mark(start);
+	while (!open.empty()) {
+		csim::ZonePosition const at = open.back();
+		open.pop_back();
+		for (i32v2 const step : { i32v2 { 1, 0 }, i32v2 { -1, 0 }, i32v2 { 0, 1 }, i32v2 { 0, -1 } }) {
+			csim::ZonePosition const next { at.zone, at.position + step };
+			if (!csim::zone_contains(next.zone, next.position)) { continue; }
+			if (!csim::tile_passable(csim::zone_tile(next.zone, next.position))) { continue; }
+			if (mark(next)) { open.emplace_back(next); }
+		}
+		for (csim::ZoneLink const & link : csim::zone_links(at.zone)) {
+			if (link.position != at.position || !csim::zone_link_passable(link)) { continue; }
+			csim::ZonePosition const next { link.target, link.targetPosition };
+			if (mark(next)) { open.emplace_back(next); }
+		}
+	}
+	return reached;
+}
+
+TEST_CASE("scenario city [every area of every site can be walked to, on any seed]") {
+	for (u64 const seed : { 2u, 3u, 4u }) {
+		// arrange
+		TestMedium town;
+		town.schedule = csim::schedule_create();
+		town.scenario = csim::scenario_create(
+			csim::ScenarioCreateInfo {
+				.kind = csim::ScenarioKind::City,
+				.registry = town.registry,
+				.schedule = town.schedule,
+				.worldSeed = seed,
+			}
+		);
+		std::unordered_map<u64, std::vector<bool>> const reached = test_flood(
+			test_free_tile(csim::venue_info(csim::venues()[0]).region)
+		);
+
+		// check
+		auto const walkable = [&](csim::ZoneRegion const region) {
+			csim::Zone const zone = csim::zone_region_zone(region);
+			auto const found = reached.find(zone.id);
+			if (found == reached.end()) { return false; }
+			u32v2 const dim = csim::zone_dim(zone);
+			i32bbox2 const bounds = csim::zone_region_bounds(region);
+			for (i32 y = bounds.min.y; y <= bounds.max.y; ++y) {
+				for (i32 x = bounds.min.x; x <= bounds.max.x; ++x) {
+					usize const index = static_cast<usize>(y) * dim.x + static_cast<usize>(x);
+					if (found->second[index]) { return true; }
+				}
+			}
+			return false;
+		};
+		for (csim::WorldSite const site : csim::world_sites()) {
+			if (csim::world_site_kind(site) == csim::WorldSiteKind::Vehicle) { continue; }
+			for (csim::WorldSiteArea const & area : csim::world_site_areas(site)) {
+				INFO(csim::world_site_name(site), " seed ", seed);
+				CHECK(walkable(area.region));
+			}
+		}
+
+		test_medium_destroy(town);
+	}
 }
 
 TEST_CASE("scenario city [built from a plan, as many people as it was made for]") {
