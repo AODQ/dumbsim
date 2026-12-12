@@ -146,11 +146,6 @@ namespace csim
 		entt::entity const other
 	) -> std::optional<RomanceStage>;
 
-	// returns how committed the stage is, from flirting at 0 to marriage at 3,
-	//   and -1 once it is over
-	[[nodiscard]]
-	auto romance_stage_rank(RomanceStage const stage) -> i32;
-
 	struct CharacterProposalPick {
 		entt::entity who;
 		RomanceStage stage;

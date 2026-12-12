@@ -65,6 +65,11 @@ namespace csim
 	// returns true unless it is over
 	[[nodiscard]]
 	auto romance_stage_current(RomanceStage const stage) -> bool;
+
+	// returns how committed the stage is, from flirting at 0 to marriage at 3,
+	//   and -1 once it is over
+	[[nodiscard]]
+	auto romance_stage_rank(RomanceStage const stage) -> i32;
 }
 
 // -----------------------------------------------------------------------------

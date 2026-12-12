@@ -10,6 +10,7 @@
 #include <sim/character.hpp>
 #include <sim/conversation.hpp>
 #include <sim/household.hpp>
+#include <sim/lore.hpp>
 #include <sim/memory-report.hpp>
 #include <sim/person.hpp>
 #include <sim/sampler.hpp>
@@ -417,6 +418,84 @@ auto impl_romance_believe(
 	);
 }
 
+// writes down what happened between the characters, if they are people
+static
+auto impl_romance_lore(
+	entt::registry const & registry,
+	csim::LoreKind const kind,
+	std::array<entt::entity, csim::skLoreActorsMax> const & actors,
+	csim::RomanceStage const stage,
+	csim::CalendarTimestamp const now,
+	bool const secret = false
+) -> void
+{
+	std::array<csim::PersonId, csim::skLoreActorsMax> people {
+		csim::skPersonIdSentinel,
+		csim::skPersonIdSentinel,
+		csim::skPersonIdSentinel,
+	};
+	for (usize index = 0u; index < actors.size(); ++index) {
+		if (actors[index] == entt::null) { break; }
+		people[index] = csim::character_person(registry, actors[index]);
+		if (!csim::person_valid(people[index])) { return; }
+	}
+	csim::lore_record(
+		csim::LoreRecordInfo {
+			.kind = kind,
+			.actors = people,
+			.stage = stage,
+			.timestamp = now,
+			.secret = secret,
+		}
+	);
+}
+
+// writes down an affair for either of the two carrying on with the other
+//   while committed to someone else, unless it was already
+static
+auto impl_romance_lore_affair(
+	entt::registry const & registry,
+	entt::entity const a,
+	entt::entity const b,
+	csim::RomanceStage const stage,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	for (bool const first : { true, false }) {
+		entt::entity const cheat = first ? a : b;
+		entt::entity const lover = first ? b : a;
+		csim::PersonId const self = csim::character_person(registry, cheat);
+		csim::PersonId const them = csim::character_person(registry, lover);
+		bool const people = (
+			csim::person_valid(self) && csim::person_valid(them)
+		);
+		if (!people) { continue; }
+		std::optional<csim::PersonId> const partner = csim::bond_partner(self);
+		if (!partner || *partner == them) { continue; }
+		bool const known = std::ranges::any_of(
+			csim::lore_entries(),
+			[&](csim::LoreEntry const & entry) {
+				return (
+					entry.kind == csim::LoreKind::Affair
+					&& entry.actors[0] == self
+					&& entry.actors[1] == them
+					&& entry.actors[2] == *partner
+				);
+			}
+		);
+		if (known) { continue; }
+		csim::lore_record(
+			csim::LoreRecordInfo {
+				.kind = csim::LoreKind::Affair,
+				.actors = { self, them, *partner },
+				.stage = stage,
+				.timestamp = now,
+				.secret = true,
+			}
+		);
+	}
+}
+
 // lets anyone close enough to make out the line believe what it says of the
 //   speaker and the one it was said to
 static
@@ -506,6 +585,20 @@ auto impl_romance_returned(
 				.stage = csim::RomanceStage::Flirting,
 				.timestamp = now,
 			}
+		);
+		impl_romance_lore(
+			registry,
+			csim::LoreKind::Flirted,
+			{ flirter, target, entt::null },
+			csim::RomanceStage::Flirting,
+			now
+		);
+		impl_romance_lore_affair(
+			registry,
+			flirter,
+			target,
+			csim::RomanceStage::Flirting,
+			now
 		);
 	}
 	csim::RomanceStage const stage = (
@@ -695,6 +788,14 @@ auto impl_romance_proposal_yes(
 			.timestamp = now,
 		}
 	);
+	impl_romance_lore(
+		registry,
+		csim::LoreKind::Courted,
+		{ proposer, accepter, entt::null },
+		stage,
+		now
+	);
+	impl_romance_lore_affair(registry, proposer, accepter, stage, now);
 
 	// -- and happy of it, the more so the further
 	i32 const scale = csim::romance_stage_rank(stage) + 1;
@@ -768,6 +869,13 @@ auto impl_romance_proposal_no(
 	entt::entity const refuser = action.speaker;
 	csim::RomanceStage const stage = action.content.romance;
 	i32 const scale = csim::romance_stage_rank(stage) + 1;
+	impl_romance_lore(
+		registry,
+		csim::LoreKind::Refused,
+		{ proposer, refuser, entt::null },
+		stage,
+		now
+	);
 	csim::CharacterPersonality const own = (
 		csim::character_personality_base(registry, proposer)
 	);
@@ -877,6 +985,13 @@ auto impl_romance_end(
 			.stage = csim::RomanceStage::Ex,
 			.timestamp = now,
 		}
+	);
+	impl_romance_lore(
+		registry,
+		csim::LoreKind::BrokeUp,
+		{ leaver, left, entt::null },
+		bond->stage,
+		now
 	);
 
 	// -- hurt and angry
@@ -1140,6 +1255,30 @@ auto impl_romance_gossip_heard(
 		memory->bonds().find(a, b, csim::BondKind::Romance)
 	);
 	if (before && before->confidence >= confidence) { return; }
+
+	// -- about whoever it is with, which it won't forget
+	std::optional<csim::MemoryPersona> const partner = (
+		impl_romance_believed_partner(
+			memory->bonds(),
+			csim::skMemoryPersonaSelf,
+			csim::skMemoryPersonaSentinel
+		)
+	);
+	bool const ours = partner && (*partner == a || *partner == b);
+	if (ours) {
+		csim::MemoryPersona const other = *partner == a ? b : a;
+		impl_romance_lore(
+			registry,
+			csim::LoreKind::Suspected,
+			{
+				listener,
+				memory->personas().data(*partner).believed,
+				memory->personas().data(other).believed,
+			},
+			action.content.romance,
+			now
+		);
+	}
 	memory->bondsMut().believe(
 		csim::MemoryBondBelief {
 			.a = a,
@@ -1269,6 +1408,34 @@ auto impl_romance_answered(
 		: impl_romance_persona_of(*memory, accuser, lover)
 	);
 
+	// -- written down as it went
+	csim::LoreKind const said = (
+		action.content.kind == Kind::Admit
+		? csim::LoreKind::Admitted
+		: action.content.kind == Kind::Confess
+		? csim::LoreKind::Confessed
+		: action.content.question.lie
+		? csim::LoreKind::Lied
+		: csim::LoreKind::Denied
+	);
+	if (lover != entt::null) {
+		impl_romance_lore(
+			registry,
+			csim::LoreKind::Accused,
+			{ accuser, accused, lover },
+			action.content.romance,
+			now
+		);
+		impl_romance_lore(
+			registry,
+			said,
+			{ accuser, accused, lover },
+			action.content.romance,
+			now,
+			said == csim::LoreKind::Lied
+		);
+	}
+
 	// -- denied, and believed if the accused is trusted enough
 	if (action.content.kind == Kind::Deny) {
 		std::optional<csim::MemoryBondBelief> const suspicion = (
@@ -1358,6 +1525,13 @@ auto impl_romance_answered(
 		impl_romance_end(registry, accuser, accused, now);
 		return;
 	}
+	impl_romance_lore(
+		registry,
+		csim::LoreKind::Forgave,
+		{ accuser, accused, entt::null },
+		action.content.romance,
+		now
+	);
 	if (lover != entt::null) {
 		impl_romance_end(registry, accused, lover, now);
 	}
@@ -1657,20 +1831,6 @@ auto csim::character_accuse_answer(
 	content.kind = lies ? CommunicationKind::Deny : CommunicationKind::Confess;
 	content.question.lie = lies;
 	return content;
-}
-
-auto csim::romance_stage_rank(RomanceStage const stage) -> i32
-{
-	switch (stage) {
-		case RomanceStage::Flirting: return 0;
-		case RomanceStage::Dating:
-		case RomanceStage::Hookup:
-			return 1;
-		case RomanceStage::Steady: return 2;
-		case RomanceStage::Married: return 3;
-		case RomanceStage::Ex: return -1;
-	}
-	return -1;
 }
 
 auto csim::character_romance_desire(
@@ -2084,6 +2244,14 @@ auto csim::characters_romance_fade(
 		);
 		if (wanted) { continue; }
 		bond_end(bond.a, bond.b, BondKind::Romance);
+		lore_record(
+			LoreRecordInfo {
+				.kind = LoreKind::Faded,
+				.actors = { bond.a, bond.b, skPersonIdSentinel },
+				.stage = RomanceStage::Flirting,
+				.timestamp = now,
+			}
+		);
 		for (bool const first : { true, false }) {
 			entt::entity const self = first ? a : b;
 			entt::entity const other = first ? b : a;

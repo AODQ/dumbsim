@@ -10,6 +10,7 @@
 #include <sim/character-personality.hpp>
 #include <sim/character-romance.hpp>
 #include <sim/communication-content.hpp>
+#include <sim/lore.hpp>
 #include <sim/person.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
@@ -986,6 +987,62 @@ auto impl_contact_friend_believe(
 	);
 }
 
+auto csim::character_friendship_update(
+	entt::registry & registry,
+	entt::entity const a,
+	entt::entity const b,
+	CalendarTimestamp const now
+) -> void
+{
+	PersonId const self = character_person(registry, a);
+	PersonId const other = character_person(registry, b);
+	if (!person_valid(self) || !person_valid(other) || self == other) {
+		return;
+	}
+	std::optional<std::pair<i32, u32>> const mine = (
+		impl_contact_regard(registry, a, b)
+	);
+	std::optional<std::pair<i32, u32>> const theirs = (
+		impl_contact_regard(registry, b, a)
+	);
+	if (!mine || !theirs) { return; }
+	i32 const liking = std::min(mine->first, theirs->first);
+	u32 const familiar = std::min(mine->second, theirs->second);
+	bool const already = bond_find(self, other, BondKind::Friend).has_value();
+
+	// -- close enough now, unless they are family or lovers already
+	bool const become = (
+		!already
+		&& !impl_contact_closer(self, other)
+		&& liking >= skImplContactFriendLiking
+		&& familiar >= skImplContactFriendFamiliar
+	);
+	if (become) {
+		bond_set(
+			BondSetInfo {
+				.a = self,
+				.b = other,
+				.kind = BondKind::Friend,
+				.timestamp = now,
+			}
+		);
+	}
+
+	// -- or not any more
+	bool const lost = already && liking < skImplContactFriendLost;
+	if (lost) { bond_end(self, other, BondKind::Friend); }
+	if (!become && !lost) { return; }
+	lore_record(
+		LoreRecordInfo {
+			.kind = become ? LoreKind::Befriended : LoreKind::FellOut,
+			.actors = { self, other, skPersonIdSentinel },
+			.timestamp = now,
+		}
+	);
+	impl_contact_friend_believe(registry, a, b, become, now);
+	impl_contact_friend_believe(registry, b, a, become, now);
+}
+
 auto csim::characters_contacts_friendships(
 	CharactersContactsInfo const & contactsInfo
 ) -> void
@@ -997,64 +1054,16 @@ auto csim::characters_contacts_friendships(
 	entt::registry & registry = contactsInfo.registry;
 
 	// -- every pair of contacts once
+	std::vector<std::pair<entt::entity, entt::entity>> pairs {};
 	auto const view = registry.view<CharacterComponentContacts const>();
 	for (auto const [character, contacts] : view.each()) {
-		PersonId const self = character_person(registry, character);
-		if (!person_valid(self)) { continue; }
 		for (CharacterContact const & contact : contacts.list) {
 			if (contact.who < character) { continue; }
-			PersonId const other = character_person(registry, contact.who);
-			if (!person_valid(other)) { continue; }
-			std::optional<std::pair<i32, u32>> const mine = (
-				impl_contact_regard(registry, character, contact.who)
-			);
-			std::optional<std::pair<i32, u32>> const theirs = (
-				impl_contact_regard(registry, contact.who, character)
-			);
-			if (!mine || !theirs) { continue; }
-			i32 const liking = std::min(mine->first, theirs->first);
-			u32 const familiar = std::min(mine->second, theirs->second);
-			bool const already = (
-				bond_find(self, other, BondKind::Friend).has_value()
-			);
-
-			// -- close enough now, unless they are family or lovers already
-			bool const become = (
-				!already
-				&& !impl_contact_closer(self, other)
-				&& liking >= skImplContactFriendLiking
-				&& familiar >= skImplContactFriendFamiliar
-			);
-			if (become) {
-				bond_set(
-					BondSetInfo {
-						.a = self,
-						.b = other,
-						.kind = BondKind::Friend,
-						.timestamp = now,
-					}
-				);
-			}
-
-			// -- or not any more
-			bool const lost = already && liking < skImplContactFriendLost;
-			if (lost) { bond_end(self, other, BondKind::Friend); }
-			if (!become && !lost) { continue; }
-			impl_contact_friend_believe(
-				registry,
-				character,
-				contact.who,
-				become,
-				now
-			);
-			impl_contact_friend_believe(
-				registry,
-				contact.who,
-				character,
-				become,
-				now
-			);
+			pairs.emplace_back(character, contact.who);
 		}
+	}
+	for (auto const & [a, b] : pairs) {
+		character_friendship_update(registry, a, b, now);
 	}
 }
 
