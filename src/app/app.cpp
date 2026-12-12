@@ -5,6 +5,7 @@
 #include <render/cells.hpp>
 #include <render/characters.hpp>
 #include <render/activity-text.hpp>
+#include <render/lore-text.hpp>
 #include <render/memory-text.hpp>
 #include <render/milestone.hpp>
 #include <render/speech-text.hpp>
@@ -21,6 +22,7 @@
 #include <sim/character-argument.hpp>
 #include <sim/character-appearance.hpp>
 #include <sim/character-contacts.hpp>
+#include <sim/lore.hpp>
 #include <sim/person.hpp>
 #include <sim/character-name.hpp>
 #include <sim/character-household.hpp>
@@ -168,6 +170,18 @@ struct csim::App {
 	// zero when no event is selected
 	MemoryEvent selectedEvent;
 
+	// -- lore
+	// years of history to play out when a scenario next starts
+	int historyYears = 0;
+	// what the chronicle shows
+	struct {
+		std::array<char, 64> search = {};
+		bool romanceOnly = false;
+		bool secretsOnly = false;
+		bool seeded = true;
+		bool selectedOnly = false;
+	} lore;
+
 	// ticks people spent on each tile, row-major, by zone id
 	std::unordered_map<u64, std::vector<u32>> heat;
 
@@ -244,6 +258,7 @@ auto impl_app_scenario_start(
 			.registry = app.registry,
 			.schedule = app.schedule,
 			.worldSeed = 1u,
+			.historyYears = static_cast<u32>(app.historyYears),
 		}
 	);
 	app.timestamp = csim::CalendarTimestamp {} + skImplAppStart;
@@ -768,6 +783,13 @@ auto impl_app_panel_controls(csim::App & app) -> void
 			}
 		}
 		ImGui::EndCombo();
+	}
+	ImGui::SliderInt("history years", &app.historyYears, 0, 20);
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip(
+			"years of social history played out before the world begins,"
+			" from the next restart\n0 makes everything up as it is"
+		);
 	}
 	if (ImGui::Button("Restart scenario")) { next = current; }
 	if (next) {
@@ -4563,6 +4585,575 @@ auto impl_app_character_action(
 	}
 }
 
+// -----------------------------------------------------------------------------
+// -- lore
+// -----------------------------------------------------------------------------
+
+// colors for the lore, by what it is
+static constexpr ImVec4 skImplAppLoreTroubled { 1.0f, 0.5f, 0.45f, 1.0f };
+static constexpr ImVec4 skImplAppLoreGood { 0.5f, 1.0f, 0.6f, 1.0f };
+static constexpr ImVec4 skImplAppLoreHidden { 0.8f, 0.55f, 1.0f, 1.0f };
+static constexpr ImVec4 skImplAppLoreSeeded { 0.55f, 0.55f, 0.55f, 1.0f };
+
+// a theme score that fills its bar
+static constexpr f32 skImplAppLoreThemeFull = 6.0f;
+
+// most troubled people listed
+static constexpr usize skImplAppLoreTroubledMax = 12u;
+
+// returns how people are named in the lore, by their real names
+static
+auto impl_app_lore_name(csim::App const & app) -> csim::RenderLoreName
+{
+	return [&app](csim::PersonId const person) -> std::string {
+		if (!csim::person_valid(person)) { return "?"; }
+		entt::entity const entity = csim::person_entity(person);
+		if (entity == entt::null) {
+			return std::format("person {}", person.value);
+		}
+		return impl_app_character_label(app, entity);
+	};
+}
+
+// selects whoever the person is now, if anyone
+static
+auto impl_app_lore_select(csim::App & app, csim::PersonId const person) -> void
+{
+	if (!csim::person_valid(person)) { return; }
+	entt::entity const entity = csim::person_entity(person);
+	if (entity == entt::null || !app.registry.valid(entity)) { return; }
+	app.selected = entity;
+}
+
+// returns true if the entry is shown under the lore filters
+static
+auto impl_app_lore_shown(
+	csim::App const & app,
+	csim::LoreEntry const & entry,
+	csim::RenderLoreName const & name
+) -> bool
+{
+	if (app.lore.romanceOnly && !csim::lore_kind_romantic(entry.kind)) {
+		return false;
+	}
+	if (app.lore.secretsOnly && !entry.secret) { return false; }
+	if (!app.lore.seeded && entry.seeded) { return false; }
+	if (app.lore.selectedOnly) {
+		if (!app.selected) { return false; }
+		csim::PersonId const person = (
+			csim::character_person(app.registry, *app.selected)
+		);
+		if (!csim::lore_entry_involves(entry, person)) { return false; }
+	}
+	std::string_view const search { app.lore.search.data() };
+	if (search.empty()) { return true; }
+	for (u32 index = 0u; index < entry.actorCount; ++index) {
+		if (name(entry.actors[index]).find(search) != std::string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// a row of the chronicle, which selects whoever else is in it when clicked
+static
+auto impl_app_lore_entry_row(
+	csim::App & app,
+	csim::LoreEntry const & entry,
+	csim::RenderLoreName const & name,
+	csim::PersonId const viewer,
+	usize const index
+) -> void
+{
+	std::string const day = csim::render_lore_day_text(entry.day);
+	std::string text = csim::render_lore_entry_text(entry, name);
+	bool const victim = (
+		entry.secret
+		&& csim::person_valid(viewer)
+		&& entry.actorCount > 0u
+		&& entry.actors[0] != viewer
+		&& csim::lore_entry_involves(entry, viewer)
+	);
+	if (entry.secret) { text += victim ? "  (they don't know)" : "  (secret)"; }
+	if (entry.seeded) { text += "  (seeded)"; }
+	ImVec4 const color = (
+		entry.secret
+		? skImplAppLoreHidden
+		: entry.seeded
+		? skImplAppLoreSeeded
+		: ImGui::GetStyleColorVec4(ImGuiCol_Text)
+	);
+	ImGui::PushID(static_cast<int>(index));
+	ImGui::PushStyleColor(ImGuiCol_Text, color);
+	std::string const row = std::format("{}  {}", day, text);
+	if (ImGui::Selectable(row.c_str())) {
+		// -- whoever else is in it, or the first in it
+		csim::PersonId pick = entry.actors[0];
+		for (u32 actor = 0u; actor < entry.actorCount; ++actor) {
+			if (entry.actors[actor] == viewer) { continue; }
+			pick = entry.actors[actor];
+			break;
+		}
+		impl_app_lore_select(app, pick);
+	}
+	ImGui::PopStyleColor();
+	ImGui::PopID();
+}
+
+// the character's themes, felt and hidden, as bars
+static
+auto impl_app_lore_themes(
+	csim::App const & app,
+	entt::entity const character,
+	csim::LoreThemes const & themes
+) -> void
+{
+	ImGui::Text(
+		"turmoil %.1f felt, %.1f hidden",
+		themes.turmoil,
+		themes.turmoilHidden
+	);
+
+	// -- a past that pulls against its nature
+	csim::CharacterPersonality const personality = (
+		csim::character_personality_base(app.registry, character)
+	);
+	using Theme = csim::LoreTheme;
+	bool const strays = (
+		personality.loyalty >= 70u
+		&& themes.score(Theme::Unfaithful).felt > 0.0f
+	);
+	if (strays) {
+		ImGui::TextColored(
+			skImplAppLoreTroubled,
+			"unfaithful despite loyalty %u",
+			personality.loyalty
+		);
+	}
+	bool const scarred = (
+		themes.turmoil >= skImplAppLoreThemeFull
+		&& personality.forgiveness >= 60u
+		&& personality.patience >= 60u
+	);
+	if (scarred) {
+		ImGui::TextColored(
+			skImplAppLoreTroubled,
+			"a troubled past behind an easy nature"
+		);
+	}
+	if (!ImGui::BeginTable("lore-themes", 3, skImplAppTableFlags)) { return; }
+	ImGui::TableSetupColumn("theme");
+	ImGui::TableSetupColumn("felt");
+	ImGui::TableSetupColumn("hidden");
+	ImGui::TableHeadersRow();
+	for (u32 index = 0u; index < csim::skLoreThemeCount; ++index) {
+		auto const theme = static_cast<Theme>(index);
+		csim::LoreThemeScore const & score = themes.score(theme);
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		std::string const label { csim::render_lore_theme_text(theme) };
+		ImGui::TextUnformatted(label.c_str());
+		auto const bar = [&](f32 const value, ImVec4 const color) {
+			std::string const shown = std::format("{:.1f}", value);
+			ImGui::PushStyleColor(ImGuiCol_PlotHistogram, color);
+			ImGui::ProgressBar(
+				std::min(value / skImplAppLoreThemeFull, 1.0f),
+				ImVec2(-FLT_MIN, 0.0f),
+				shown.c_str()
+			);
+			ImGui::PopStyleColor();
+		};
+		ImGui::TableNextColumn();
+		bar(
+			score.felt,
+			csim::lore_theme_troubled(theme)
+			? skImplAppLoreTroubled
+			: skImplAppLoreGood
+		);
+		ImGui::TableNextColumn();
+		bar(score.hidden, skImplAppLoreHidden);
+	}
+	ImGui::EndTable();
+}
+
+// what the character believes it is to others against what it really is,
+//   and what it believes of others' romances against the truth
+static
+auto impl_app_lore_versions(
+	csim::App & app,
+	entt::entity const character,
+	csim::PersonId const person
+) -> void
+{
+	auto const * const memory = (
+		app.registry.try_get<csim::CharacterComponentMemory>(character)
+	);
+	if (!memory) { return; }
+	csim::RenderLoreName const name = impl_app_lore_name(app);
+	csim::MemoryPersona const self = csim::skMemoryPersonaSelf;
+	auto const truth = [&](csim::MemoryPersona const persona) {
+		if (persona == self) { return person; }
+		entt::entity const entity = memory->personas().data(persona).believed;
+		if (entity == entt::null) { return csim::skPersonIdSentinel; }
+		return csim::character_person(app.registry, entity);
+	};
+	auto const believed = [&](
+		csim::Bond const & bond
+	) -> std::optional<csim::MemoryBondBelief> {
+		entt::entity const a = csim::person_entity(bond.a);
+		entt::entity const b = csim::person_entity(bond.b);
+		auto const persona = [&](entt::entity const who) {
+			return (
+				who == character
+				? std::optional { self }
+				: memory->personas().believedPersona(who)
+			);
+		};
+		std::optional<csim::MemoryPersona> const x = persona(a);
+		std::optional<csim::MemoryPersona> const y = persona(b);
+		if (!x || !y) { return std::nullopt; }
+		return memory->bonds().find(*x, *y, bond.kind);
+	};
+
+	// -- its own bonds
+	if (!ImGui::BeginTable("lore-versions", 4, skImplAppTableFlags)) {
+		return;
+	}
+	ImGui::TableSetupColumn("with");
+	ImGui::TableSetupColumn("truly");
+	ImGui::TableSetupColumn("believes");
+	ImGui::TableSetupColumn("");
+	ImGui::TableHeadersRow();
+	usize row = 0u;
+	auto const line = [&](
+		csim::PersonId const other,
+		std::string const & truly,
+		std::string const & thinks,
+		bool const right
+	) {
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::PushID(static_cast<int>(row++));
+		if (ImGui::Selectable(name(other).c_str())) {
+			impl_app_lore_select(app, other);
+		}
+		ImGui::PopID();
+		ImGui::TableNextColumn();
+		ImGui::TextUnformatted(truly.c_str());
+		ImGui::TableNextColumn();
+		ImGui::TextUnformatted(thinks.c_str());
+		ImGui::TableNextColumn();
+		ImGui::TextColored(
+			right ? skImplAppLoreGood : skImplAppLoreTroubled,
+			right ? "ok" : "wrong"
+		);
+	};
+	for (csim::Bond const & bond : csim::bonds_of(person)) {
+		std::optional<csim::MemoryBondBelief> const belief = believed(bond);
+		std::string const truly = (
+			impl_app_bond_text(bond.kind, bond.stage, bond.peak)
+		);
+		std::string const thinks = (
+			belief
+			? impl_app_bond_text(belief->kind, belief->stage, std::nullopt)
+			: std::string { "doesn't know" }
+		);
+		bool const right = belief && belief->stage == bond.stage;
+		line(bond.other(person), truly, thinks, right);
+	}
+
+	// -- and what it wrongly believes it has
+	std::vector<csim::MemoryBondBelief> const own = (
+		memory->bonds().beliefsOf(self)
+	);
+	for (csim::MemoryBondBelief const & belief : own) {
+		csim::MemoryPersona const otherPersona = (
+			belief.a == self ? belief.b : belief.a
+		);
+		csim::PersonId const other = truth(otherPersona);
+		if (!csim::person_valid(other)) { continue; }
+		std::optional<csim::Bond> const bond = (
+			csim::bond_find(person, other, belief.kind)
+		);
+		if (bond) { continue; }
+		line(
+			other,
+			"nothing",
+			impl_app_bond_text(belief.kind, belief.stage, std::nullopt),
+			false
+		);
+	}
+	ImGui::EndTable();
+
+	// -- what it believes of others' romances
+	std::vector<csim::MemoryBondBelief> others {};
+	for (csim::MemoryBondBelief const & belief : memory->bonds().beliefs()) {
+		bool const own = belief.a == self || belief.b == self;
+		bool const romance = belief.kind == csim::BondKind::Romance;
+		if (!own && romance) { others.emplace_back(belief); }
+	}
+	std::string const label = std::format(
+		"others' romances it believes in ({})###others",
+		others.size()
+	);
+	if (!ImGui::TreeNode(label.c_str())) { return; }
+	for (csim::MemoryBondBelief const & belief : others) {
+		csim::PersonId const a = truth(belief.a);
+		csim::PersonId const b = truth(belief.b);
+		bool const known = csim::person_valid(a) && csim::person_valid(b);
+		std::optional<csim::Bond> const bond = (
+			known
+			? csim::bond_find(a, b, csim::BondKind::Romance)
+			: std::nullopt
+		);
+		bool const right = bond && bond->stage == belief.stage;
+		std::string const text = std::format(
+			"{} & {}: {}  {}%  ({})",
+			known ? name(a) : "?",
+			known ? name(b) : "?",
+			impl_app_bond_text(belief.kind, belief.stage, std::nullopt),
+			belief.confidence,
+			bond
+			? impl_app_bond_text(bond->kind, bond->stage, bond->peak)
+			: std::string { "not true" }
+		);
+		ImGui::TextColored(
+			right ? skImplAppLoreGood : skImplAppLoreTroubled,
+			"%s",
+			text.c_str()
+		);
+	}
+	ImGui::TreePop();
+}
+
+// the character's past: in a line, as themes, its version against the truth,
+//   and everything that happened to it
+static
+auto impl_app_character_lore(
+	csim::App & app,
+	entt::entity const character
+) -> void
+{
+	csim::PersonId const person = (
+		csim::character_person(app.registry, character)
+	);
+	if (!csim::person_valid(person)) { return; }
+	csim::RenderLoreName const name = impl_app_lore_name(app);
+	csim::LoreDay const now = csim::lore_day(app.timestamp);
+	ImGui::SeparatorText("lore");
+	std::string const summary = (
+		csim::render_lore_summary_text(person, now, name)
+	);
+	ImGui::TextWrapped("%s", summary.c_str());
+	csim::LoreThemes const themes = csim::lore_themes(person, now);
+	if (ImGui::TreeNode("themes")) {
+		impl_app_lore_themes(app, character, themes);
+		ImGui::TreePop();
+	}
+	if (ImGui::TreeNode("their version against the truth")) {
+		impl_app_lore_versions(app, character, person);
+		ImGui::TreePop();
+	}
+	std::vector<csim::LoreEntry> const entries = csim::lore_entries_of(person);
+	std::string const label = (
+		std::format("chronicle ({})###chronicle", entries.size())
+	);
+	if (!ImGui::TreeNode(label.c_str())) { return; }
+	ImGui::Checkbox("romance only##lore-own", &app.lore.romanceOnly);
+	for (usize index = entries.size(); index > 0u; --index) {
+		csim::LoreEntry const & entry = entries[index - 1u];
+		if (app.lore.romanceOnly && !csim::lore_kind_romantic(entry.kind)) {
+			continue;
+		}
+		impl_app_lore_entry_row(app, entry, name, person, index);
+	}
+	ImGui::TreePop();
+}
+
+// the whole chronicle: how much of what and when, who has had it worst, and
+//   every entry under the filters, newest first
+static
+auto impl_app_panel_lore(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Lore")) {
+		ImGui::End();
+		return;
+	}
+	srat::slice<csim::LoreEntry const> const entries = csim::lore_entries();
+	csim::RenderLoreName const name = impl_app_lore_name(app);
+	csim::LoreDay const now = csim::lore_day(app.timestamp);
+
+	// -- how much
+	usize seeded = 0u;
+	usize secrets = 0u;
+	std::array<usize, csim::skLoreKindCount> kinds {};
+	for (csim::LoreEntry const & entry : entries) {
+		seeded += entry.seeded ? 1u : 0u;
+		secrets += entry.secret ? 1u : 0u;
+		kinds[static_cast<u32>(entry.kind)] += 1u;
+	}
+	ImGui::Text(
+		"%zu entries, %zu told, %zu seeded, %zu still secret",
+		entries.size(),
+		entries.size() - seeded,
+		seeded,
+		secrets
+	);
+	ImGui::SliderInt("history years", &app.historyYears, 0, 20);
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip(
+			"years played out before the world begins, from the next restart"
+			"\n0 makes everything up as it is"
+		);
+	}
+
+	// -- when, by year
+	if (!entries.empty()) {
+		i64 const first = entries[0].day.value / csim::skLoreDaysPerYear - 1;
+		i64 const last = (
+			entries[entries.size() - 1u].day.value / csim::skLoreDaysPerYear
+		);
+		std::vector<f32> years(static_cast<usize>(last - first + 1), 0.0f);
+		for (csim::LoreEntry const & entry : entries) {
+			if (entry.seeded) { continue; }
+			i64 const year = entry.day.value / csim::skLoreDaysPerYear - first;
+			years[static_cast<usize>(year)] += 1.0f;
+		}
+		std::string const overlay = std::format(
+			"told per year, Y{} to Y{}",
+			first,
+			last
+		);
+		ImGui::PlotHistogram(
+			"##lore-years",
+			years.data(),
+			static_cast<int>(years.size()),
+			0,
+			overlay.c_str(),
+			0.0f,
+			FLT_MAX,
+			ImVec2(-FLT_MIN, 60.0f)
+		);
+	}
+
+	// -- of what
+	if (ImGui::TreeNode("kinds")) {
+		if (ImGui::BeginTable("lore-kinds", 2, skImplAppTableFlags)) {
+			for (u32 index = 0u; index < csim::skLoreKindCount; ++index) {
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				std::string const kind {
+					csim::enum_name(static_cast<csim::LoreKind>(index))
+				};
+				ImGui::TextUnformatted(kind.c_str());
+				ImGui::TableNextColumn();
+				ImGui::Text("%zu", kinds[index]);
+			}
+			ImGui::EndTable();
+		}
+		ImGui::TreePop();
+	}
+
+	// -- who has had it worst
+	if (ImGui::TreeNode("most troubled")) {
+		struct Troubled {
+			csim::PersonId person;
+			csim::LoreThemes themes;
+		};
+		std::vector<Troubled> troubled {};
+		std::vector<csim::LoreThemes> const all = csim::lore_themes_all(now);
+		for (u32 id = 0u; id < all.size(); ++id) {
+			csim::LoreThemes const & themes = all[id];
+			if (themes.turmoil + themes.turmoilHidden <= 0.0f) { continue; }
+			troubled.emplace_back(Troubled { csim::PersonId { id }, themes });
+		}
+		std::ranges::sort(
+			troubled,
+			[](Troubled const & a, Troubled const & b) {
+				return (
+					a.themes.turmoil + a.themes.turmoilHidden
+					> b.themes.turmoil + b.themes.turmoilHidden
+				);
+			}
+		);
+		if (troubled.size() > skImplAppLoreTroubledMax) {
+			troubled.resize(skImplAppLoreTroubledMax);
+		}
+		if (ImGui::BeginTable("lore-troubled", 3, skImplAppTableFlags)) {
+			ImGui::TableSetupColumn("who");
+			ImGui::TableSetupColumn("felt");
+			ImGui::TableSetupColumn("hidden");
+			ImGui::TableHeadersRow();
+			for (Troubled const & entry : troubled) {
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				ImGui::PushID(static_cast<int>(entry.person.value));
+				if (ImGui::Selectable(name(entry.person).c_str())) {
+					impl_app_lore_select(app, entry.person);
+				}
+				if (ImGui::IsItemHovered()) {
+					std::string const summary = csim::render_lore_summary_text(
+						entry.person,
+						now,
+						name
+					);
+					ImGui::SetTooltip("%s", summary.c_str());
+				}
+				ImGui::PopID();
+				ImGui::TableNextColumn();
+				ImGui::Text("%.1f", entry.themes.turmoil);
+				ImGui::TableNextColumn();
+				ImGui::TextColored(
+					skImplAppLoreHidden,
+					"%.1f",
+					entry.themes.turmoilHidden
+				);
+			}
+			ImGui::EndTable();
+		}
+		ImGui::TreePop();
+	}
+
+	// -- every entry under the filters, newest first
+	ImGui::SeparatorText("chronicle");
+	ImGui::InputText(
+		"name",
+		app.lore.search.data(),
+		app.lore.search.size()
+	);
+	ImGui::Checkbox("romance only", &app.lore.romanceOnly);
+	ImGui::SameLine();
+	ImGui::Checkbox("secrets only", &app.lore.secretsOnly);
+	ImGui::SameLine();
+	ImGui::Checkbox("seeded", &app.lore.seeded);
+	ImGui::SameLine();
+	ImGui::Checkbox("selected only", &app.lore.selectedOnly);
+	std::vector<usize> shown {};
+	for (usize index = entries.size(); index > 0u; --index) {
+		if (impl_app_lore_shown(app, entries[index - 1u], name)) {
+			shown.emplace_back(index - 1u);
+		}
+	}
+	ImGui::Text("%zu shown", shown.size());
+	ImGui::BeginChild("lore-entries");
+	ImGuiListClipper clipper;
+	clipper.Begin(static_cast<int>(shown.size()));
+	while (clipper.Step()) {
+		for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+			usize const index = shown[static_cast<usize>(row)];
+			impl_app_lore_entry_row(
+				app,
+				entries[index],
+				name,
+				csim::skPersonIdSentinel,
+				index
+			);
+		}
+	}
+	ImGui::EndChild();
+	ImGui::End();
+}
+
 static
 auto impl_app_panel_character(csim::App & app) -> void
 {
@@ -4944,6 +5535,9 @@ auto impl_app_panel_character(csim::App & app) -> void
 			ImGui::TreePop();
 		}
 	}
+
+	// -- its past
+	impl_app_character_lore(app, character);
 
 	// -- job
 	auto const * const job = (
@@ -7881,6 +8475,7 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_crimes(app);
 	impl_app_panel_comms(app);
 	impl_app_panel_households(app);
+	impl_app_panel_lore(app);
 	impl_app_panel_layers(app);
 	impl_app_panel_workplaces(app);
 	impl_app_panel_jobs(app);

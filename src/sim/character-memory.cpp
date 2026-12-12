@@ -163,6 +163,27 @@ auto csim::CharacterComponentMemory::introduce(
 	return implPersonas.introduce(name, now);
 }
 
+auto csim::CharacterComponentMemory::timestampsCap(
+	CalendarTimestamp const cap
+) -> void
+{
+	for (MemoryPersona const persona : implPersonas.personas()) {
+		MemoryPersonaData & data = implPersonas.dataMut(persona);
+		data.lastSeen = std::min(data.lastSeen, cap);
+	}
+	implTies.timestampsCap(cap);
+	implBonds.timestampsCap(cap);
+	for (MemoryExchange & exchange : implExchanges) {
+		exchange.last = std::min(exchange.last, cap);
+	}
+	for (MemoryRebuff & rebuff : implRebuffs) {
+		rebuff.timestamp = std::min(rebuff.timestamp, cap);
+	}
+	for (MemoryTold & told : implTold) {
+		told.timestamp = std::min(told.timestamp, cap);
+	}
+}
+
 auto csim::CharacterComponentMemory::understand(
 	MemoryReport const & report,
 	MemoryPersona const teller,

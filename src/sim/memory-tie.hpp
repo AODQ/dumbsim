@@ -134,6 +134,9 @@ namespace csim
 		// drops every tie the person is part of
 		auto forget(MemoryPersona const persona) -> void;
 
+		// moves the time of any reason after the cap back to it
+		auto timestampsCap(CalendarTimestamp const cap) -> void;
+
 	private:
 		// ordered by from, to and kind
 		std::vector<MemoryTie> implTies;

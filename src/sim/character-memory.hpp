@@ -436,6 +436,12 @@ namespace csim
 		[[nodiscard]]
 		auto facts() const -> srat::slice<MemoryFact const>;
 
+		// -- history
+
+		// moves whatever it remembers happening after the cap back to it, so
+		//   that history made up when building the world counts as long past
+		auto timestampsCap(CalendarTimestamp const cap) -> void;
+
 		// -- consolidation
 
 		// distills facts from sightings, fades familiarity and forgets what

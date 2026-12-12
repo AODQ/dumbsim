@@ -137,6 +137,10 @@ namespace csim
 	auto bonds() -> srat::slice<Bond const>;
 
 	auto bonds_clear() -> void;
+
+	// moves anything said to have happened after the cap back to it, so that
+	//   history made up when building the world counts as long past
+	auto bonds_timestamps_cap(CalendarTimestamp const cap) -> void;
 }
 
 // -----------------------------------------------------------------------------

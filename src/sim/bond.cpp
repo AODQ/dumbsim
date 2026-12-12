@@ -15,10 +15,30 @@ auto impl_bonds() -> std::vector<csim::Bond> &
 	return sBonds;
 }
 
+using ImplBondKey = // (
+	std::tuple<csim::PersonId, csim::PersonId, csim::BondKind>
+; // )
+
+// the keys of every bond each person is part of, by person id
 static
-auto impl_bond_key(
-	csim::Bond const & bond
-) -> std::tuple<csim::PersonId, csim::PersonId, csim::BondKind>
+auto impl_bond_index() -> std::vector<std::vector<ImplBondKey>> &
+{
+	static std::vector<std::vector<ImplBondKey>> sIndex {};
+	return sIndex;
+}
+
+static
+auto impl_bond_index_of(
+	csim::PersonId const person
+) -> std::vector<ImplBondKey> &
+{
+	std::vector<std::vector<ImplBondKey>> & index = impl_bond_index();
+	if (index.size() <= person.value) { index.resize(person.value + 1u); }
+	return index[person.value];
+}
+
+static
+auto impl_bond_key(csim::Bond const & bond) -> ImplBondKey
 {
 	return { bond.a, bond.b, bond.kind };
 }
@@ -124,6 +144,8 @@ auto csim::bond_set(BondSetInfo const & setInfo) -> void
 				.stageSince = setInfo.timestamp,
 			}
 		);
+		impl_bond_index_of(setInfo.a).emplace_back(key);
+		impl_bond_index_of(setInfo.b).emplace_back(key);
 		return;
 	}
 
@@ -148,6 +170,8 @@ auto csim::bond_end(
 	auto const it = impl_bond_lower_bound(key);
 	if (it == impl_bonds().end() || impl_bond_key(*it) != key) { return; }
 	impl_bonds().erase(it);
+	std::erase(impl_bond_index_of(a), key);
+	std::erase(impl_bond_index_of(b), key);
 }
 
 auto csim::bond_find(
@@ -164,10 +188,12 @@ auto csim::bond_find(
 
 auto csim::bonds_of(PersonId const person) -> std::vector<Bond>
 {
-	// TODO: index by person once anything asks often
 	std::vector<Bond> of {};
-	for (Bond const & bond : impl_bonds()) {
-		if (bond.a == person || bond.b == person) { of.emplace_back(bond); }
+	if (person.value >= impl_bond_index().size()) { return of; }
+	for (ImplBondKey const & key : impl_bond_index()[person.value]) {
+		auto const it = impl_bond_lower_bound(key);
+		SRAT_ASSERT(it != impl_bonds().end() && impl_bond_key(*it) == key);
+		of.emplace_back(*it);
 	}
 	return of;
 }
@@ -182,6 +208,15 @@ auto csim::bonds() -> srat::slice<Bond const>
 auto csim::bonds_clear() -> void
 {
 	impl_bonds().clear();
+	impl_bond_index().clear();
+}
+
+auto csim::bonds_timestamps_cap(CalendarTimestamp const cap) -> void
+{
+	for (Bond & bond : impl_bonds()) {
+		bond.since = std::min(bond.since, cap);
+		bond.stageSince = std::min(bond.stageSince, cap);
+	}
 }
 
 // -----------------------------------------------------------------------------

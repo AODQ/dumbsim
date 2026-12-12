@@ -220,4 +220,9 @@ namespace csim
 	// returns what the person's past amounts to by the day
 	[[nodiscard]]
 	auto lore_themes(PersonId const person, LoreDay const now) -> LoreThemes;
+
+	// returns what everyone's past amounts to by the day, by person id, in
+	//   one pass over the chronicle
+	[[nodiscard]]
+	auto lore_themes_all(LoreDay const now) -> std::vector<LoreThemes>;
 }
