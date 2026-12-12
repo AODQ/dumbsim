@@ -30,6 +30,7 @@ auto csim::render_speech_text(CommunicationKind const kind) -> std::string_view
 		case CommunicationKind::Offer:
 		case CommunicationKind::Response:
 		case CommunicationKind::TransitLap:
+		case CommunicationKind::Hours:
 			return enum_name(kind);
 	}
 	return enum_name(kind);

@@ -19,6 +19,10 @@ static constexpr f32 skImplPlayWaist = 0.45f;
 static constexpr f32 skImplPlayHeader = 0.8f;
 // strength of the light a window of the ground floor spills outside
 static constexpr f32 skImplPlayWindowEmit = 0.7f;
+// a lamp post along the curb every so many tiles, its light pooling around it
+static constexpr i32 skImplPlayLampSpacing = 10;
+static constexpr f32 skImplPlayLampHeight = 2.3f;
+static constexpr f32 skImplPlayLampEmit = 1.4f;
 
 // returns the color the material is drawn in
 static
@@ -192,8 +196,86 @@ auto impl_play_box(
 			.emit = (
 				glass && csim::zone_level(zone) == 0 ? skImplPlayWindowEmit : 0.0f
 			),
+			.glass = glass,
 		}
 	);
+}
+
+// adds lamp posts along the curbs of the street level, the lit head of each
+//   casts a pool of light in every direction
+static
+auto impl_play_lamps(
+	std::vector<csim::ViewportBox> & out,
+	csim::Zone const zone
+) -> void
+{
+	if (csim::zone_level(zone) != 0) { return; }
+	u32v2 const dim = csim::zone_dim(zone);
+	i32v2 const origin = csim::zone_world_origin(zone);
+	f32 const size = csim::skTileSizeMeters;
+	for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
+		for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
+			i32v2 const local { x, y };
+			csim::Tile const tile = csim::zone_tile(zone, local);
+			if (tile.kind != csim::TileKind::Floor) { continue; }
+			if (tile.material != csim::TileMaterial::Concrete) { continue; }
+			if (impl_play_class(zone, local) != ImplPlayClass::Outdoor) {
+				continue;
+			}
+			i32v2 const world { origin.x + x, origin.y + y };
+			if ((world.x + world.y) % skImplPlayLampSpacing != 0) { continue; }
+
+			// -- only at the edge of the road
+			bool curb = false;
+			for (u32 side = 0u; side < 4u; ++side) {
+				i32v2 const step = skImplPlaySides[side];
+				i32v2 const across { x + step.x, y + step.y };
+				if (!csim::zone_contains(zone, across)) { continue; }
+				csim::Tile const next = csim::zone_tile(zone, across);
+				curb = curb || next.material == csim::TileMaterial::Asphalt;
+			}
+			if (!curb) { continue; }
+			f32 const middleX = (static_cast<f32>(world.x) + 0.5f) * size;
+			f32 const middleZ = (static_cast<f32>(world.y) + 0.5f) * size;
+			f32 const post = 0.06f;
+			out.push_back(
+				csim::ViewportBox {
+					.min = { middleX - post, 0.0f, middleZ - post },
+					.max = {
+						middleX + post, skImplPlayLampHeight, middleZ + post
+					},
+					.color = { 0.16f, 0.17f, 0.19f },
+					.faces = csim::skViewportFacesAll,
+					.wall = false,
+					.outward = {},
+					.indoor = 0x00,
+					.building = 0u,
+					.emit = 0.0f,
+					.glass = false,
+				}
+			);
+			f32 const head = 0.13f;
+			out.push_back(
+				csim::ViewportBox {
+					.min = {
+						middleX - head, skImplPlayLampHeight, middleZ - head
+					},
+					.max = {
+						middleX + head, skImplPlayLampHeight + 0.2f,
+						middleZ + head
+					},
+					.color = { 1.0f, 0.88f, 0.62f },
+					.faces = csim::skViewportFacesAll,
+					.wall = false,
+					.outward = {},
+					.indoor = 0x00,
+					.building = 0u,
+					.emit = skImplPlayLampEmit,
+					.glass = false,
+				}
+			);
+		}
+	}
 }
 
 // returns true if a zone on the level has something to stand on at the tile
@@ -255,6 +337,7 @@ auto impl_play_roofs(
 					.indoor = 0x00,
 					.building = 0u,
 					.emit = 0.0f,
+					.glass = false,
 				}
 			);
 		}
@@ -289,7 +372,8 @@ auto impl_play_root(
 }
 
 // returns the building of each tile that is a room or the wall around one,
-//   tiles that touch, on any floor, being the same building. ids start at one
+//   tiles that touch inside a zone, or that share a tile on any floor,
+//   being the same building. ids start at one
 static
 auto impl_play_buildings(
 	srat::slice<csim::Zone const> const zones
@@ -317,22 +401,46 @@ auto impl_play_buildings(
 			}
 		}
 	}
-	std::vector<u64> keys;
-	for (auto const & entry : parent) { keys.push_back(entry.first); }
-	for (u64 const key : keys) {
-		i32v2 const world {
-			static_cast<i32>(key >> 32) - 100000,
-			static_cast<i32>(key & 0xffffffffu) - 100000,
-		};
-		for (u32 side = 0u; side < 4u; ++side) {
-			i32v2 const step = skImplPlaySides[side];
-			u64 const other = impl_play_key(
-				{ world.x + step.x, world.y + step.y }
-			);
-			if (!parent.contains(other)) { continue; }
-			parent[impl_play_root(parent, key)] = impl_play_root(parent, other);
+	// -- tiles join their neighbors within a zone, and floors that share a
+	//    tile; rooms of different zones that only touch stay apart
+	for (usize index = 0u; index < zones.size(); ++index) {
+		csim::Zone const zone = zones[index];
+		u32v2 const dim = csim::zone_dim(zone);
+		i32v2 const origin = csim::zone_world_origin(zone);
+		for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
+			for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
+				u64 const key = impl_play_key({ origin.x + x, origin.y + y });
+				if (!parent.contains(key)) { continue; }
+				for (u32 side = 0u; side < 4u; ++side) {
+					i32v2 const step = skImplPlaySides[side];
+					i32v2 const local { x + step.x, y + step.y };
+					if (
+						local.x < 0 || local.y < 0
+						|| local.x >= static_cast<i32>(dim.x)
+						|| local.y >= static_cast<i32>(dim.y)
+					) { continue; }
+					csim::Tile const tile = csim::zone_tile(zone, local);
+					if (tile.kind == csim::TileKind::Gap) { continue; }
+					u64 const other = impl_play_key(
+						{ origin.x + local.x, origin.y + local.y }
+					);
+					if (!parent.contains(other)) { continue; }
+					if (
+						impl_play_class(zone, local) == ImplPlayClass::Outdoor
+					) { continue; }
+					if (
+						tile.kind == csim::TileKind::Wall
+						&& tile.height == csim::TileHeight::Waist
+					) { continue; }
+					parent[impl_play_root(parent, key)] = (
+						impl_play_root(parent, other)
+					);
+				}
+			}
 		}
 	}
+	std::vector<u64> keys;
+	for (auto const & entry : parent) { keys.push_back(entry.first); }
 	std::unordered_map<u64, u32> ids;
 	std::unordered_map<u64, u32> result;
 	for (u64 const key : keys) {
@@ -398,6 +506,7 @@ auto csim::play_boxes_compose(
 			}
 		}
 		impl_play_roofs(boxes, zones, zone);
+		impl_play_lamps(boxes, zone);
 	}
 
 	// -- the building of each box is the one over its tile

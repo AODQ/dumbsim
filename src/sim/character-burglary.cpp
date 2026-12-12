@@ -1,7 +1,9 @@
 #include <sim/character-burglary.hpp>
 
 #include <sim/character-casing.hpp>
+#include <sim/character-inventory.hpp>
 #include <sim/crime-investigation.hpp>
+#include <sim/door.hpp>
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
 #include <sim/character-appearance.hpp>
@@ -55,16 +57,6 @@ static constexpr csim::CalendarDuration skImplCrimeCasing = (
 	csim::calendar_days(10u)
 );
 
-// visits before it breaks in without knowing who is home, and the chance of it
-//   with no scruples at all and only one person unaccounted for
-static constexpr u32 skImplCrimeVisits = 2u;
-static constexpr f32 skImplCrimeUnsureChance = 0.7f;
-
-// time until it dares take another last look
-static constexpr csim::CalendarDuration skImplCrimeLooksApart = (
-	csim::calendar_hours(8u)
-);
-
 // ticks between thinking about when to break in
 static constexpr u64 skImplCrimeThinkInterval = 20u;
 
@@ -72,16 +64,12 @@ static constexpr u64 skImplCrimeThinkInterval = 20u;
 static constexpr i32 skImplCrimeEmboldened = 8;
 static constexpr i32 skImplCrimeScared = -20;
 
-// how long it takes, how long it waits around for a chance, and how long at
-//   the door
+// how long it takes, and how long it waits around for a chance
 static constexpr csim::CalendarDuration skImplCrimeLength = (
 	csim::calendar_hours(1u)
 );
 static constexpr csim::CalendarDuration skImplCrimeWindow = (
 	csim::calendar_hours(2u)
-);
-static constexpr csim::CalendarDuration skImplCrimeHold = (
-	csim::calendar_minutes(30u)
 );
 
 // times it tries before giving up
@@ -172,6 +160,30 @@ auto impl_crime_log(
 	);
 }
 
+// returns the plan the thief would make for the kind of place
+static
+auto impl_crime_plan_make(
+	entt::registry const & registry,
+	entt::entity const thief,
+	csim::CrimePlanTarget const target
+) -> csim::CrimePlan
+{
+	u32 const cautious = std::min<u32>(
+		csim::character_personality_base(registry, thief).cautiousness,
+		100u
+	);
+	u32 const inclined = static_cast<u32>(
+		std::clamp(csim::character_inclination(registry, thief), 0, 100)
+	);
+	return csim::crime_plan_make(
+		csim::CrimePlanMakeInfo {
+			.target = target,
+			.cautiousness = cautious,
+			.inclination = inclined,
+		}
+	);
+}
+
 // returns true if the character is up to anything
 static
 auto impl_crime_busy(
@@ -244,6 +256,9 @@ auto impl_crime_tails_start(
 		entt::entity const target = csim::casing_target_pick(info);
 		if (target == entt::null) { continue; }
 		csim::casing_tail_start(info, target);
+		registry.get<csim::CharacterComponentBurglar>(character).plan = (
+			impl_crime_plan_make(registry, character, csim::CrimePlanTarget::Home)
+		);
 		busy += 1u;
 	}
 }
@@ -353,6 +368,88 @@ auto impl_crime_asking_update(csim::CharacterCasingInfo const & info) -> void
 	);
 }
 
+// returns how sure the thief is of getting away with it right now
+static
+auto impl_crime_confidence(
+	csim::CharacterComponentBurglar const & burglar,
+	csim::CalendarTimestamp const now
+) -> u32
+{
+	return csim::crime_plan_confidence(burglar.belief, now);
+}
+
+// puts the break-in on the thief's agenda, going to the door or into the store
+static
+auto impl_crime_set(
+	csim::CharacterCasingInfo const & info,
+	csim::CalendarTimestamp const at
+) -> void
+{
+	csim::casing_visits_drop(info);
+	auto & burglar = (
+		info.registry.get<csim::CharacterComponentBurglar>(info.thief)
+	);
+	csim::Crime const & crime = csim::crime_mut(burglar.crime);
+	csim::House const * const house = csim::house_of_site(crime.home);
+	csim::ZoneRegion const region = (
+		house
+		? house->doorstep
+		: csim::world_site_areas(crime.home)[0].region
+	);
+	auto & agenda = (
+		info.registry.get<csim::CharacterComponentAgenda>(info.thief)
+	);
+	csim::CalendarTimestamp const end = at + skImplCrimeWindow;
+	agenda.clear(at, end);
+	bool const added = agenda.add(
+		csim::CharacterAgendaEntry {
+			.purpose = csim::CharacterAgendaPurpose::Rob,
+			.region = region,
+			.start = at,
+			.end = end,
+		}
+	);
+	SRAT_ASSERT(added);
+	burglar.stage = csim::BurglarStage::Set;
+	burglar.slot = at;
+	impl_crime_log(
+		csim::CrimeStep::PickedTime,
+		info.thief,
+		burglar.target,
+		info.timestamp
+	);
+}
+
+static
+auto impl_crime_give_up(
+	entt::registry & registry,
+	entt::entity const thief,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	auto const & burglar = registry.get<csim::CharacterComponentBurglar>(thief);
+	csim::Crime & crime = csim::crime_mut(burglar.crime);
+	crime.status = csim::CrimeStatus::GivenUp;
+	crime.ended = now;
+	impl_crime_log(csim::CrimeStep::GaveUp, thief, crime.victim, now);
+	impl_crime_stop(registry, thief, now + skImplCrimeRestDone);
+}
+
+// goes ahead once it is sure enough of a time, or gives up
+static
+auto impl_crime_approach(csim::CharacterCasingInfo const & info) -> bool
+{
+	auto & burglar = (
+		info.registry.get<csim::CharacterComponentBurglar>(info.thief)
+	);
+	std::optional<csim::CasingSlot> const slot = (
+		csim::casing_slot_find(info, burglar.plan.needed)
+	);
+	if (!slot || slot->confidence < burglar.plan.needed) { return false; }
+	impl_crime_set(info, slot->at);
+	return true;
+}
+
 auto csim::crime_plan(
 	entt::registry & registry,
 	entt::entity const thief,
@@ -381,7 +478,13 @@ auto csim::crime_plan(
 	if (!free || !fits) { return false; }
 
 	// -- which it knows about from now on
+	CrimePlan const plan = (
+		crime_plan_step(burglar.plan)
+		? burglar.plan
+		: impl_crime_plan_make(registry, thief, CrimePlanTarget::Home)
+	);
 	impl_crime_stop(registry, thief, {});
+	burglar.plan = plan;
 	burglar.stage = BurglarStage::Casing;
 	burglar.target = victim;
 	burglar.crime = static_cast<u32>(csim::crimes().size());
@@ -403,107 +506,25 @@ auto csim::crime_plan(
 		}
 	);
 	impl_crime_log(CrimeStep::LearnedAddress, thief, victim, now);
+
+	// -- and keeps an eye on, or goes for as soon as it dares
+	CrimePlanStep const * const found = crime_plan_step(burglar.plan);
+	if (found && found->kind == CrimePlanStepKind::FindHome) {
+		crime_plan_advance(burglar.plan, true, 100u, now);
+	}
+	CrimePlanStep const * const next = crime_plan_step(burglar.plan);
+	if (next && next->kind == CrimePlanStepKind::Case) { return true; }
+	CharacterCasingInfo const info {
+		.registry = registry,
+		.thief = thief,
+		.timestamp = now,
+		.worldSeed = 0u,
+	};
+	if (!impl_crime_approach(info)) { impl_crime_give_up(registry, thief, now); }
 	return true;
 }
 
-// puts the break-in on the thief's agenda
-static
-auto impl_crime_set(
-	csim::CharacterCasingInfo const & info,
-	csim::CalendarTimestamp const at
-) -> void
-{
-	csim::casing_visits_drop(info);
-	auto & burglar = (
-		info.registry.get<csim::CharacterComponentBurglar>(info.thief)
-	);
-	csim::Crime const & crime = csim::crime_mut(burglar.crime);
-	auto & agenda = (
-		info.registry.get<csim::CharacterComponentAgenda>(info.thief)
-	);
-	csim::CalendarTimestamp const end = at + skImplCrimeWindow;
-	agenda.clear(at, end);
-	bool const added = agenda.add(
-		csim::CharacterAgendaEntry {
-			.purpose = csim::CharacterAgendaPurpose::Rob,
-			.region = csim::household_home_area(crime.household),
-			.start = at,
-			.end = end,
-		}
-	);
-	SRAT_ASSERT(added);
-	burglar.stage = csim::BurglarStage::Set;
-	burglar.slot = at;
-	burglar.finalLook = false;
-	impl_crime_log(
-		csim::CrimeStep::PickedTime,
-		info.thief,
-		burglar.target,
-		info.timestamp
-	);
-}
-
-static
-auto impl_crime_give_up(
-	entt::registry & registry,
-	entt::entity const thief,
-	csim::CalendarTimestamp const now
-) -> void
-{
-	auto const & burglar = registry.get<csim::CharacterComponentBurglar>(thief);
-	csim::Crime & crime = csim::crime_mut(burglar.crime);
-	crime.status = csim::CrimeStatus::GivenUp;
-	crime.ended = now;
-	impl_crime_log(csim::CrimeStep::GaveUp, thief, crime.victim, now);
-	impl_crime_stop(registry, thief, now + skImplCrimeRestDone);
-}
-
-// makes up its mind after one last look
-static
-auto impl_crime_final_look(csim::CharacterCasingInfo const & info) -> void
-{
-	// -- how things look
-	entt::registry & registry = info.registry;
-	auto & burglar = registry.get<csim::CharacterComponentBurglar>(info.thief);
-	csim::HouseOutlook const outlook = (
-		burglar.belief.outlookAt(info.timestamp)
-	);
-	burglar.finalLook = false;
-	csim::SampleStream stream = csim::SampleStream::create(
-		csim::SampleStreamCreateInfo {
-			.worldSeed = info.worldSeed,
-			.time = info.timestamp.tick,
-			.entity = entt::to_integral(info.thief),
-			.tag = csim::hash_tag("crime-final-look"),
-		}
-	);
-	f32 const inclined = static_cast<f32>(
-		csim::character_inclination(registry, info.thief)
-	);
-	f32 const nerve = skImplCrimeUnsureChance * inclined / 100.0f;
-	f32 const people = static_cast<f32>(std::max(outlook.unknown, 1u));
-	bool const sure = outlook.unknown + outlook.home == 0u;
-	bool const dares = outlook.home == 0u && stream.nextChance(nerve / people);
-	if (sure || dares) {
-		impl_crime_set(info, info.timestamp);
-		return;
-	}
-
-	// -- or thinks better of it
-	impl_crime_log(
-		csim::CrimeStep::BackedOff,
-		info.thief,
-		burglar.target,
-		info.timestamp
-	);
-	burglar.tries += 1u;
-	burglar.nextLook = info.timestamp + skImplCrimeLooksApart;
-	if (burglar.tries >= skImplCrimeTries) {
-		impl_crime_give_up(registry, info.thief, info.timestamp);
-	}
-}
-
-// keeps an eye on the house until there is a good time
+// keeps an eye on the house until it is sure enough of a time
 static
 auto impl_crime_casing_update(csim::CharacterCasingInfo const & info) -> void
 {
@@ -522,41 +543,33 @@ auto impl_crime_casing_update(csim::CharacterCasingInfo const & info) -> void
 		impl_crime_give_up(registry, info.thief, now);
 		return;
 	}
-	u32 const visits = burglar.visits;
 	csim::casing_watch_update(info);
 
-	// -- done with the last look, or never got around to it
-	if (burglar.finalLook) {
-		bool const looked = burglar.visits > visits;
-		bool const missed = now >= burglar.slot + csim::calendar_hours(1u);
-		if (looked) { impl_crime_final_look(info); }
-		if (!looked && missed) { burglar.finalLook = false; }
-		return;
-	}
-
-	// -- right now, if everyone was seen leaving
+	// -- now and then, once it can bring itself to
 	u64 const stagger = now.tick + entt::to_integral(info.thief);
 	if (stagger % skImplCrimeThinkInterval != 0u) { return; }
 	i32 const inclined = csim::character_inclination(registry, info.thief);
 	if (inclined < skImplCrimeInclinedRob) { return; }
+
+	// -- right now, if everyone was seen leaving
+	auto const done = [&]() {
+		csim::crime_plan_advance(burglar.plan, true, 100u, now);
+	};
 	if (burglar.lurking && csim::casing_empty_now(info)) {
+		done();
 		impl_crime_set(info, now);
 		return;
 	}
 
-	// -- or at a better time
+	// -- or at a time it is sure enough of
 	bool const watched = burglar.visits > 0u && !burglar.lurking;
 	if (!watched) { return; }
-	std::optional<csim::CasingSlot> const slot = csim::casing_slot_find(info);
-	if (!slot) { return; }
-	if (slot->sure) {
-		impl_crime_set(info, slot->at);
-		return;
-	}
-	if (burglar.visits < skImplCrimeVisits || now < burglar.nextLook) {
-		return;
-	}
-	(void)csim::casing_final_look(info, slot->at);
+	std::optional<csim::CasingSlot> const slot = (
+		csim::casing_slot_find(info, burglar.plan.needed)
+	);
+	if (!slot || slot->confidence < burglar.plan.needed) { return; }
+	done();
+	impl_crime_set(info, slot->at);
 }
 
 // lets the thief try again another time, or give up
@@ -578,9 +591,24 @@ auto impl_crime_put_off(
 	impl_crime_log(csim::CrimeStep::BackedOff, thief, burglar.target, now);
 	burglar.atDoor = false;
 	burglar.tries += 1u;
+
+	// -- back to keeping an eye on it, for those who planned to
+	auto const cases = std::ranges::find(
+		burglar.plan.steps,
+		csim::CrimePlanStepKind::Case,
+		&csim::CrimePlanStep::kind
+	);
+	bool const again = (
+		cases != burglar.plan.steps.end() && burglar.tries < skImplCrimeTries
+	);
+	if (!again) {
+		impl_crime_give_up(registry, thief, now);
+		return;
+	}
 	burglar.stage = csim::BurglarStage::Casing;
-	if (burglar.tries < skImplCrimeTries) { return; }
-	impl_crime_give_up(registry, thief, now);
+	burglar.plan.current = static_cast<u8>(cases - burglar.plan.steps.begin());
+	burglar.plan.since = now;
+	burglar.plan.ticks = 0u;
 }
 
 // makes something to remember out of the crime
@@ -766,7 +794,58 @@ auto impl_crime_caught(
 	}
 }
 
-// lets the thief go in, once nobody is looking, and get out again
+// returns true if anyone awake has the thief in sight, as far as it can tell
+static
+auto impl_crime_observed(
+	entt::registry const & registry,
+	entt::entity const thief
+) -> bool
+{
+	for (
+		entt::entity const other
+		: registry.view<csim::CharacterComponentPerception>()
+	) {
+		// who it is aware of, rather than anyone behind its back
+		bool const aware = csim::crime_sees(registry, thief, other);
+		if (aware && csim::crime_sees(registry, other, thief)) { return true; }
+	}
+	return false;
+}
+
+// ticks it looks around for at the least, and picking a lock takes
+static constexpr u32 skImplCrimeLookAroundTicks = 2u;
+static constexpr u32 skImplCrimePickTicks = 10u;
+
+// takes what there is to take
+static
+auto impl_crime_loot(
+	entt::registry & registry,
+	entt::entity const thief,
+	csim::Crime const & crime,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	csim::SampleStream stream = csim::SampleStream::create(
+		csim::SampleStreamCreateInfo {
+			.worldSeed = 0u,
+			.time = now.tick,
+			.entity = entt::to_integral(thief),
+			.tag = csim::hash_tag("crime-loot"),
+		}
+	);
+	auto & inventory = (
+		registry.get<csim::CharacterComponentInventory>(thief)
+	);
+	inventory.add(csim::ItemKind::Valuable, stream.nextU32Range(1u, 4u));
+	if (!csim::household_valid(crime.household)) { return; }
+	u32 food = 0u;
+	while (food < 2u && csim::household_food_take(crime.household)) {
+		food += 1u;
+	}
+	inventory.add(csim::ItemKind::Food, food);
+}
+
+// lets the thief go through the steps of its plan at the door, or in the store
 static
 auto impl_crime_set_update(
 	csim::ScheduleSystemContext const & context,
@@ -774,6 +853,7 @@ auto impl_crime_set_update(
 	csim::CharacterComponentBurglar & burglar
 ) -> void
 {
+	// -- in time, and on the way
 	entt::registry & registry = context.registry;
 	csim::CalendarTimestamp const now = context.timestamp;
 	csim::Crime & crime = csim::crime_mut(burglar.crime);
@@ -781,47 +861,163 @@ auto impl_crime_set_update(
 		impl_crime_put_off(registry, thief, burglar, now);
 		return;
 	}
+	auto & agenda = registry.get<csim::CharacterComponentAgenda>(thief);
 	std::optional<csim::CharacterAgendaEntry> const entry = (
-		registry.get<csim::CharacterComponentAgenda>(thief)
-		.agendaAtTimestamp(now)
+		agenda.agendaAtTimestamp(now)
 	);
 	if (!entry || entry->purpose != csim::CharacterAgendaPurpose::Rob) {
 		return;
 	}
-	csim::ZonePosition const position = registry.get<csim::CharacterComponentPosition>(thief).value;
-	auto const & path = registry.get<csim::CharacterComponentPath>(thief);
+	csim::CrimePlanStep const * const step = (
+		csim::crime_plan_step(burglar.plan)
+	);
+	if (!step) { return; }
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(thief).value
+	);
+	u32 const confidence = impl_crime_confidence(burglar, now);
+	csim::House const * const house = csim::house_of_site(crime.home);
+	burglar.plan.ticks += 1u;
+	auto const advance = [&](bool const worked) {
+		csim::crime_plan_advance(burglar.plan, worked, confidence, now);
+		if (burglar.plan.current != csim::skCrimePlanAbandon) { return; }
 
-	// -- at the door, waits until nobody is looking
-	if (!csim::world_site_contains(crime.home, position)) {
-		bool const atDoor = (
-			path.cursor < path.steps.size()
-			&& csim::world_site_contains(crime.home, path.steps[path.cursor])
-		);
-		bool const waits = now < burglar.slot + skImplCrimeHold;
-		burglar.atDoor = burglar.atDoor || atDoor;
-		if (!atDoor || !waits) { return; }
-		bool observed = false;
-		for (
-			entt::entity const other
-			: registry.view<csim::CharacterComponentPerception>()
-		) {
-			// who it is aware of, rather than anyone behind its back
-			bool const aware = csim::crime_sees(registry, thief, other);
-			observed = observed || (
-				aware && csim::crime_sees(registry, other, thief)
+		// -- nothing left to fall back on
+		impl_crime_log(csim::CrimeStep::Panicked, thief, crime.victim, now);
+		auto & watch = registry.get<csim::CharacterComponentWatch>(thief);
+		watch.stare.reset();
+		impl_crime_put_off(registry, thief, burglar, now);
+	};
+	csim::CharacterCasingInfo const info {
+		.registry = registry,
+		.thief = thief,
+		.timestamp = now,
+		.worldSeed = 0u,
+	};
+
+	switch (step->kind) {
+		// -- there
+		case csim::CrimePlanStepKind::FindHome:
+		case csim::CrimePlanStepKind::Case:
+		case csim::CrimePlanStepKind::Approach:
+			if (csim::zone_region_contains(entry->region, position)) {
+				advance(true);
+			}
+			return;
+
+		// -- with nobody about, turning to look every way
+		case csim::CrimePlanStepKind::LookAround: {
+			u32 const cautious = std::min<u32>(
+				csim::character_personality(registry, thief).cautiousness,
+				100u
 			);
+			u32 const longest = skImplCrimeLookAroundTicks + cautious / 25u;
+			srat::array<i32v2, 4> const ways {{
+				{ 0, -4 }, { 4, 0 }, { 0, 4 }, { -4, 0 },
+			}};
+			registry.get<csim::CharacterComponentWatch>(thief).stare = (
+				csim::ZonePosition {
+					.zone = position.zone,
+					.position = position.position + ways[burglar.plan.ticks % 4u],
+				}
+			);
+			if (impl_crime_observed(registry, thief)) {
+				// waits for them to go, until it runs out of patience
+				if (burglar.plan.ticks > longest * 4u) { advance(false); }
+				return;
+			}
+			if (burglar.plan.ticks < longest) { return; }
+			registry.get<csim::CharacterComponentWatch>(thief).stare.reset();
+			advance(true);
+			return;
 		}
-		if (observed) { csim::character_path_set(registry, thief, {}); }
-		return;
+
+		// -- nobody up inside, as far as it can see through the door
+		case csim::CrimePlanStepKind::Peek: {
+			if (!house) {
+				advance(true);
+				return;
+			}
+			csim::CasingSeen const seen = (
+				csim::casing_look_in(info, csim::house_door(*house).tile)
+			);
+			advance(seen.up == 0u);
+			return;
+		}
+
+		// -- the door, which may be open
+		case csim::CrimePlanStepKind::TryDoor: {
+			if (!house) {
+				advance(true);
+				return;
+			}
+			burglar.atDoor = true;
+			bool const opens = csim::door_pass(
+				csim::DoorPassInfo {
+					.registry = registry,
+					.character = thief,
+					.from = position,
+					.to = csim::house_door(*house).tile,
+					.timestamp = now,
+				}
+			);
+			impl_crime_log(csim::CrimeStep::TriedDoor, thief, crime.victim, now);
+			advance(opens);
+			return;
+		}
+
+		// -- or picked, which takes a while
+		case csim::CrimePlanStepKind::PickLock:
+			burglar.atDoor = true;
+			if (burglar.plan.ticks < skImplCrimePickTicks) { return; }
+			csim::site_lock_set(crime.home, false);
+			impl_crime_log(csim::CrimeStep::PickedLock, thief, crime.victim, now);
+			advance(true);
+			return;
+
+		// -- in, which had better be empty
+		case csim::CrimePlanStepKind::Enter:
+			break;
+
+		// -- shoplifting, out in the open
+		case csim::CrimePlanStepKind::Take:
+			if (house) { break; }
+			crime.status = csim::CrimeStatus::Done;
+			crime.started = now;
+			impl_crime_loot(registry, thief, crime, now);
+			impl_crime_log(csim::CrimeStep::Stole, thief, crime.victim, now);
+			advance(true);
+			impl_crime_leave(registry, thief, burglar, now, false);
+			return;
+		case csim::CrimePlanStepKind::Leave:
+			return;
 	}
 
-	// -- inside, which had better be empty
+	// -- into the house itself
+	if (!house) { return; }
+	csim::ZoneRegion const inside = csim::household_home_area(crime.household);
+	if (entry->region != inside) {
+		agenda.clear(now, entry->end);
+		bool const added = agenda.add(
+			csim::CharacterAgendaEntry {
+				.purpose = csim::CharacterAgendaPurpose::Rob,
+				.region = inside,
+				.start = now,
+				.end = entry->end,
+			}
+		);
+		SRAT_ASSERT(added);
+	}
+	if (!csim::world_site_contains(crime.home, position)) { return; }
+	burglar.atDoor = false;
 	for (
 		entt::entity const other
 		: registry.view<csim::CharacterComponentPerception>()
 	) {
 		if (other == thief) { continue; }
-		csim::ZonePosition const at = registry.get<csim::CharacterComponentPosition>(other).value;
+		csim::ZonePosition const at = (
+			registry.get<csim::CharacterComponentPosition>(other).value
+		);
 		if (!csim::world_site_contains(crime.home, at)) { continue; }
 		if (csim::crime_sees(registry, other, thief)) {
 			impl_crime_caught(context, thief, burglar, other);
@@ -840,9 +1036,8 @@ auto impl_crime_set_update(
 		}
 	}
 
-	// -- gets to it
-	bool const there = csim::zone_region_contains(entry->region, position);
-	if (!there) { return; }
+	// -- and gets to it
+	if (!csim::zone_region_contains(inside, position)) { return; }
 	auto const & talk = (
 		registry.get<csim::CharacterComponentConversation>(thief)
 	);
@@ -857,6 +1052,7 @@ auto impl_crime_set_update(
 	crime.status = csim::CrimeStatus::Underway;
 	crime.started = now;
 	impl_crime_log(csim::CrimeStep::BrokeIn, thief, crime.victim, now);
+	advance(true);
 }
 
 // lets the thief wake up those asleep
@@ -937,6 +1133,8 @@ auto impl_crime_robbing_update(
 	);
 	if (now.tick < left) { return; }
 	crime.status = csim::CrimeStatus::Done;
+	impl_crime_loot(registry, thief, crime, now);
+	csim::crime_plan_advance(burglar.plan, true, 100u, now);
 	csim::character_inclination_shift(registry, thief, skImplCrimeEmboldened);
 	impl_crime_log(csim::CrimeStep::GotAway, thief, crime.victim, now);
 	impl_crime_leave(registry, thief, burglar, now, false);
@@ -961,6 +1159,151 @@ auto impl_crime_leaving_update(
 	impl_crime_stop(registry, thief, now + skImplCrimeRestDone);
 }
 
+// inclination it takes to make the most of a chance, ticks between noticing
+//   one, the chance of taking it with no scruples at all, and tiles a door may
+//   be away
+static constexpr i32 skImplCrimeInclinedPetty = 30;
+static constexpr u64 skImplCrimeChanceInterval = 60u;
+static constexpr f32 skImplCrimeChanceTaken = 0.05f;
+static constexpr i32 skImplCrimeChanceNear = 8;
+
+// hours of the day stores are worth trying
+static constexpr u32 skImplCrimeStoreFirst = 8u;
+static constexpr u32 skImplCrimeStoreLast = 20u;
+
+// returns a store with a door close by, if any
+static
+auto impl_crime_store_near(
+	csim::ZonePosition const & position
+) -> std::optional<csim::WorldSite>
+{
+	for (csim::Door const door : csim::doors()) {
+		csim::DoorData const & data = csim::door_data(door);
+		bool const store = (
+			csim::world_site_kind(data.site) == csim::WorldSiteKind::Store
+		);
+		if (!store || data.tile.zone.id != position.zone.id) { continue; }
+		i32v2 const offset = data.tile.position - position.position;
+		i32 const away = std::max(std::abs(offset.x), std::abs(offset.y));
+		if (away <= skImplCrimeChanceNear) { return data.site; }
+	}
+	return std::nullopt;
+}
+
+// lets those with few scruples try a house or a store they come across
+static
+auto impl_crime_chances_take(
+	entt::registry & registry,
+	csim::CalendarTimestamp const now,
+	u64 const worldSeed
+) -> void
+{
+	auto const view = registry.view<
+		csim::CharacterComponentBurglar,
+		csim::CharacterComponentHousehold,
+		csim::CharacterComponentActivity
+	>();
+	for (entt::entity const character : view) {
+		// -- idle and out, now and then
+		u64 const stagger = now.tick + entt::to_integral(character);
+		if (stagger % skImplCrimeChanceInterval != 0u) { continue; }
+		auto & burglar = view.get<csim::CharacterComponentBurglar>(character);
+		i32 const inclined = csim::character_inclination(registry, character);
+		bool const able = (
+			burglar.stage == csim::BurglarStage::None
+			&& now >= burglar.restUntil
+			&& inclined >= skImplCrimeInclinedPetty
+			&& view.get<csim::CharacterComponentActivity>(character).kind
+				== csim::CharacterActivityKind::Idle
+			&& !csim::character_following(registry, character)
+		);
+		if (!able) { continue; }
+		csim::ZonePosition const position = (
+			registry.get<csim::CharacterComponentPosition>(character).value
+		);
+		if (csim::world_site_at(position)) { continue; }
+		csim::SampleStream stream = csim::SampleStream::create(
+			csim::SampleStreamCreateInfo {
+				.worldSeed = worldSeed,
+				.time = now.tick,
+				.entity = entt::to_integral(character),
+				.tag = csim::hash_tag("crime-chance"),
+			}
+		);
+		f32 const share = static_cast<f32>(inclined) / 100.0f;
+		if (!stream.nextChance(skImplCrimeChanceTaken * share)) { continue; }
+
+		// -- someone else's home right there, or a store open for business
+		csim::Household const own = (
+			view.get<csim::CharacterComponentHousehold>(character).household
+		);
+		csim::House const * const house = (
+			csim::house_door_near(position, skImplCrimeChanceNear)
+		);
+		bool const theirs = house && house->site != csim::household_home(own);
+		u32 const hour = csim::calendar_date(now).hour;
+		bool const open = (
+			hour >= skImplCrimeStoreFirst && hour < skImplCrimeStoreLast
+		);
+		std::optional<csim::WorldSite> const store = (
+			theirs || !open ? std::nullopt : impl_crime_store_near(position)
+		);
+		if (!theirs && !store) { continue; }
+		csim::WorldSite const site = theirs ? house->site : *store;
+		std::optional<csim::Household> const household = (
+			theirs ? csim::house_household(site) : std::nullopt
+		);
+		if (theirs && !household) { continue; }
+
+		// -- if it dares, going by what little it knows
+		csim::CrimePlan const plan = impl_crime_plan_make(
+			registry,
+			character,
+			theirs
+			? csim::CrimePlanTarget::HouseAtHand
+			: csim::CrimePlanTarget::Store
+		);
+		csim::HouseBelief belief {};
+		belief.site = site;
+		u32 const confidence = csim::crime_plan_confidence(belief, now);
+		if (theirs && confidence < plan.needed) { continue; }
+		entt::entity const victim = (
+			household
+			? csim::household_members(*household)[0]
+			: entt::entity { entt::null }
+		);
+		burglar = {};
+		burglar.plan = plan;
+		burglar.belief = belief;
+		burglar.target = victim;
+		burglar.crime = static_cast<u32>(csim::crimes().size());
+		burglar.since = now;
+		(void)csim::crime_add(
+			csim::Crime {
+				.thief = character,
+				.victim = victim,
+				.household = household.value_or(csim::Household { 0u }),
+				.home = site,
+				.status = csim::CrimeStatus::Planned,
+				.planned = now,
+				.started = {},
+				.ended = {},
+				.caughtBy = entt::null,
+				.event = {},
+			}
+		);
+		impl_crime_set(
+			csim::CharacterCasingInfo {
+				.registry = registry,
+				.thief = character,
+				.timestamp = now,
+				.worldSeed = worldSeed,
+			},
+			now
+		);
+	}
+}
+
 auto csim::characters_burglary_update(
 	ScheduleSystemContext const & context,
 	u64 const worldSeed
@@ -969,6 +1312,7 @@ auto csim::characters_burglary_update(
 	entt::registry & registry = context.registry;
 	CalendarTimestamp const now = context.timestamp;
 	impl_crime_tails_start(registry, now, worldSeed);
+	impl_crime_chances_take(registry, now, worldSeed);
 
 	// -- those looking for a home to rob
 	for (

@@ -180,16 +180,16 @@ TEST_CASE("crime [a house is broken into, and someone finds out]") {
 	// -- nobody robs themselves
 	csim::WorldSite const own = csim::household_home(live[0]);
 	csim::WorldSite const home = csim::household_home(live[9]);
+	csim::character_inclination_shift(registry, thief, 100);
 	CHECK_FALSE(csim::crime_plan(registry, thief, victim, own, {}));
 	REQUIRE(csim::crime_plan(registry, thief, victim, home, {}));
-	csim::character_inclination_shift(registry, thief, 100);
 
 	// -- nor plans two at once
 	CHECK_FALSE(csim::crime_plan(registry, thief, victim, home, {}));
 
 	// act
 	bool robbing = false;
-	u64 const ticks = csim::calendar_days(7u).ticks;
+	u64 const ticks = csim::calendar_days(10u).ticks;
 	for (u64 tick = 0u; tick < ticks; ++tick) {
 		csim::schedule_run(
 			csim::ScheduleRunInfo {

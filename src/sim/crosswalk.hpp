@@ -80,6 +80,13 @@ namespace csim
 		CalendarTimestamp const timestamp
 	) -> void;
 
+	// lets go of it if the vehicle has it, without keeping it open, for one
+	//   that took it but can't go on yet
+	auto crosswalk_lock_return(
+		Crosswalk const crosswalk,
+		u64 const vehicle
+	) -> void;
+
 	[[nodiscard]]
 	auto crosswalk_locked(Crosswalk const crosswalk) -> bool;
 

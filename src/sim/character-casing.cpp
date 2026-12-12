@@ -10,6 +10,7 @@
 #include <sim/character-watch.hpp>
 #include <sim/character.hpp>
 #include <sim/crime-log.hpp>
+#include <sim/crime-plan.hpp>
 #include <sim/house.hpp>
 #include <sim/sampler.hpp>
 
@@ -53,10 +54,6 @@ static constexpr csim::CalendarDuration skImplCasingVisitsApart = (
 );
 static constexpr u64 skImplCasingAheadHours = 24u;
 
-// one last look
-static constexpr csim::CalendarDuration skImplCasingFinalLook = (
-	csim::calendar_minutes(40u)
-);
 
 // tiles from the door anyone coming or going is at
 static constexpr i32 skImplCasingComing = 3;
@@ -433,24 +430,6 @@ auto csim::casing_visits_drop(CharacterCasingInfo const & info) -> void
 	info.registry.get<CharacterComponentWatch>(info.thief).stare.reset();
 }
 
-auto csim::casing_final_look(
-	CharacterCasingInfo const & info,
-	CalendarTimestamp const at
-) -> bool
-{
-	auto & burglar = impl_casing_burglar(info);
-	House const * const house = house_of_site(burglar.belief.site);
-	CalendarTimestamp const end = at + skImplCasingFinalLook;
-	if (!house) { return false; }
-	if (!impl_casing_free(impl_casing_agenda(info), at, end)) { return false; }
-	casing_visits_drop(info);
-	impl_casing_visit_add(info, *house, at, skImplCasingFinalLook);
-	burglar.finalLook = true;
-	burglar.slot = at;
-	burglar.watched = 0u;
-	return true;
-}
-
 // -----------------------------------------------------------------------------
 // -- watching
 // -----------------------------------------------------------------------------
@@ -534,60 +513,15 @@ auto impl_casing_look_in(
 ) -> void
 {
 	if (info.timestamp.tick % skImplCasingPeekInterval != 0u) { return; }
-	entt::registry const & registry = info.registry;
 	auto & burglar = impl_casing_burglar(info);
 	if (!burglar.peeked) {
 		burglar.peeked = true;
 		impl_casing_log(info, csim::CrimeStep::PeekedIn, burglar.target);
 	}
-
-	// -- anyone in sight of it
-	csim::ZonePosition const from = house.peekThrough.tile;
-	bool anyone = false;
-	auto const view = registry.view<
-		csim::CharacterComponentPosition const,
-		csim::CharacterComponentActivity const
-	>();
-	for (auto const [other, position, activity] : view.each()) {
-		if (other == info.thief || position.value.zone.id != from.zone.id) {
-			continue;
-		}
-		i32 const away = impl_casing_distance(
-			position.value.position,
-			from.position
-		);
-		bool const seen = (
-			away <= csim::skCharacterSightRadius
-			&& csim::world_site_contains(house.site, position.value)
-			&& csim::zone_line_of_sight(
-				from.zone,
-				from.position,
-				position.value.position
-			)
-		);
-		if (!seen) { continue; }
-		anyone = true;
-		bool const asleep = (
-			csim::character_activity_unconscious(activity.kind)
-		);
-		csim::HousePresence const presence = (
-			asleep ? csim::HousePresence::Asleep : csim::HousePresence::Home
-		);
-		bool const news = (
-			burglar.belief.expectedAt(other, info.timestamp).presence
-			!= presence
-		);
-		burglar.belief.recordPresence(
-			other,
-			presence,
-			csim::HouseSource::Peeked,
-			info.timestamp
-		);
-		if (news) {
-			impl_casing_log(info, csim::CrimeStep::LearnedSomething, other);
-		}
-	}
-	if (anyone) { return; }
+	csim::CasingSeen const seen = (
+		csim::casing_look_in(info, house.peekThrough.tile)
+	);
+	if (seen.anyone > 0u) { return; }
 
 	// -- or all of them upstairs in bed, by the looks of it
 	u32 const hour = csim::calendar_date(info.timestamp).hour;
@@ -607,6 +541,62 @@ auto impl_casing_look_in(
 			info.timestamp
 		);
 	}
+}
+
+auto csim::casing_look_in(
+	CharacterCasingInfo const & info,
+	ZonePosition const & from
+) -> CasingSeen
+{
+	// -- anyone in sight of it
+	entt::registry const & registry = info.registry;
+	auto & burglar = impl_casing_burglar(info);
+	CasingSeen seen {};
+	auto const view = registry.view<
+		csim::CharacterComponentPosition const,
+		csim::CharacterComponentActivity const
+	>();
+	for (auto const [other, position, activity] : view.each()) {
+		if (other == info.thief || position.value.zone.id != from.zone.id) {
+			continue;
+		}
+		i32 const away = impl_casing_distance(
+			position.value.position,
+			from.position
+		);
+		bool const inSight = (
+			away <= csim::skCharacterSightRadius
+			&& csim::world_site_contains(burglar.belief.site, position.value)
+			&& csim::zone_line_of_sight(
+				from.zone,
+				from.position,
+				position.value.position
+			)
+		);
+		if (!inSight) { continue; }
+		bool const asleep = (
+			csim::character_activity_unconscious(activity.kind)
+		);
+		seen.anyone += 1u;
+		seen.up += asleep ? 0u : 1u;
+		csim::HousePresence const presence = (
+			asleep ? csim::HousePresence::Asleep : csim::HousePresence::Home
+		);
+		bool const news = (
+			burglar.belief.expectedAt(other, info.timestamp).presence
+			!= presence
+		);
+		burglar.belief.recordPresence(
+			other,
+			presence,
+			csim::HouseSource::Peeked,
+			info.timestamp
+		);
+		if (news) {
+			impl_casing_log(info, csim::CrimeStep::LearnedSomething, other);
+		}
+	}
+	return seen;
 }
 
 // notices the residents somewhere else
@@ -653,7 +643,7 @@ auto csim::casing_watch_update(CharacterCasingInfo const & info) -> void
 
 	// -- plan the next visit, now and then
 	u64 const stagger = info.timestamp.tick + entt::to_integral(info.thief);
-	if (!burglar.finalLook && stagger % skImplCasingLookInterval == 0u) {
+	if (stagger % skImplCasingLookInterval == 0u) {
 		impl_casing_visit_plan(info, *house);
 	}
 
@@ -696,7 +686,7 @@ auto csim::casing_watch_update(CharacterCasingInfo const & info) -> void
 		}
 		impl_casing_log(
 			info,
-			burglar.finalLook ? CrimeStep::FinalLook : CrimeStep::WatchingHouse,
+			CrimeStep::WatchingHouse,
 			burglar.target
 		);
 	}
@@ -719,15 +709,14 @@ auto csim::casing_watch_update(CharacterCasingInfo const & info) -> void
 // -----------------------------------------------------------------------------
 
 auto csim::casing_slot_find(
-	CharacterCasingInfo const & info
+	CharacterCasingInfo const & info,
+	u32 const needed
 ) -> std::optional<CasingSlot>
 {
-	// -- the first of the best there are
+	// -- the first it is sure enough of, or the surest
 	auto const & burglar = impl_casing_burglar(info);
 	auto const & agenda = impl_casing_agenda(info);
-	usize const count = burglar.belief.residents().size();
-	std::optional<CasingSlot> asleep {};
-	std::optional<CasingSlot> unknown {};
+	std::optional<CasingSlot> surest {};
 	u64 const step = skImplCasingSlotStep.ticks;
 	CalendarTimestamp const first { (info.timestamp.tick / step + 1u) * step };
 	for (u64 ahead = 0u; ahead < skImplCasingSlotAhead; ++ahead) {
@@ -736,15 +725,12 @@ auto csim::casing_slot_find(
 			impl_casing_free(agenda, at, at + skImplCasingSlotLength)
 		);
 		if (!free) { continue; }
-		HouseOutlook const outlook = burglar.belief.outlookAt(at);
-		if (outlook.home > 0u) { continue; }
-		if (outlook.out == count) { return CasingSlot { at, true }; }
-		if (!asleep && outlook.unknown == 0u) {
-			asleep = CasingSlot { at, true };
-		}
-		if (!unknown) { unknown = CasingSlot { at, false }; }
+		u32 const confidence = crime_plan_confidence(burglar.belief, at);
+		CasingSlot const slot { .at = at, .confidence = confidence };
+		if (confidence >= needed) { return slot; }
+		if (!surest || confidence > surest->confidence) { surest = slot; }
 	}
-	return asleep ? asleep : unknown;
+	return surest;
 }
 
 auto csim::casing_empty_now(CharacterCasingInfo const & info) -> bool

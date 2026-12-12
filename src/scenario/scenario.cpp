@@ -12,6 +12,9 @@
 #include <sim/character-household.hpp>
 #include <sim/character-inventory.hpp>
 #include <sim/character-routine.hpp>
+#include <sim/delivery.hpp>
+#include <sim/door.hpp>
+#include <sim/parcel.hpp>
 #include <sim/house.hpp>
 #include <sim/household.hpp>
 #include <sim/memory-event.hpp>
@@ -29,6 +32,7 @@
 #include <sim/character-watch.hpp>
 #include <sim/character-intoxication.hpp>
 #include <sim/character-outing.hpp>
+#include <sim/character-delivery.hpp>
 #include <sim/character-transit.hpp>
 #include <sim/conversation-space.hpp>
 #include <sim/crosswalk.hpp>
@@ -43,6 +47,7 @@
 #include <sim/character-speech.hpp>
 #include <sim/character.hpp>
 #include <sim/comms.hpp>
+#include <sim/public-hours.hpp>
 #include <sim/path.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
@@ -81,6 +86,8 @@ struct ImplScenarioData {
 	std::vector<csim::Crosswalk> crosswalks;
 	std::vector<csim::TransitLine> transitLines;
 	std::vector<ImplScenarioChurch> churches;
+	// buildings parcels are taken out from, staffed once everyone has a job
+	std::vector<csim::WorldSite> parcelDepots {};
 };
 
 static constexpr u32 skImplScenarioMaxCount = 16u;
@@ -552,7 +559,12 @@ auto impl_scenario_household_create(
 				.until = {},
 			}
 		);
-		registry.emplace<csim::CharacterComponentInventory>(member);
+		// -- with a key to the home
+		registry.emplace<csim::CharacterComponentInventory>(member).add(
+			csim::ItemKind::Key,
+			1u,
+			csim::household_home(household).id
+		);
 	}
 
 	// -- who know each other, and get along
@@ -741,6 +753,7 @@ auto impl_scenario_town_systems_add(
 	csim::characters_watch_schedule_add(createInfo.schedule);
 	csim::characters_memory_schedule_add(createInfo.schedule);
 	csim::characters_demeanour_schedule_add(createInfo.schedule);
+	csim::doors_schedule_add(createInfo.schedule);
 	if (!data.workplaces.empty()) {
 		csim::characters_glance_schedule_add(
 			createInfo.schedule,
@@ -826,6 +839,12 @@ auto impl_scenario_town_systems_add(
 	csim::characters_schedule_add(createInfo.schedule);
 	if (!data.transitLines.empty()) {
 		csim::characters_transit_schedule_add(
+			createInfo.schedule,
+			createInfo.worldSeed
+		);
+	}
+	if (!data.workplaces.empty()) {
+		csim::characters_delivery_schedule_add(
 			createInfo.schedule,
 			createInfo.worldSeed
 		);
@@ -2506,6 +2525,8 @@ struct ImplScenarioDistrict {
 	u32 officeFloors;
 	// seats at venues, compared to the small town
 	u32 venueSize;
+	// whether a parcel depot stands on one of its lots
+	bool parcelDepot;
 };
 
 // how far apart districts are, so that they share the streets between them
@@ -2801,6 +2822,64 @@ auto impl_scenario_medium_house_create(
 	return downstairs;
 }
 
+// builds a depot on the lot, open onto the street with double doors, where
+//   couriers load up before going out to their vans
+static
+auto impl_scenario_medium_depot_create(
+	ImplScenarioData & data,
+	i32v2 const lot,
+	bool const facesUp,
+	std::string const & name
+) -> csim::WorldSite
+{
+	// -- placed in the middle of the lot, near the street
+	i32v2 const dim { 12, 10 };
+	i32 const gap = 2;
+	i32v2 const min {
+		lot.x + (skImplScenarioMediumLot - dim.x) / 2,
+		facesUp ? lot.y + gap : lot.y + skImplScenarioMediumLot - gap - dim.y,
+	};
+	i32v2 const max = min + dim - i32v2 { 1, 1 };
+	i32 const doorY = facesUp ? min.y : max.y;
+	srat::array<i32v2, 2> const doors {{
+		{ min.x + dim.x / 2 - 1, doorY },
+		{ min.x + dim.x / 2, doorY },
+	}};
+	impl_scenario_walls_build(data.zone, { min, max }, { doors.ptr(), 2u });
+
+	// -- paved out to the street
+	i32 const out = facesUp ? -1 : 1;
+	for (i32v2 const door : doors) {
+		for (i32 step = 1; step <= gap; ++step) {
+			csim::zone_tile_set(
+				data.zone,
+				door + i32v2 { 0, out * step },
+				skImplScenarioConcrete
+			);
+		}
+	}
+
+	// -- one room to load up in
+	csim::WorldSite const site = csim::world_site_create(
+		csim::WorldSiteCreateInfo {
+			.name = name.c_str(),
+			.kind = csim::WorldSiteKind::Workplace,
+		}
+	);
+	data.sites.emplace_back(site);
+	impl_scenario_area_create(
+		data,
+		ImplScenarioAreaCreateInfo {
+			.zone = data.zone,
+			.name = name,
+			.bounds = { min + i32v2 { 1, 1 }, max - i32v2 { 1, 1 } },
+			.site = site,
+			.role = csim::WorldSiteAreaRole::Desks,
+		}
+	);
+	return site;
+}
+
 // where churches stand instead of houses, each on two lots side by side
 struct ImplScenarioMediumChurch {
 	csim::Faith faith;
@@ -2936,6 +3015,25 @@ auto impl_scenario_medium_houses_create(
 				}
 			}
 		}
+	}
+
+	// -- the last lot kept for a depot, when the others hold everyone
+	bool const depot = (
+		district.parcelDepot
+		&& (lots.size() - 1u) * skImplScenarioMediumHouseResidentsMax
+			>= district.houseResidents
+	);
+	if (depot) {
+		Lot const lot = lots.back();
+		lots.pop_back();
+		data.parcelDepots.emplace_back(
+			impl_scenario_medium_depot_create(
+				data,
+				lot.position,
+				lot.facesUp,
+				district.prefix + "parcel depot"
+			)
+		);
 	}
 
 	// -- one to eight in each, until everyone is housed
@@ -4022,6 +4120,8 @@ auto impl_scenario_districts_create(
 			std::string { districts.y > 1u ? vertical : "" }
 			+ (districts.x > 1u ? horizontal : "")
 		);
+		// one depot, and another in the far corner of the largest town
+		district.parcelDepot = index == 0u || index == 3u;
 		residents.emplace_back(
 			Residents {
 				.first = data.characters.size(),
@@ -4125,6 +4225,7 @@ auto impl_scenario_medium_create(
 		.apartmentResidents = 0u,
 		.officeFloors = skImplScenarioMediumOfficeFloors,
 		.venueSize = skImplScenarioMediumVenueSize,
+		.parcelDepot = false,
 	};
 	impl_scenario_districts_create(data, createInfo, { 1u, 1u }, district);
 }
@@ -4149,6 +4250,7 @@ auto impl_scenario_large_create(
 		.apartmentResidents = skImplScenarioLargeApartmentResidents,
 		.officeFloors = skImplScenarioLargeOfficeFloors,
 		.venueSize = skImplScenarioLargeVenueSize,
+		.parcelDepot = false,
 	};
 	impl_scenario_districts_create(data, createInfo, districts, district);
 }
@@ -4156,6 +4258,430 @@ auto impl_scenario_large_create(
 // -----------------------------------------------------------------------------
 // -- lifetime
 // -----------------------------------------------------------------------------
+
+// staff kept by each store and tavern, the manager among them, and the
+//   hours stores keep
+static constexpr usize skImplScenarioStoreStaff = 3u;
+static constexpr usize skImplScenarioTavernStaff = 4u;
+static constexpr csim::CalendarDuration skImplScenarioStoreOpens = (
+	csim::calendar_hours(8u)
+);
+static constexpr csim::CalendarDuration skImplScenarioStoreHours = (
+	csim::calendar_hours(12u)
+);
+
+// how long the shift of anyone but a manager is
+static constexpr csim::CalendarDuration skImplScenarioStaffShift = (
+	csim::calendar_hours(6u)
+);
+
+// returns true if the character, at the place in line, may leave an office for
+//   other work
+static
+auto impl_scenario_staff_candidate(
+	entt::registry const & registry,
+	entt::entity const character,
+	usize const place
+) -> bool
+{
+	auto const * const job = (
+		registry.try_get<csim::CharacterComponentJob>(character)
+	);
+	return (
+		job
+		&& csim::workplace_kind(job->workplace) == csim::WorkplaceKind::Office
+		&& !registry.all_of<csim::CharacterComponentAthlete>(character)
+		&& place % 5u == 0u
+	);
+}
+
+// takes on staff for a store or a tavern from those working in offices, the
+//   first of them its manager
+static
+auto impl_scenario_staff_hire(
+	ImplScenarioData & data,
+	csim::WorkplaceCreateInfo const & createInfo,
+	usize const staff,
+	usize & next
+) -> void
+{
+	entt::registry & registry = *data.registry;
+	csim::Workplace const workplace = csim::workplace_create(createInfo);
+	data.workplaces.emplace_back(workplace);
+	csim::ZoneRegion const desks = (
+		csim::world_site_areas(createInfo.site)[0].region
+	);
+	usize hired = 0u;
+	for (; next < data.characters.size() && hired < staff; ++next) {
+		// -- someone at an office, every so often
+		entt::entity const character = data.characters[next];
+		if (!impl_scenario_staff_candidate(registry, character, next)) {
+			continue;
+		}
+		auto * const job = registry.try_get<csim::CharacterComponentJob>(character);
+
+		// -- the manager keeps it open the whole day, every day
+		bool const manager = hired == 0u;
+		bool const late = hired % 2u == 0u;
+		csim::CalendarDuration const closing {
+			createInfo.openLength.ticks - skImplScenarioStaffShift.ticks
+		};
+		csim::JobRole const role = (
+			manager
+			? csim::JobRole::Manager
+			: createInfo.kind == csim::WorkplaceKind::Tavern
+				? csim::JobRole::Bartender
+				: csim::JobRole::Clerk
+		);
+		csim::workplace_worker_remove(job->workplace, character);
+		csim::workplace_worker_add(workplace, character);
+		*job = csim::CharacterComponentJob {
+			.workplace = workplace,
+			.desks = desks,
+			.shift = {
+				.weekdays = manager ? u8 { 0b111111u } : u8 { 0b011111u },
+				.start = (
+					manager || !late
+					? createInfo.opens
+					: createInfo.opens + closing
+				),
+				.length = (
+					manager ? createInfo.openLength : skImplScenarioStaffShift
+				),
+			},
+			.role = role,
+		};
+		hired += 1u;
+	}
+}
+
+// drivers on each line, and the times of day their shifts start, taken in
+//   turn
+static constexpr usize skImplScenarioDrivers = 8u;
+static constexpr srat::array<csim::CalendarDuration, 3>
+skImplScenarioDriverStarts {{
+	csim::calendar_hours(5u),
+	csim::calendar_hours(13u),
+	csim::calendar_hours(21u),
+}};
+static constexpr csim::CalendarDuration skImplScenarioDriverShift = (
+	csim::calendar_hours(8u)
+);
+
+// gives the line a depot at its first platform, with drivers taken from those
+//   working in offices
+static
+auto impl_scenario_drivers_hire(
+	ImplScenarioData & data,
+	csim::TransitLine const line,
+	usize & next
+) -> void
+{
+	// -- the depot, where drivers start and end their shifts
+	entt::registry & registry = *data.registry;
+	csim::TransitLineCreateInfo const & info = csim::transit_line_info(line);
+	csim::ZoneRegion const platform = info.calls[0].platform;
+	std::string const name = info.name + " depot";
+	std::optional<csim::WorldSite> site = (
+		csim::world_site_of_region(platform)
+	);
+	if (!site) {
+		site = csim::world_site_create(
+			csim::WorldSiteCreateInfo {
+				.name = name.c_str(),
+				.kind = csim::WorldSiteKind::Workplace,
+			}
+		);
+		csim::world_site_area_add(
+			*site,
+			csim::WorldSiteArea {
+				.region = platform,
+				.role = csim::WorldSiteAreaRole::General,
+			}
+		);
+		data.sites.emplace_back(*site);
+	}
+	csim::Workplace const depot = (
+		csim::workplace_create(
+			csim::WorkplaceCreateInfo {
+				.name = name.c_str(),
+				.site = *site,
+				.kind = csim::WorkplaceKind::TramDepot,
+			}
+		)
+	);
+	data.workplaces.emplace_back(depot);
+	csim::transit_line_service(line).depot = depot;
+
+	// -- round the clock, each with a day off
+	usize hired = 0u;
+	for (
+		;
+		next < data.characters.size() && hired < skImplScenarioDrivers;
+		++next
+	) {
+		entt::entity const character = data.characters[next];
+		if (!impl_scenario_staff_candidate(registry, character, next)) {
+			continue;
+		}
+		auto & job = registry.get<csim::CharacterComponentJob>(character);
+		u8 const dayOff = static_cast<u8>(1u << (hired % 7u));
+		csim::workplace_worker_remove(job.workplace, character);
+		csim::workplace_worker_add(depot, character);
+		job = csim::CharacterComponentJob {
+			.workplace = depot,
+			.desks = platform,
+			.shift = {
+				.weekdays = static_cast<u8>(0b1111111u & ~dayOff),
+				.start = (
+					skImplScenarioDriverStarts[
+						hired % skImplScenarioDriverStarts.size()
+					]
+				),
+				.length = skImplScenarioDriverShift,
+			},
+			.role = csim::JobRole::TramDriver,
+		};
+		hired += 1u;
+	}
+}
+
+// couriers at each parcel depot at the least, another for every so many
+//   households it serves, and the hours they work at the most
+static constexpr usize skImplScenarioCouriers = 3u;
+static constexpr usize skImplScenarioCourierHouseholds = 100u;
+static constexpr csim::CalendarDuration skImplScenarioCourierStart = (
+	csim::calendar_hours(8u)
+);
+static constexpr csim::CalendarDuration skImplScenarioCourierShift = (
+	csim::calendar_hours(10u)
+);
+
+// returns how many couriers each parcel depot takes on, more the more
+//   households each serves
+static
+auto impl_scenario_couriers_count(ImplScenarioData const & data) -> usize
+{
+	usize const served = (
+		data.households.size() / std::max<usize>(data.parcelDepots.size(), 1u)
+	);
+	return skImplScenarioCouriers + served / skImplScenarioCourierHouseholds;
+}
+
+// opens the parcel depot, with couriers taken from those working in offices
+static
+auto impl_scenario_couriers_hire(
+	ImplScenarioData & data,
+	csim::WorldSite const site,
+	usize & next
+) -> void
+{
+	entt::registry & registry = *data.registry;
+	std::string const name { csim::world_site_name(site) };
+	csim::Workplace const depot = (
+		csim::workplace_create(
+			csim::WorkplaceCreateInfo {
+				.name = name.c_str(),
+				.site = site,
+				.kind = csim::WorkplaceKind::ParcelDepot,
+			}
+		)
+	);
+	data.workplaces.emplace_back(depot);
+	csim::ZoneRegion const room = csim::world_site_areas(site)[0].region;
+	usize const couriers = impl_scenario_couriers_count(data);
+	usize hired = 0u;
+	for (; next < data.characters.size() && hired < couriers; ++next) {
+		entt::entity const character = data.characters[next];
+		if (!impl_scenario_staff_candidate(registry, character, next)) {
+			continue;
+		}
+		auto & job = registry.get<csim::CharacterComponentJob>(character);
+		csim::workplace_worker_remove(job.workplace, character);
+		csim::workplace_worker_add(depot, character);
+		job = csim::CharacterComponentJob {
+			.workplace = depot,
+			.desks = room,
+			.shift = {
+				.weekdays = 0b111111u,
+				.start = skImplScenarioCourierStart,
+				.length = skImplScenarioCourierShift,
+			},
+			.role = csim::JobRole::Courier,
+		};
+		registry.emplace<csim::CharacterComponentCourier>(character);
+		hired += 1u;
+	}
+}
+
+// staffs every store, tavern, transit line and parcel depot, and gives
+//   everyone the keys to where they work, as far as they get one
+static
+auto impl_scenario_staff_create(ImplScenarioData & data) -> void
+{
+	if (data.workplaces.empty()) { return; }
+	entt::registry & registry = *data.registry;
+	usize next = 0u;
+
+	// -- stores
+	std::vector<csim::WorldSite> const sites = data.sites;
+	for (csim::WorldSite const site : sites) {
+		if (csim::world_site_kind(site) != csim::WorldSiteKind::Store) { continue; }
+		std::string const name { csim::world_site_name(site) };
+		impl_scenario_staff_hire(
+			data,
+			csim::WorkplaceCreateInfo {
+				.name = name.c_str(),
+				.site = site,
+				.kind = csim::WorkplaceKind::Store,
+				.opens = skImplScenarioStoreOpens,
+				.openLength = skImplScenarioStoreHours,
+			},
+			skImplScenarioStoreStaff,
+			next
+		);
+	}
+
+	// -- taverns
+	for (csim::Venue const venue : data.venues) {
+		csim::VenueCreateInfo const & info = csim::venue_info(venue);
+		if (info.kind != csim::VenueKind::Tavern) { continue; }
+		std::optional<csim::WorldSite> const site = (
+			csim::world_site_of_region(info.region)
+		);
+		if (!site) { continue; }
+		std::string const name { csim::world_site_name(*site) };
+		impl_scenario_staff_hire(
+			data,
+			csim::WorkplaceCreateInfo {
+				.name = name.c_str(),
+				.site = *site,
+				.kind = csim::WorkplaceKind::Tavern,
+				.opens = info.opens,
+				.openLength = info.openLength,
+			},
+			skImplScenarioTavernStaff,
+			next
+		);
+	}
+
+	// -- transit lines
+	for (csim::TransitLine const line : data.transitLines) {
+		impl_scenario_drivers_hire(data, line, next);
+	}
+
+	// -- parcel depots
+	for (csim::WorldSite const site : data.parcelDepots) {
+		impl_scenario_couriers_hire(data, site, next);
+	}
+
+	// -- what is left of each office spread over its desks again
+	for (csim::Workplace const workplace : data.workplaces) {
+		if (csim::workplace_kind(workplace) != csim::WorkplaceKind::Office) {
+			continue;
+		}
+		std::vector<csim::ZoneRegion> desks {};
+		for (
+			csim::WorldSiteArea const & area
+			: csim::world_site_areas(csim::workplace_site(workplace))
+		) {
+			if (area.role == csim::WorldSiteAreaRole::Desks) {
+				desks.emplace_back(area.region);
+			}
+		}
+		if (desks.empty()) { continue; }
+		srat::slice<entt::entity const> const workers = (
+			csim::workplace_workers(workplace)
+		);
+		for (usize index = 0u; index < workers.size(); ++index) {
+			registry.get<csim::CharacterComponentJob>(workers[index]).desks = (
+				desks[index % desks.size()]
+			);
+		}
+	}
+
+	// -- keys for managers, and anyone at an office
+	for (entt::entity const character : data.characters) {
+		auto const * const job = (
+			registry.try_get<csim::CharacterComponentJob>(character)
+		);
+		if (!job) { continue; }
+		bool const keyed = (
+			job->role == csim::JobRole::Manager
+			|| job->role == csim::JobRole::Courier
+			|| csim::workplace_kind(job->workplace) == csim::WorkplaceKind::Office
+		);
+		if (!keyed) { continue; }
+		registry.get<csim::CharacterComponentInventory>(character).add(
+			csim::ItemKind::Key,
+			1u,
+			csim::workplace_site(job->workplace).id
+		);
+	}
+}
+
+// finds where vans can go, and fills every parcel depot with them
+static
+auto impl_scenario_parcel_depots_create(ImplScenarioData & data) -> void
+{
+	if (data.parcelDepots.empty()) { return; }
+	csim::delivery_streets_create(data.zone);
+	for (csim::WorldSite const site : data.parcelDepots) {
+		std::optional<csim::Workplace> const workplace = (
+			csim::workplace_of_site(site)
+		);
+		std::optional<csim::DeliveryStop> const garage = (
+			csim::delivery_stop_of_site(site)
+		);
+		if (!workplace || !garage) { continue; }
+		(void)csim::delivery_depot_create(
+			csim::DeliveryDepotCreateInfo {
+				.name = std::string { csim::world_site_name(site) },
+				.workplace = *workplace,
+				.garage = *garage,
+				// one fewer than couriers, who take turns
+				.vans = static_cast<u32>(impl_scenario_couriers_count(data) - 1u),
+			}
+		);
+	}
+}
+
+// has every store and tavern post its hours on a channel everyone reads
+static
+auto impl_scenario_hours_post(ImplScenarioData & data) -> void
+{
+	csim::CommsChannel const channel = (
+		csim::comms_channel_create(
+			csim::CommsChannelCreateInfo { .name = "public hours" }
+		)
+	);
+	data.channels.emplace_back(channel);
+	for (entt::entity const character : data.characters) {
+		csim::comms_channel_member_add(channel, character);
+	}
+	for (csim::Workplace const workplace : data.workplaces) {
+		std::optional<csim::PublicHours> const hours = (
+			csim::public_hours_of_site(csim::workplace_site(workplace))
+		);
+		if (!hours) { continue; }
+		csim::comms_post(
+			csim::CommsPostInfo {
+				.channel = channel,
+				.message = csim::CommsMessage {
+					.content = {
+						.kind = csim::CommunicationKind::Hours,
+						.plan = {},
+						.hours = *hours,
+					},
+					.sender = entt::null,
+					.timestamp = { 0u },
+					.replyTo = csim::skCommsMessageSentinel,
+				},
+				.worker = 0u,
+			}
+		);
+	}
+}
 
 auto csim::scenario_create(
 	ScenarioCreateInfo const & createInfo,
@@ -4182,6 +4708,7 @@ auto csim::scenario_create(
 		.crosswalks = {},
 		.transitLines = {},
 		.churches = {},
+		.parcelDepots = {},
 	};
 	switch (createInfo.kind) {
 		case ScenarioKind::Doorway:
@@ -4208,8 +4735,12 @@ auto csim::scenario_create(
 	}
 
 	// -- ways between stops, and homes to be watched
+	impl_scenario_staff_create(data);
 	transit_network_build();
 	houses_create();
+	doors_create();
+	impl_scenario_parcel_depots_create(data);
+	impl_scenario_hours_post(data);
 
 	// -- store it
 	return impl_scenario_pool().allocate(std::move(data), loc);
@@ -4225,6 +4756,9 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 		transit_line_destroy(line);
 	}
 	transit_network_build();
+	parcels_clear();
+	delivery_depots_clear();
+	delivery_streets_clear();
 	traffic_clear();
 	for (Crosswalk const crosswalk : data.crosswalks) {
 		crosswalk_destroy(crosswalk);
@@ -4235,6 +4769,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	cults_clear();
 	crimes_clear();
 	houses_clear();
+	doors_clear();
 	character_appointments_clear();
 	for (Household const household : data.households) {
 		household_destroy(household);

@@ -38,12 +38,13 @@ auto impl_routine_entry_add(
 ) -> void
 {
 	if (entry.end <= now) { return; }
-	csim::CharacterAgendaEntry const clipped {
-		.purpose = entry.purpose,
-		.region = entry.region,
-		.start = std::max(entry.start, now),
-		.end = entry.end,
-	};
+	csim::CharacterAgendaEntry clipped = entry;
+	clipped.start = std::max(entry.start, now);
+
+	// opening up comes before anything else
+	if (csim::world_site_valid(clipped.opens)) {
+		agenda.clear(clipped.start, clipped.end);
+	}
 	if (agenda.overlaps(clipped.start, clipped.end)) { return; }
 	bool const added = agenda.add(clipped);
 	SRAT_ASSERT(added);
@@ -92,6 +93,11 @@ auto impl_routine_day_plan(
 			.region = job.desks,
 			.start = workStart,
 			.end = workStart + job.shift.length,
+			.opens = (
+				job.role == csim::JobRole::Manager
+				? csim::workplace_site(job.workplace)
+				: csim::WorldSite {}
+			),
 		},
 		now
 	);
@@ -244,6 +250,7 @@ auto impl_routine_activity_of(
 {
 	switch (purpose) {
 		case csim::CharacterAgendaPurpose::Work:
+		case csim::CharacterAgendaPurpose::Deliver:
 			return csim::CharacterActivityKind::Working;
 		case csim::CharacterAgendaPurpose::Sleep:
 			return csim::CharacterActivityKind::Sleeping;
@@ -267,6 +274,7 @@ auto impl_routine_activity_of(
 		case csim::CharacterAgendaPurpose::Flee:
 		case csim::CharacterAgendaPurpose::Case:
 		case csim::CharacterAgendaPurpose::Peek:
+		case csim::CharacterAgendaPurpose::Fetch:
 			break;
 	}
 	return csim::CharacterActivityKind::Idle;
@@ -318,7 +326,18 @@ auto csim::characters_routine_plan(
 				);
 				if (!newDay && planned) { continue; }
 
-				// -- worship and matches, the day before
+				// -- every day of the coming week
+				for (u64 day = 0u; day < skImplRoutinePlanDays; ++day) {
+					impl_routine_day_plan(
+						agenda,
+						job,
+						home,
+						today + calendar_days(day),
+						now
+					);
+				}
+
+				// -- worship and matches, the day before, around work
 				u64 const tomorrow = calendar_day_index(now) + 1u;
 				if (tomorrow == 1u) {
 					impl_routine_leisure_plan(
@@ -336,17 +355,6 @@ auto csim::characters_routine_plan(
 					tomorrow,
 					now
 				);
-
-				// -- every day of the coming week
-				for (u64 day = 0u; day < skImplRoutinePlanDays; ++day) {
-					impl_routine_day_plan(
-						agenda,
-						job,
-						home,
-						today + calendar_days(day),
-						now
-					);
-				}
 			}
 		}
 	);

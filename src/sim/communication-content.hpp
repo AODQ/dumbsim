@@ -4,6 +4,7 @@
 #include <sim/memory-report.hpp>
 #include <sim/memory-tie.hpp>
 #include <sim/memory-whereabouts.hpp>
+#include <sim/public-hours.hpp>
 #include <sim/transit.hpp>
 #include <sim/zone-region.hpp>
 
@@ -69,6 +70,8 @@ namespace csim
 		Response,
 		// how long a vehicle leaving the depot should take for its lap
 		TransitLap,
+		// when a building is open to the public
+		Hours,
 	};
 
 	// a place and a window of time, for plans
@@ -129,6 +132,8 @@ namespace csim
 		CommunicationOpinion opinion {};
 		// only for laps, empty otherwise
 		CommunicationTransitLap lap {};
+		// only for hours, empty otherwise
+		PublicHours hours {};
 		// only for questions and answers, which tell whose whereabouts and when
 		//   in the report
 		CommunicationQuestion question {};

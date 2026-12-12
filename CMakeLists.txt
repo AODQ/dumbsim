@@ -106,7 +106,13 @@ add_library(
 	src/sim/character-crime-talk.cpp
 	src/sim/crime.cpp
 	src/sim/crime-investigation.cpp
+	src/sim/crime-plan.cpp
 	src/sim/crime-log.cpp
+	src/sim/door.cpp
+	src/sim/parcel.cpp
+	src/sim/delivery.cpp
+	src/sim/character-delivery.cpp
+	src/sim/public-hours.cpp
 	src/sim/house.cpp
 	src/sim/house-belief.cpp
 	src/sim/character-cult.cpp
@@ -286,6 +292,8 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-core-post-log.cpp
 		tests/test-sampler.cpp
 		tests/test-zone.cpp
+		tests/test-perf.cpp
+		tests/test-public-hours.cpp
 		tests/test-path.cpp
 		tests/test-path-road.cpp
 		tests/test-world-path.cpp
@@ -336,6 +344,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-venue.cpp
 		tests/test-transit.cpp
 		tests/test-traffic.cpp
+		tests/test-delivery.cpp
 		tests/test-character-memory.cpp
 		tests/test-world-site.cpp
 		tests/test-scenario-town.cpp

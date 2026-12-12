@@ -3,6 +3,7 @@
 #include <sim/calendar.hpp>
 #include <sim/path.hpp>
 #include <sim/vehicle.hpp>
+#include <sim/workplace.hpp>
 #include <sim/zone-region.hpp>
 
 #include <srat/core-array.hpp>
@@ -154,6 +155,8 @@ namespace csim
 		CalendarTimestamp parkedAt;
 		// when it last left the depot
 		CalendarTimestamp leftAt;
+		// who sits in the cab, if anyone
+		entt::entity driver { entt::null };
 	};
 
 	[[nodiscard]]
@@ -193,6 +196,8 @@ namespace csim
 		u32 wanted;
 		// when a vehicle last left the depot, if any did yet
 		std::optional<CalendarTimestamp> sentAt;
+		// where its drivers work, if it needs any
+		std::optional<Workplace> depot {};
 	};
 
 	[[nodiscard]]

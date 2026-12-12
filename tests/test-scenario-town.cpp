@@ -58,8 +58,16 @@ TEST_CASE("scenario town [a hundred households of one to four]") {
 	std::ranges::sort(names);
 	CHECK(std::ranges::adjacent_find(names) == names.end());
 
-	// -- everyone works at one of four offices or as an athlete, a few at night
-	CHECK(csim::workplaces().size() == 5u);
+	// -- everyone works at one of four offices or as an athlete, a few at night,
+	//   or at a store or tavern
+	usize offices = 0u;
+	for (csim::Workplace const workplace : csim::workplaces()) {
+		bool const office = (
+			csim::workplace_kind(workplace) == csim::WorkplaceKind::Office
+		);
+		offices += office ? 1u : 0u;
+	}
+	CHECK(offices == 5u);
 	usize nightWorkers = 0u;
 	for (entt::entity const character : csim::scenario_characters(scenario)) {
 		auto const * const job = (
@@ -130,6 +138,10 @@ TEST_CASE("scenario town [offices keep desks on the floors above]") {
 	CHECK(csim::scenario_zones(town.scenario).size() == 9u);
 	for (csim::Workplace const workplace : csim::workplaces()) {
 		if (csim::workplace_name(workplace) == "athletics") { continue; }
+		bool const office = (
+			csim::workplace_kind(workplace) == csim::WorkplaceKind::Office
+		);
+		if (!office) { continue; }
 		std::vector<usize> perArea {};
 		for (
 			csim::WorldSiteArea const & area

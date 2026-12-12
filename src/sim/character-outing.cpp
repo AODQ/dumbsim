@@ -3,12 +3,14 @@
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
 #include <sim/character-appointment.hpp>
+#include <sim/character-communication.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-errand.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-watch.hpp>
 #include <sim/character.hpp>
+#include <sim/public-hours.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
 #include <sim/transit.hpp>
@@ -99,6 +101,8 @@ struct ImplOutingWindow {
 	csim::CalendarTimestamp end;
 	// where to be by the end, if anywhere
 	std::optional<csim::ZoneRegion> next;
+	// what the person has read about opening hours, if anything
+	csim::CharacterComponentComms const * comms;
 };
 
 // returns when the window ends for someone still at the position, who has to
@@ -172,6 +176,19 @@ auto impl_outing_venue_go(
 
 	// -- book
 	if (!csim::venue_open(venue, arrival, end)) { return false; }
+	if (window.comms) {
+		std::optional<csim::WorldSite> const site = (
+			csim::world_site_of_region(region)
+		);
+		for (csim::PublicHours const & hours : window.comms->hours) {
+			if (
+				site && hours.site == *site
+				&& !csim::public_hours_open_for(hours, arrival, end)
+			) {
+				return false;
+			}
+		}
+	}
 	bool const booked = (
 		csim::venue_book(
 			venue,
@@ -417,6 +434,7 @@ auto impl_outing_plan_character(
 		.start = now,
 		.end = end,
 		.next = soon ? std::optional { next->region } : std::nullopt,
+		.comms = registry.try_get<csim::CharacterComponentComms>(character),
 	};
 
 	// -- hungry, eats out or is left to eat at home
@@ -689,8 +707,9 @@ auto csim::characters_outing_schedule_add(
 	);
 
 	// -- plan
-	srat::array<ScheduleSection, 13> const planSections {{
+	srat::array<ScheduleSection, 14> const planSections {{
 		schedule_section_write<CharacterComponentErrand>(),
+		schedule_section_read<CharacterComponentComms>(),
 		schedule_section_read<CharacterComponentFollow>(),
 		schedule_section_read<CharacterComponentMemory>(),
 		schedule_section_read<TransitVehicle>(),

@@ -1,11 +1,14 @@
 #include <shim/character-idle-region.hpp>
 
+#include <sim/character-communication.hpp>
 #include <sim/character-agenda.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-transit.hpp>
 #include <sim/character-watch.hpp>
 #include <sim/character-activity.hpp>
 #include <sim/character.hpp>
+#include <sim/character-inventory.hpp>
+#include <sim/door.hpp>
 #include <sim/sampler.hpp>
 
 auto csim::shim::characters_idle_return(
@@ -89,7 +92,9 @@ auto csim::shim::characters_idle_schedule_add(
 	u64 const worldSeed
 ) -> void
 {
-	srat::array<ScheduleSection, 12> const sections {{
+	srat::array<ScheduleSection, 15> const sections {{
+		schedule_section_read<Door>(),
+		schedule_section_read<CharacterComponentInventory>(),
 		schedule_section_read<CharacterComponentActivity>(),
 		schedule_section_read<CharacterComponentFollow>(),
 		schedule_section_read<TransitVehicle>(),
@@ -97,6 +102,8 @@ auto csim::shim::characters_idle_schedule_add(
 		schedule_section_read<CharacterComponentIdleRegion>(),
 		schedule_section_read<CharacterComponentAgenda>(),
 		schedule_section_read<CharacterComponentConversation>(),
+		// the hours it has read, to not plan on a closed building
+		schedule_section_read<CharacterComponentComms>(),
 		schedule_section_read<CharacterComponentPosition>(),
 		schedule_section_read<Tile>(),
 		schedule_section_read<Occupant>(),

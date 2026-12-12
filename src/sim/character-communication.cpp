@@ -198,6 +198,28 @@ auto impl_communication_react_invitation(
 	);
 }
 
+// takes note of the hours a building posted, in place of older ones
+static
+auto impl_communication_react_hours(
+	csim::CharacterCommunicationReactInfo const & reactInfo
+) -> void
+{
+	auto * const comms = (
+		reactInfo.registry.try_get<csim::CharacterComponentComms>(
+			reactInfo.character
+		)
+	);
+	if (!comms) { return; }
+	csim::PublicHours const & posted = reactInfo.content.hours;
+	for (csim::PublicHours & known : comms->hours) {
+		if (known.site == posted.site) {
+			known = posted;
+			return;
+		}
+	}
+	comms->hours.emplace_back(posted);
+}
+
 // -----------------------------------------------------------------------------
 // -- character communication
 // -----------------------------------------------------------------------------
@@ -212,6 +234,9 @@ auto csim::character_communication_react(
 			return;
 		case CommunicationKind::Invitation:
 			impl_communication_react_invitation(reactInfo);
+			return;
+		case CommunicationKind::Hours:
+			impl_communication_react_hours(reactInfo);
 			return;
 		// -- no reaction yet
 		case CommunicationKind::Greet:

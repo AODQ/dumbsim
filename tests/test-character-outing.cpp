@@ -174,9 +174,14 @@ TEST_CASE("character outing [work starts at many times of day]") {
 		entt::entity const character
 		: csim::scenario_characters(town.scenario)
 	) {
-		csim::CalendarDuration const start = (
-			town.registry.get<csim::CharacterComponentJob>(character).shift.start
+		auto const & job = (
+			town.registry.get<csim::CharacterComponentJob>(character)
 		);
+		bool const office = (
+			csim::workplace_kind(job.workplace) == csim::WorkplaceKind::Office
+		);
+		if (!office) { continue; }
+		csim::CalendarDuration const start = job.shift.start;
 		starts.emplace(start.ticks);
 		bool const day = (
 			start >= csim::calendar_hours(5u) && start <= csim::calendar_hours(11u)

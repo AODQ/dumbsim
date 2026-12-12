@@ -9,6 +9,7 @@
 
 #include <entt/entity/entity.hpp>
 
+#include <optional>
 #include <source_location>
 #include <string_view>
 
@@ -44,10 +45,25 @@ namespace csim
 {
 	struct Workplace { u64 id; };
 
+	enum struct WorkplaceKind : u8 {
+		Office,
+		Store,
+		Tavern,
+		// where a transit line's vehicles wait, and their drivers start
+		TramDepot,
+		// where orders are taken out from in vans
+		ParcelDepot,
+	};
+
 	struct WorkplaceCreateInfo {
 		// copied
 		char const * name;
 		WorldSite site;
+		WorkplaceKind kind { WorkplaceKind::Office };
+		// open to anyone, from the time of day for as long, when it is a
+		//   store or a tavern
+		CalendarDuration opens {};
+		CalendarDuration openLength {};
 	};
 
 	[[nodiscard]]
@@ -70,6 +86,22 @@ namespace csim
 
 	[[nodiscard]]
 	auto workplace_site(Workplace const workplace) -> WorldSite;
+
+	[[nodiscard]]
+	auto workplace_kind(Workplace const workplace) -> WorkplaceKind;
+
+	// returns when it opens each day and for how long, nothing for an office
+	[[nodiscard]]
+	auto workplace_hours(Workplace const workplace) -> WorkShift;
+
+	// returns the workplace of the site, if any
+	[[nodiscard]]
+	auto workplace_of_site(WorldSite const site) -> std::optional<Workplace>;
+
+	auto workplace_worker_remove(
+		Workplace const workplace,
+		entt::entity const worker
+	) -> void;
 
 	auto workplace_worker_add(
 		Workplace const workplace,

@@ -41,6 +41,8 @@ namespace csim
 		u32 building;
 		// how strongly light spills out of it onto the street at night
 		f32 emit;
+		// see through, drawn after everything solid and casting no shadow
+		bool glass;
 	};
 
 	struct ViewportActor {
@@ -77,13 +79,28 @@ namespace csim
 		f32 radius;
 		// from 0 to 1
 		f32 alpha;
+		// text is plain under the point, instead of in a box above it
+		bool below { false };
 	};
 
-	// what the camera can follow
-	struct ViewportFocus {
-		f32v3 position;
-		// floor the focus stands on, shown as the top one when followed
-		i32 level;
+	enum class ViewportViewKind : u8 {
+		// nothing to look through
+		None,
+		Person,
+	};
+
+	// what the first person view looks through, set again every frame. a
+	//   vehicle could be another kind with its own fields
+	struct ViewportView {
+		ViewportViewKind kind { ViewportViewKind::None };
+		// middle of the feet of a person
+		f32v3 position {};
+		// direction faced along the ground, of any length, zero for none
+		f32v2 facing {};
+		// floor stood on
+		i32 level { 0 };
+		// the actor drawn as this person, which is left out of their view
+		std::optional<u32> actor {};
 	};
 
 	// needs a current opengl 3.3 core context, null if the loader fails
@@ -132,11 +149,41 @@ namespace csim
 	// shows the floor, clamped to the ones the scene has
 	auto viewport_level_set(Viewport & viewport, i32 const level) -> void;
 
+	// returns true if there was a right click since the last call, whether or
+	//   not it landed on an actor
+	[[nodiscard]]
+	auto viewport_clicked_take(Viewport & viewport) -> bool;
+
 	// returns the actor a right click landed on since the last call, if any
 	[[nodiscard]]
 	auto viewport_picked_take(Viewport & viewport) -> std::optional<u32>;
 
 	// sets the multisample count, 1 being none, clamped to what the GPU has
+	struct ViewportShadow
+	{
+		bool enabled;
+		// side of the square shadow map in texels
+		i32 size;
+		// 0 is a hard edge, 1 and 2 filter with 8 and 16 blue noise taps
+		i32 soft;
+		// reach of the filter in shadow map texels
+		f32 radius;
+		f32 bias;
+	};
+
+	auto viewport_shadow_set(
+		Viewport & viewport,
+		ViewportShadow const & shadow
+	) -> void;
+
+	auto viewport_shadow(Viewport const & viewport) -> ViewportShadow;
+
+	// the feet of the selected person, drawn standing in a glow, or none
+	auto viewport_selected_set(
+		Viewport & viewport,
+		std::optional<f32v3> const feet
+	) -> void;
+
 	auto viewport_samples_set(Viewport & viewport, i32 const samples) -> void;
 	[[nodiscard]]
 	auto viewport_samples(Viewport const & viewport) -> i32;
@@ -156,23 +203,39 @@ namespace csim
 	[[nodiscard]]
 	auto viewport_hovered(Viewport const & viewport) -> std::optional<u32>;
 
-	// writes the next rendered image to a binary ppm file
+	// writes the next rendered image to a binary ppm file, of the first person
+	//   view or the isometric one
 	auto viewport_capture_request(
 		Viewport & viewport,
-		std::string const & path
+		std::string const & path,
+		bool const firstPerson = false
 	) -> void;
 
 	// returns true once the requested capture has been written
 	[[nodiscard]]
 	auto viewport_capture_done(Viewport const & viewport) -> bool;
 
-	// sets what the follow button and checkbox of the panel track, unset
-	//   when there is nothing
-	auto viewport_focus_set(
+	// the point the camera looks at, which the caller can move to keep the
+	//   view in step with another one
+	[[nodiscard]]
+	auto viewport_target(Viewport const & viewport) -> f32v3;
+	auto viewport_target_set(Viewport & viewport, f32v3 const target) -> void;
+
+	// returns the floor shown on top
+	[[nodiscard]]
+	auto viewport_level(Viewport const & viewport) -> i32;
+
+	// sets what the first person view looks through
+	auto viewport_view_set(
 		Viewport & viewport,
-		std::optional<ViewportFocus> const focus
+		ViewportView const & view
 	) -> void;
 
-	// draws the panel, must be called between imgui's new frame and render
-	auto viewport_panel(Viewport & viewport) -> void;
+	// draws the isometric panel, must be called between imgui's new frame and
+	//   render
+	auto viewport_panel_isometric(Viewport & viewport) -> void;
+
+	// draws the first person panel, which says there is no compatible view
+	//   unless the view is set
+	auto viewport_panel_firstperson(Viewport & viewport) -> void;
 }

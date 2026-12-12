@@ -58,10 +58,14 @@ auto csim::character_stalk_seek(CharacterStalkSeekInfo const & seekInfo) -> bool
 	auto & agenda = registry.get<csim::CharacterComponentAgenda>(character);
 	bool const busy = (
 		agenda.agendaAtTimestamp(now).has_value()
-		|| registry.get<csim::CharacterComponentConversation>(character)
+		|| (
+			registry.get<csim::CharacterComponentConversation>(character)
 			.conversation.id != 0u
-		|| registry.get<csim::CharacterComponentActivity>(character).kind
+		)
+		|| (
+			registry.get<csim::CharacterComponentActivity>(character).kind
 			!= csim::CharacterActivityKind::Idle
+		)
 	);
 	if (busy) { return false; }
 
@@ -100,8 +104,10 @@ auto csim::character_stalk_seek(CharacterStalkSeekInfo const & seekInfo) -> bool
 				spotted.persona == *persona
 				&& spotted.stay.site
 				&& csim::world_site_valid(*spotted.stay.site)
-				&& csim::world_site_kind(*spotted.stay.site)
+				&& (
+					csim::world_site_kind(*spotted.stay.site)
 					== csim::WorldSiteKind::Meeting
+				)
 			);
 			if (out) { site = spotted.stay.site; }
 		}

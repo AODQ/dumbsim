@@ -32,6 +32,8 @@ namespace csim
 		u8 sociability = 50u;
 		// how well they hold their drink
 		u8 resistance = 50u;
+		// how carefully they look out for themselves and their things
+		u8 cautiousness = 50u;
 	};
 
 	struct CharacterComponentPersonality {

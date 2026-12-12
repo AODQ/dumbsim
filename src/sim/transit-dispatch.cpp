@@ -320,10 +320,13 @@ auto impl_transit_depot_manage(
 		bool const coming = moving && reach + body >= length;
 		if (leaving || there || coming) { return; }
 	}
+	// -- with someone to drive it, on a line that needs drivers
+	bool const driven = line.service.depot.has_value();
 	std::optional<csim::TransitVehicle> next {};
 	for (csim::TransitVehicle const vehicle : fleet) {
 		csim::TransitVehicleData const & data = impl_transit_vehicle(vehicle);
 		if (!data.parked) { continue; }
+		if (driven && data.driver == entt::null) { continue; }
 		bool const longer = (
 			!next || data.parkedAt < impl_transit_vehicle(*next).parkedAt
 		);

@@ -3,6 +3,7 @@
 #include <sim/calendar.hpp>
 #include <sim/executor.hpp>
 #include <sim/schedule.hpp>
+#include <sim/world-site.hpp>
 #include <sim/zone-region.hpp>
 
 #include <entt/entity/registry.hpp>
@@ -53,6 +54,9 @@ namespace csim
 		// keeping an eye on a house, and looking in
 		Case,
 		Peek,
+		// taking things to people's doors, and fetching one left at the door
+		Deliver,
+		Fetch,
 	};
 
 	// returns true if it is easily dropped for something better
@@ -67,6 +71,8 @@ namespace csim
 		CalendarTimestamp start;
 		// one tick after the commitment
 		CalendarTimestamp end;
+		// a site it unlocks once there, and locks after, if any
+		WorldSite opens {};
 	};
 
 	struct CharacterComponentAgenda {

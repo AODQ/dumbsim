@@ -101,6 +101,7 @@ auto csim::crime_near(
 ) -> bool
 {
 	if (csim::world_site_contains(crime.home, position)) { return true; }
+	if (!csim::household_valid(crime.household)) { return false; }
 	csim::ZoneRegion const home = csim::household_home_area(crime.household);
 	if (csim::zone_region_zone(home).id != position.zone.id) { return false; }
 	i32bbox2 const bounds = csim::zone_region_bounds(home);

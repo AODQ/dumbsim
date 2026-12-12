@@ -46,11 +46,22 @@ namespace csim
 	// how much more a step onto the road costs, away from crosswalks
 	static constexpr u32 skPathCostRoadScale = 50u;
 
+	// which doors may be walked through, every one of them when unset
+	struct PathDoorFilter {
+		auto (*open)(
+			void const * context,
+			Zone const zone,
+			i32v2 const position
+		) -> bool { nullptr };
+		void const * context { nullptr };
+	};
+
 	struct ZonePathFindInfo {
 		Zone zone;
 		i32v2 src;
 		i32v2 dst;
 		PathScratch scratch;
+		PathDoorFilter doors {};
 	};
 
 	// returns the steps to travel from `src` to `dst` within a single zone
@@ -94,6 +105,7 @@ namespace csim
 		ZonePosition src;
 		ZonePosition dst;
 		PathScratch scratch;
+		PathDoorFilter doors {};
 	};
 
 	// returns the steps to travel from `src` to `dst`, crossing zone links

@@ -185,6 +185,7 @@ auto csim::houses_create() -> void
 				.site = site,
 				.openings = openings,
 				.lookout = impl_house_region("lookout", *lookout),
+				.doorstep = impl_house_region("doorstep", openings[0].outside),
 				.peek = impl_house_region("peek", through.outside),
 				.peekThrough = through,
 			}
@@ -196,6 +197,7 @@ auto csim::houses_clear() -> void
 {
 	for (House const & house : impl_houses()) {
 		zone_region_destroy(house.lookout);
+		zone_region_destroy(house.doorstep);
 		zone_region_destroy(house.peek);
 	}
 	impl_houses().clear();

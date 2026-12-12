@@ -352,7 +352,16 @@ auto impl_glance_chance(
 		registry.get<csim::CharacterComponentFacing>(character).direction,
 		*offset
 	);
-	return skImplGlanceChance * close * (ahead ? 1.0f : skImplGlanceBehind);
+	// -- and more so for the cautious
+	u32 const cautious = std::min<u32>(
+		csim::character_personality(registry, character).cautiousness,
+		100u
+	);
+	f32 const alert = static_cast<f32>(50u + cautious) / 100.0f;
+	return (
+		skImplGlanceChance * close * alert
+		* (ahead ? 1.0f : skImplGlanceBehind)
+	);
 }
 
 static

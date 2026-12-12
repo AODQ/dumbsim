@@ -1,6 +1,7 @@
 #pragma once
 
 #include <sim/calendar.hpp>
+#include <sim/public-hours.hpp>
 #include <sim/communication-content.hpp>
 #include <sim/comms.hpp>
 #include <sim/executor.hpp>
@@ -56,6 +57,8 @@ namespace csim
 	struct CharacterComponentComms {
 		// when the character next checks its channels
 		CalendarTimestamp nextCheck;
+		// the hours of buildings it has read about, one for each
+		std::vector<PublicHours> hours;
 	};
 
 	struct CharactersCommsReadInfo {

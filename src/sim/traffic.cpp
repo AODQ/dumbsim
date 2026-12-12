@@ -110,9 +110,10 @@ auto impl_traffic_ahead(
 	return (to + length - from % length) % length;
 }
 
-// works out where routes cross again, whenever any of them changed
+// works out where routes cross again, whenever any of them changed, returns
+//   true if it did
 static
-auto impl_traffic_junctions_update() -> void
+auto impl_traffic_junctions_update() -> bool
 {
 	// -- check if anything changed
 	ImplTrafficJunctions & junctions = impl_traffic_junctions();
@@ -121,11 +122,12 @@ auto impl_traffic_junctions_update() -> void
 		key = csim::hash_u64_combine(key, vehicle.id);
 		key = csim::hash_u64_combine(key, csim::vehicle_data(vehicle).routeVersion);
 	}
-	if (key == junctions.key && junctions.version != 0u) { return; }
+	if (key == junctions.key && junctions.version != 0u) { return false; }
 	junctions.key = key;
 	junctions.version += 1u;
 	junctions.tiles.clear();
 	junctions.dims.clear();
+	junctions.holders.clear();
 
 	// -- every route once, by what it is like
 	struct Route { u64 zone; u64 hash; csim::Vehicle vehicle; };
@@ -216,6 +218,7 @@ auto impl_traffic_junctions_update() -> void
 			next += 1u;
 		}
 	}
+	return true;
 }
 
 // returns the junctions under the front car at a point of the route
@@ -356,16 +359,22 @@ auto impl_traffic_gate_enter(
 	return false;
 }
 
-// lets go of the gate, if the vehicle has it
+// lets go of the gate, if the vehicle has it, a crosswalk then staying open a
+//   while unless handed straight back
 static
 auto impl_traffic_gate_leave(
 	ImplTrafficGate const gate,
 	u64 const vehicle,
-	csim::CalendarTimestamp const timestamp
+	csim::CalendarTimestamp const timestamp,
+	bool const handBack = false
 ) -> void
 {
 	switch (gate.kind) {
 		case ImplTrafficGateKind::Crosswalk:
+			if (handBack) {
+				csim::crosswalk_lock_return({ gate.id }, vehicle);
+				return;
+			}
 			csim::crosswalk_unlock({ gate.id }, vehicle, timestamp);
 			return;
 		case ImplTrafficGateKind::Junction: {
@@ -378,6 +387,46 @@ auto impl_traffic_gate_leave(
 }
 
 // returns what traffic knows of the vehicle, up to date with its route
+static
+auto impl_traffic_vehicle(csim::Vehicle const vehicle) -> ImplTrafficVehicle &;
+
+// lets go of crosswalks held for a route vehicles left, and once junctions
+//   are worked out again holds on to those vehicles are in
+static
+auto impl_traffic_gates_sync(csim::CalendarTimestamp const timestamp) -> void
+{
+	// -- routes that changed
+	bool const junctions = impl_traffic_junctions_update();
+	for (csim::Vehicle const vehicle : csim::vehicles()) {
+		auto const known = impl_traffic_vehicles().find(vehicle.id);
+		if (known == impl_traffic_vehicles().end()) { continue; }
+		u32 const version = csim::vehicle_data(vehicle).routeVersion;
+		if (known->second.routeVersion == version) { continue; }
+		for (ImplTrafficCrossing const & crossing : known->second.crossings) {
+			if (crossing.gate.kind != ImplTrafficGateKind::Crosswalk) { continue; }
+			impl_traffic_gate_leave(crossing.gate, vehicle.id, timestamp);
+		}
+	}
+	if (!junctions) { return; }
+
+	// -- junctions anyone is in
+	auto & holders = impl_traffic_junctions().holders;
+	for (csim::Vehicle const vehicle : csim::vehicles()) {
+		csim::VehicleData const & data = csim::vehicle_data(vehicle);
+		if (data.stored || data.route.tiles.empty()) { continue; }
+		for (
+			ImplTrafficCrossing const & crossing
+			: impl_traffic_vehicle(vehicle).crossings
+		) {
+			if (crossing.gate.kind != ImplTrafficGateKind::Junction) { continue; }
+			u32 const past = impl_traffic_ahead(data, crossing.enter, data.cursor);
+			if (past < crossing.length) {
+				holders.try_emplace(crossing.gate.id, vehicle.id);
+			}
+		}
+	}
+}
+
 static
 auto impl_traffic_vehicle(csim::Vehicle const vehicle) -> ImplTrafficVehicle &
 {
@@ -549,32 +598,67 @@ auto impl_traffic_speed_within(
 // -----------------------------------------------------------------------------
 
 // returns the furthest the vehicle may go before a gate that won't let it in,
-//   holding on to those that do
+//   holding on to those that do, but none it would wait in or beyond
 static
 auto impl_traffic_gates(
 	csim::Vehicle const vehicle,
 	u32 const room,
 	u32 const lookahead,
+	// how far it sees, which is as far as it can tell there is room
+	u32 const horizon,
 	csim::CalendarTimestamp const timestamp
 ) -> u32
 {
+	// -- the gates ahead, asked in turn
 	csim::VehicleData const & data = csim::vehicle_data(vehicle);
+	struct Ahead { ImplTrafficCrossing crossing; u32 ahead; };
+	std::vector<Ahead> asked {};
 	u32 limit = UINT32_MAX;
 	for (
 		ImplTrafficCrossing const & crossing
 		: impl_traffic_vehicle(vehicle).crossings
 	) {
+		// -- in it already, which it waits in for whoever else has it, such as
+		//   when it set off from inside of it
 		u32 const past = impl_traffic_ahead(data, crossing.enter, data.cursor);
-		if (past < crossing.length) { continue; }
+		if (past < crossing.length) {
+			bool const waits = (
+				crossing.gate.kind == ImplTrafficGateKind::Junction
+				&& !impl_traffic_gate_enter(crossing.gate, vehicle.id, timestamp)
+			);
+			if (waits) { limit = 0u; }
+			continue;
+		}
 		u32 const ahead = impl_traffic_ahead(data, data.cursor, crossing.enter);
 		if (ahead > lookahead || ahead == 0u) { continue; }
 
 		// only entered with room to leave it again on the other side
 		bool const enters = (
-			ahead + crossing.length <= room
+			std::min(ahead + crossing.length, horizon) <= room
 			&& impl_traffic_gate_enter(crossing.gate, vehicle.id, timestamp)
 		);
+		asked.emplace_back(Ahead { .crossing = crossing, .ahead = ahead });
 		if (!enters) { limit = std::min(limit, ahead - 1u); }
+	}
+
+	// -- let go of any it would stand in, or not reach, while it waits, so
+	//   that whoever waits on it can go first
+	for (bool changed = limit != UINT32_MAX; changed; ) {
+		changed = false;
+		for (Ahead const & gate : asked) {
+			bool const waitsIn = limit < gate.ahead + gate.crossing.length;
+			if (!waitsIn) { continue; }
+			impl_traffic_gate_leave(
+				gate.crossing.gate,
+				vehicle.id,
+				timestamp,
+				true
+			);
+			if (gate.ahead - 1u < limit) {
+				limit = gate.ahead - 1u;
+				changed = true;
+			}
+		}
 	}
 	return limit;
 }
@@ -594,8 +678,8 @@ auto impl_traffic_gates_release(
 	) {
 		u32 const past = impl_traffic_ahead(data, crossing.enter, data.cursor);
 		bool const over = past < crossing.length;
-		u32 const length = static_cast<u32>(data.route.tiles.size());
-		bool const near = data.route.loops && length - past <= lookahead;
+		u32 const ahead = impl_traffic_ahead(data, data.cursor, crossing.enter);
+		bool const near = ahead <= lookahead;
 		if ((over || near) && !data.stored) { continue; }
 		impl_traffic_gate_leave(crossing.gate, vehicle.id, timestamp);
 	}
@@ -660,7 +744,7 @@ auto impl_traffic_vehicle_drive(
 	);
 	limit = std::min(
 		limit,
-		impl_traffic_gates(vehicle, room, lookahead, timestamp)
+		impl_traffic_gates(vehicle, room, lookahead, horizon, timestamp)
 	);
 
 	// -- as fast as it may, and can still stop in time
@@ -728,7 +812,7 @@ auto impl_traffic_vehicle_drive(
 auto csim::traffic_drive(TrafficDriveInfo const & driveInfo) -> void
 {
 	// -- where routes cross, and everything on the road is
-	impl_traffic_junctions_update();
+	impl_traffic_gates_sync(driveInfo.timestamp);
 	for (auto & [zone, grid] : impl_traffic_grids()) {
 		std::ranges::fill(grid.owners, 0u);
 	}

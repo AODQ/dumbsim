@@ -1,6 +1,8 @@
 #include <sim/character-transit.hpp>
 
+#include <sim/character-agenda.hpp>
 #include <sim/character-conversation.hpp>
+#include <sim/character-routine.hpp>
 #include <sim/character.hpp>
 #include <sim/comms.hpp>
 #include <sim/conversation-space.hpp>
@@ -68,6 +70,16 @@ auto impl_transit_near(
 	);
 }
 
+// returns true if the character drives the vehicle
+static
+auto impl_transit_driving(
+	entt::entity const character,
+	csim::TransitVehicle const vehicle
+) -> bool
+{
+	return csim::transit_vehicle_data(vehicle).driver == character;
+}
+
 static
 auto impl_transit_talking(
 	entt::registry const & registry,
@@ -114,13 +126,19 @@ auto csim::character_transit_direct(
 	CalendarTimestamp const timestamp
 ) -> std::optional<ZoneRegion>
 {
+	// -- in a vehicle on no line, which lets it out where it stops
+	ZonePosition const position = (
+		registry.get<CharacterComponentPosition>(character).value
+	);
+	bool const carried = (
+		vehicle_of_zone(position.zone)
+		&& !transit_vehicle_of_zone(position.zone)
+	);
+	if (carried) { return std::nullopt; }
 	auto * const transit = (
 		registry.try_get<CharacterComponentTransit>(character)
 	);
 	if (!transit || transit_lines().empty()) { return region; }
-	ZonePosition const position = (
-		registry.get<CharacterComponentPosition>(character).value
-	);
 	u32 const speed = (
 		registry.get<CharacterComponentMovement>(character).speed
 	);
@@ -130,6 +148,7 @@ auto csim::character_transit_direct(
 
 	// -- riding, find where to get off if headed somewhere new
 	if (vehicle) {
+		if (impl_transit_driving(character, *vehicle)) { return std::nullopt; }
 		if (transit->goal == region && !transit->rides.empty()) {
 			return std::nullopt;
 		}
@@ -232,7 +251,10 @@ auto csim::character_transit_idle(
 	ZonePosition const position = (
 		registry.get<CharacterComponentPosition>(character).value
 	);
-	if (transit_vehicle_of_zone(position.zone)) { return true; }
+	std::optional<TransitVehicle> const vehicle = (
+		transit_vehicle_of_zone(position.zone)
+	);
+	if (vehicle) { return !impl_transit_driving(character, *vehicle); }
 	auto const * const transit = (
 		registry.try_get<CharacterComponentTransit>(character)
 	);
@@ -415,7 +437,9 @@ auto impl_transit_people(entt::registry const & registry) -> ImplTransitPeople
 					.value.zone
 			)
 		);
-		if (vehicle) { people.riders[vehicle->id].emplace_back(character); }
+		if (vehicle && !impl_transit_driving(character, *vehicle)) {
+			people.riders[vehicle->id].emplace_back(character);
+		}
 	}
 	auto const byId = [](entt::entity const character) {
 		return entt::to_integral(character);
@@ -425,6 +449,115 @@ auto impl_transit_people(entt::registry const & registry) -> ImplTransitPeople
 		std::ranges::sort(inside, {}, byId);
 	}
 	return people;
+}
+
+// -----------------------------------------------------------------------------
+// -- drivers
+// -----------------------------------------------------------------------------
+
+// returns true if the character is due at work where it works now
+static
+auto impl_transit_driver_on_shift(
+	entt::registry const & registry,
+	entt::entity const character,
+	csim::CalendarTimestamp const timestamp
+) -> bool
+{
+	auto const * const agenda = (
+		registry.try_get<csim::CharacterComponentAgenda>(character)
+	);
+	auto const * const job = (
+		registry.try_get<csim::CharacterComponentJob>(character)
+	);
+	if (!agenda || !job) { return false; }
+	std::optional<csim::CharacterAgendaEntry> const entry = (
+		agenda->agendaAtTimestamp(timestamp)
+	);
+	return (
+		entry
+		&& entry->purpose == csim::CharacterAgendaPurpose::Work
+		&& entry->region == job->desks
+	);
+}
+
+// lets drivers whose shift is over out of vehicles put away, and drivers come
+//   to work on the first platform into vehicles without one
+static
+auto impl_transit_drivers_change(
+	entt::registry & registry,
+	csim::TransitLine const line,
+	csim::CalendarTimestamp const timestamp,
+	u64 const worldSeed
+) -> void
+{
+	std::optional<csim::Workplace> const depot = (
+		csim::transit_line_service(line).depot
+	);
+	if (!depot) { return; }
+	csim::ZoneRegion const platform = impl_transit_platform(line, 0u);
+	csim::SampleStream stream = csim::SampleStream::create(
+		csim::SampleStreamCreateInfo {
+			.worldSeed = worldSeed,
+			.time = timestamp.tick,
+			.entity = line.id,
+			.tag = csim::hash_tag("transit-drivers"),
+		}
+	);
+
+	// -- off, once the vehicle is put away
+	srat::slice<csim::TransitVehicle const> const fleet = (
+		csim::transit_line_vehicles(line)
+	);
+	for (csim::TransitVehicle const vehicle : fleet) {
+		csim::TransitVehicleData & data = csim::transit_vehicle_data_mut(vehicle);
+		if (!data.parked || data.driver == entt::null) { continue; }
+		if (impl_transit_driver_on_shift(registry, data.driver, timestamp)) {
+			continue;
+		}
+		std::optional<csim::ZonePosition> const tile = (
+			csim::zone_region_free_tile_pick(platform, stream)
+		);
+		if (!tile) { continue; }
+		impl_transit_pass_doors(registry, data.driver, *tile);
+		auto & transit = (
+			registry.get<csim::CharacterComponentTransit>(data.driver)
+		);
+		transit.rides.clear();
+		transit.goal = {};
+		data.driver = entt::null;
+	}
+
+	// -- on, from the platform
+	for (entt::entity const driver : csim::workplace_workers(*depot)) {
+		csim::ZonePosition const position = (
+			registry.get<csim::CharacterComponentPosition>(driver).value
+		);
+		bool const ready = (
+			csim::zone_region_contains(platform, position)
+			&& impl_transit_driver_on_shift(registry, driver, timestamp)
+		);
+		if (!ready) { continue; }
+		auto const free = std::ranges::find_if(
+			fleet,
+			[](csim::TransitVehicle const vehicle) {
+				csim::TransitVehicleData const & data = (
+					csim::transit_vehicle_data(vehicle)
+				);
+				return data.parked && data.driver == entt::null;
+			}
+		);
+		if (free == fleet.end()) { return; }
+		csim::TransitVehicleData & data = csim::transit_vehicle_data_mut(*free);
+		std::optional<csim::ZonePosition> const tile = (
+			csim::zone_region_free_tile_pick(
+				csim::vehicle_data(data.vehicle).insideRegion,
+				stream
+			)
+		);
+		if (!tile) { continue; }
+		impl_transit_pass_doors(registry, driver, *tile);
+		data.driver = driver;
+	}
 }
 
 auto csim::characters_transit_demand(
@@ -474,6 +607,12 @@ auto csim::characters_transit_board(
 	// -- at every stop
 	u64 number = 0u;
 	for (TransitLine const line : transit_lines()) {
+		impl_transit_drivers_change(
+			registry,
+			line,
+			boardInfo.timestamp,
+			boardInfo.worldSeed
+		);
 		for (TransitVehicle const vehicle : transit_line_vehicles(line)) {
 			number += 1u;
 			if (!transit_vehicle_doors_open(vehicle)) { continue; }
@@ -567,10 +706,12 @@ auto csim::characters_transit_schedule_add(
 	traffic_schedule_add(schedule);
 
 	// -- let people off and on
-	srat::array<ScheduleSection, 12> const boardSections {{
+	srat::array<ScheduleSection, 14> const boardSections {{
 		schedule_section_read<Tile>(),
-		schedule_section_read<TransitVehicle>(),
 		schedule_section_read<Vehicle>(),
+		schedule_section_read<CharacterComponentAgenda>(),
+		schedule_section_read<CharacterComponentJob>(),
+		schedule_section_write<TransitVehicle>(),
 		schedule_section_write<Occupant>(),
 		schedule_section_write<Conversation>(),
 		schedule_section_write<CharacterComponentTransit>(),

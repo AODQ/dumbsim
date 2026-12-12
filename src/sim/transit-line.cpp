@@ -134,6 +134,7 @@ auto impl_transit_vehicle_create(
 			.parked = true,
 			.parkedAt = {},
 			.leftAt = {},
+			.driver = entt::null,
 		}
 	);
 	impl_transit_vehicles().emplace(vehicle.id, serving);

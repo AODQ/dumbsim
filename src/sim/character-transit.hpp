@@ -18,7 +18,7 @@
 //   CharacterComponentTrail, CharacterComponentPath,
 //   CharacterComponentMovement, CharacterComponentConversation
 // reads
-//   Tile, CommsChannel
+//   Tile, CommsChannel, CharacterComponentAgenda, CharacterComponentJob
 // in order
 //   character-transit-count, transit-lines-run, traffic-drive,
 //   character-transit-board

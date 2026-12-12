@@ -99,6 +99,7 @@ auto impl_conversation_line_duration(
 		case csim::CommunicationKind::Announcement:
 		case csim::CommunicationKind::Response:
 		case csim::CommunicationKind::TransitLap:
+		case csim::CommunicationKind::Hours:
 			break;
 	}
 	SRAT_ASSERT(false && "no duration for this kind");
@@ -472,7 +473,12 @@ auto csim::characters_conversation_start(
 						static_cast<f32>(personality.sociability) / 50.0f
 					);
 					bool const stranger = !exchange;
-					f32 const open = stranger ? social * social : social;
+					// and cautious people less so to strangers
+					u32 const cautious = (
+						std::min<u32>(personality.cautiousness, 100u)
+					);
+					f32 const wary = static_cast<f32>(150u - cautious) / 100.0f;
+					f32 const open = stranger ? social * social * wary : social;
 
 					// and join in with others, if there aren't too many yet
 					usize const talking = (

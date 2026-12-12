@@ -813,6 +813,8 @@ auto impl_cult_meeting_decide(
 			case csim::CharacterAgendaPurpose::Flee:
 			case csim::CharacterAgendaPurpose::Case:
 			case csim::CharacterAgendaPurpose::Peek:
+			case csim::CharacterAgendaPurpose::Deliver:
+			case csim::CharacterAgendaPurpose::Fetch:
 				break;
 		}
 	}

@@ -1,5 +1,12 @@
 #include <sim/character.hpp>
 
+#include <sim/character-household.hpp>
+#include <sim/character-intoxication.hpp>
+#include <sim/character-inventory.hpp>
+#include <sim/character-mood.hpp>
+#include <sim/character-personality.hpp>
+#include <sim/door.hpp>
+
 #include <sim/character-transit.hpp>
 #include <sim/crosswalk.hpp>
 #include <sim/character-facing.hpp>
@@ -121,6 +128,10 @@ auto csim::character_path_set(
 // ticks between a character looking for a route
 static constexpr u64 skImplCharacterTravelInterval = 8u;
 
+// ticks a character waits to look again after finding no route, as a shut
+//   building stays shut for a while and searching it out is the costliest
+static constexpr csim::CalendarDuration skImplCharacterTravelRetry { 32u };
+
 auto csim::character_travel_due(
 	entt::registry const & registry,
 	entt::entity const character,
@@ -143,6 +154,7 @@ auto csim::character_travel_due(
 	}
 
 	// -- look now and then
+	if (timestamp < path.retryAt) { return false; }
 	u64 const stagger = entt::to_integral(character);
 	return (timestamp.tick + stagger) % skImplCharacterTravelInterval == 0u;
 }
@@ -196,17 +208,38 @@ auto csim::character_travel_to_region(
 	std::optional<ZonePosition> const tile = (
 		zone_region_free_tile_pick(*target, travelInfo.stream)
 	);
-	if (!tile) { return false; }
+	auto & pathWrite = registry.get<CharacterComponentPath>(character);
+	if (!tile) {
+		pathWrite.retryAt = travelInfo.timestamp + skImplCharacterTravelRetry;
+		return false;
+	}
 
-	// -- search for path
+	// -- no plan to go somewhere that posts it is closed
+	DoorRouteInfo const doors {
+		.registry = &registry,
+		.character = character,
+		.destination = world_site_at(*tile),
+		.origin = world_site_at(position),
+		.timestamp = travelInfo.timestamp,
+	};
+	if (door_route_shut(doors)) {
+		pathWrite.retryAt = travelInfo.timestamp + skImplCharacterTravelRetry;
+		return false;
+	}
+
+	// -- search for path, around doors it knows it can't get through
 	srat::slice<ZonePosition const> const steps = world_path_find(
 		WorldPathFindInfo {
 			.src = position,
 			.dst = *tile,
 			.scratch = travelInfo.scratch,
+			.doors = door_route_filter(doors),
 		}
 	);
-	if (steps.empty()) { return false; }
+	if (steps.empty()) {
+		pathWrite.retryAt = travelInfo.timestamp + skImplCharacterTravelRetry;
+		return false;
+	}
 
 	// -- set and use new path
 	character_path_set(registry, character, steps);
@@ -604,7 +637,8 @@ static
 auto impl_character_try_move(
 	entt::registry & registry,
 	entt::entity const character,
-	csim::PathScratch const scratch
+	csim::PathScratch const scratch,
+	csim::CalendarTimestamp const timestamp
 ) -> bool
 {
 	csim::ZonePosition const position = (
@@ -615,6 +649,18 @@ auto impl_character_try_move(
 	);
 	csim::Tile const tile = csim::zone_tile(next.zone, next.position);
 	if (!csim::tile_passable(tile)) { return false; }
+
+	// -- doors it can't open
+	bool const opens = csim::door_pass(
+		csim::DoorPassInfo {
+			.registry = registry,
+			.character = character,
+			.from = position,
+			.to = next,
+			.timestamp = timestamp,
+		}
+	);
+	if (!opens) { return false; }
 
 	// -- stairs
 	if (impl_character_step_stairs(position, next)) {
@@ -913,7 +959,12 @@ auto csim::characters_move_resolve(
 					continue;
 				}
 				moved = (
-					impl_character_try_move(registry, character, scratch)
+					impl_character_try_move(
+						registry,
+						character,
+						scratch,
+						resolveInfo.timestamp
+					)
 					|| moved
 				);
 			}
@@ -950,6 +1001,29 @@ auto csim::characters_move_resolve(
 			intent.next = next;
 			intent.ready = true;
 			anyReady = true;
+		}
+	}
+
+	// -- lock up behind, or not, after going through doors
+	for (entt::entity const character : order) {
+		auto const & trail = (
+			registry.get<CharacterComponentTrail>(character).positions
+		);
+		for (usize step = 1u; step < trail.size(); ++step) {
+			bool const through = (
+				door_at(trail[step - 1u]).has_value()
+				&& !door_at(trail[step]).has_value()
+			);
+			if (!through) { continue; }
+			door_passed(
+				DoorPassInfo {
+					.registry = registry,
+					.character = character,
+					.from = trail[step - 1u],
+					.to = trail[step],
+					.timestamp = resolveInfo.timestamp,
+				}
+			);
 		}
 	}
 
@@ -1044,8 +1118,14 @@ auto csim::characters_schedule_add(Schedule const schedule) -> void
 
 	// -- resolve
 	// occupancy is identified by the Occupant type
-	srat::array<ScheduleSection, 8> const resolveSections {{
+	srat::array<ScheduleSection, 14> const resolveSections {{
 		schedule_section_read<Tile>(),
+		schedule_section_write<Door>(),
+		schedule_section_read<CharacterComponentInventory>(),
+		schedule_section_read<CharacterComponentPersonality>(),
+		schedule_section_read<CharacterComponentIntoxication>(),
+		schedule_section_read<CharacterComponentHousehold>(),
+		schedule_section_read<CharacterComponentMood>(),
 		schedule_section_write<CharacterComponentTrail>(),
 		schedule_section_write<CharacterComponentPosition>(),
 		schedule_section_write<CharacterComponentPath>(),

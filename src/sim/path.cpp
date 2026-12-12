@@ -57,6 +57,8 @@ static constexpr u8 skImplWorldPathTileLink = 1u << 1u;
 // set once it is known whether the tile is passable
 static constexpr u8 skImplWorldPathTileChecked = 1u << 2u;
 static constexpr u8 skImplWorldPathTileRoad = 1u << 3u;
+// a door, passable or not depending on who asks
+static constexpr u8 skImplWorldPathTileDoor = 1u << 7u;
 
 static constexpr u32 skImplPathUnreachable = UINT32_MAX;
 
@@ -305,7 +307,16 @@ auto csim::zone_path_find(
 			position.x >= 0 && position.x < extent.x
 			&& position.y >= 0 && position.y < extent.y
 		);
-		return inside && tile_passable(tiles[tileIndex(position)]);
+		if (!inside) { return false; }
+		Tile const & tile = tiles[tileIndex(position)];
+		if (!tile_passable(tile)) { return false; }
+		bool const filtered = (
+			tile.kind == TileKind::Door && info.doors.open != nullptr
+		);
+		return (
+			!filtered
+			|| info.doors.open(info.doors.context, info.zone, position)
+		);
 	};
 
 	// -- main search loop
@@ -621,9 +632,19 @@ auto impl_world_path_search(
 				if (csim::tile_passable(data)) {
 					tile |= skImplWorldPathTilePassable;
 				}
+				if (data.kind == csim::TileKind::Door) {
+					tile |= skImplWorldPathTileDoor;
+				}
 				if (csim::tile_road(data)) { tile |= skImplWorldPathTileRoad; }
 			}
-			return (tile & skImplWorldPathTilePassable) != 0u;
+
+			// doors depend on who asks, so they are never kept
+			bool const shut = (
+				(tile & skImplWorldPathTileDoor) != 0u
+				&& info.doors.open != nullptr
+				&& !info.doors.open(info.doors.context, at.zone, position)
+			);
+			return (tile & skImplWorldPathTilePassable) != 0u && !shut;
 		};
 		for (ImplPathStep const & step : skImplPathSteps) {
 			i32v2 const direction = step.direction;
@@ -686,6 +707,7 @@ auto csim::world_path_find(
 				.src = info.src.position,
 				.dst = info.dst.position,
 				.scratch = info.scratch,
+				.doors = info.doors,
 			}
 		);
 		for (i32v2 const position : walk) {

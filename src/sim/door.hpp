@@ -2,6 +2,7 @@
 
 #include <sim/calendar.hpp>
 #include <sim/path.hpp>
+#include <sim/schedule.hpp>
 #include <sim/world-site.hpp>
 
 #include <srat/core-array.hpp>
@@ -10,6 +11,7 @@
 #include <entt/entity/registry.hpp>
 
 #include <optional>
+#include <vector>
 
 // -----------------------------------------------------------------------------
 // -- door
@@ -26,8 +28,9 @@ namespace csim
 
 	struct DoorData {
 		ZonePosition tile;
-		// what it closes off
+		// what it closes off, the first of every site it leads into
 		WorldSite site;
+		std::vector<WorldSite> sites;
 		bool lockable;
 		bool locked;
 	};
@@ -69,6 +72,27 @@ namespace csim
 		WorldSite const site
 	) -> bool;
 
+	// what decides whether someone heading somewhere plans around it
+	struct DoorRouteInfo {
+		entt::registry const * registry;
+		entt::entity character;
+		// where it is headed
+		std::optional<WorldSite> destination;
+		// where it is, which it can leave and come back to
+		std::optional<WorldSite> origin;
+		CalendarTimestamp timestamp;
+	};
+
+	// returns true if the destination posts that it is closed, which anyone
+	//   but those inside or with a key plans around
+	[[nodiscard]]
+	auto door_route_shut(DoorRouteInfo const & routeInfo) -> bool;
+
+	// returns a route filter leaving out locked doors it would only pass
+	//   through and can't open, the info outliving the route search
+	[[nodiscard]]
+	auto door_route_filter(DoorRouteInfo const & routeInfo) -> PathDoorFilter;
+
 	// someone finding a door locked
 	struct DoorAttempt {
 		Door door;
@@ -89,10 +113,21 @@ namespace csim
 	};
 
 	// returns true if the character may step from one tile to the next,
-	//   unlocking a door it has the key to and noting it when it can't
+	//   unlocking a door it is inside of or has the key to, and noting it when
+	//   it can't
 	[[nodiscard]]
 	auto door_pass(DoorPassInfo const & passInfo) -> bool;
 
 	// lets the character lock up behind it, or not, once through a door
 	auto door_passed(DoorPassInfo const & passInfo) -> void;
+
+	// lets people lock up before going to sleep or forget to, managers open up
+	//   and lock up, and those who found a door locked go somewhere else
+	auto doors_upkeep(
+		entt::registry & registry,
+		CalendarTimestamp const now
+	) -> void;
+
+	// adds the door system to the schedule
+	auto doors_schedule_add(Schedule const schedule) -> void;
 }

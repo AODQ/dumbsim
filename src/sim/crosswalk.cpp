@@ -213,6 +213,15 @@ auto csim::crosswalk_unlock(
 	data.openUntil = timestamp + skImplCrosswalkOpen;
 }
 
+auto csim::crosswalk_lock_return(
+	Crosswalk const crosswalk,
+	u64 const vehicle
+) -> void
+{
+	ImplCrosswalkData & data = impl_crosswalk_data(crosswalk);
+	if (data.vehicle == vehicle) { data.vehicle = 0u; }
+}
+
 auto csim::crosswalk_locked(Crosswalk const crosswalk) -> bool
 {
 	return impl_crosswalk_data(crosswalk).vehicle != 0u;

@@ -13,6 +13,9 @@
 struct ImplWorkplaceData {
 	std::string name;
 	csim::WorldSite site;
+	csim::WorkplaceKind kind;
+	csim::CalendarDuration opens;
+	csim::CalendarDuration openLength;
 	// in hiring order
 	std::vector<entt::entity> workers;
 };
@@ -76,6 +79,9 @@ auto csim::workplace_create(
 		ImplWorkplaceData {
 			.name = createInfo.name,
 			.site = createInfo.site,
+			.kind = createInfo.kind,
+			.opens = createInfo.opens,
+			.openLength = createInfo.openLength,
 			.workers = {},
 		},
 		loc
@@ -113,6 +119,37 @@ auto csim::workplace_name(Workplace const workplace) -> std::string_view
 auto csim::workplace_site(Workplace const workplace) -> WorldSite
 {
 	return impl_workplace_data(workplace).site;
+}
+
+auto csim::workplace_kind(Workplace const workplace) -> WorkplaceKind
+{
+	return impl_workplace_data(workplace).kind;
+}
+
+auto csim::workplace_hours(Workplace const workplace) -> WorkShift
+{
+	ImplWorkplaceData const & data = impl_workplace_data(workplace);
+	return WorkShift {
+		.weekdays = 0b111111u,
+		.start = data.opens,
+		.length = data.openLength,
+	};
+}
+
+auto csim::workplace_of_site(WorldSite const site) -> std::optional<Workplace>
+{
+	for (Workplace const workplace : workplaces()) {
+		if (impl_workplace_data(workplace).site == site) { return workplace; }
+	}
+	return std::nullopt;
+}
+
+auto csim::workplace_worker_remove(
+	Workplace const workplace,
+	entt::entity const worker
+) -> void
+{
+	std::erase(impl_workplace_data(workplace).workers, worker);
 }
 
 auto csim::workplace_worker_add(

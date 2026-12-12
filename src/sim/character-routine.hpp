@@ -14,11 +14,24 @@
 
 namespace csim
 {
+	enum struct JobRole : u8 {
+		Worker,
+		// opens up, and locks up after
+		Manager,
+		Clerk,
+		Bartender,
+		// drives a transit line's vehicles
+		TramDriver,
+		// takes orders out from a parcel depot
+		Courier,
+	};
+
 	struct CharacterComponentJob {
 		Workplace workplace;
 		// the area of the workplace the character works in
 		ZoneRegion desks;
 		WorkShift shift;
+		JobRole role { JobRole::Worker };
 	};
 
 	struct CharactersRoutineInfo {

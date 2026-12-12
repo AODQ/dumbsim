@@ -29,6 +29,7 @@ auto csim::character_personality_sample(
 	personality.loyalty = trait();
 	personality.sociability = trait();
 	personality.resistance = trait();
+	personality.cautiousness = trait();
 	return personality;
 }
 
@@ -85,6 +86,7 @@ auto csim::character_personality(
 	personality.bluntness = less(personality.bluntness, drunk / 2u);
 	personality.patience = less(personality.patience, drunk / 2u);
 	personality.resistance = less(personality.resistance, drunk / 3u);
+	personality.cautiousness = less(personality.cautiousness, drunk / 2u);
 	return personality;
 }
 

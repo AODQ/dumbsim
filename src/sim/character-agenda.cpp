@@ -1,7 +1,10 @@
+#include <sim/character-communication.hpp>
 #include <sim/character-agenda.hpp>
 
 #include <sim/character-activity.hpp>
 #include <sim/character.hpp>
+#include <sim/character-inventory.hpp>
+#include <sim/door.hpp>
 #include <sim/character-transit.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-watch.hpp>
@@ -37,6 +40,8 @@ auto csim::character_agenda_purpose_casual(
 		case CharacterAgendaPurpose::Flee:
 		case CharacterAgendaPurpose::Case:
 		case CharacterAgendaPurpose::Peek:
+		case CharacterAgendaPurpose::Deliver:
+		case CharacterAgendaPurpose::Fetch:
 			return false;
 	}
 	return false;
@@ -176,6 +181,7 @@ auto csim::CharacterComponentAgenda::interruptEntryInProgress(
 			.region = entry->region,
 			.start = resume,
 			.end = entry->end,
+			.opens = entry->opens,
 		}
 	);
 	SRAT_ASSERT(added);
@@ -396,11 +402,15 @@ auto csim::characters_agenda_schedule_add(
 ) -> void
 {
 	// -- schedule sections
-	srat::array<ScheduleSection, 11> const sections {{
+	srat::array<ScheduleSection, 14> const sections {{
+		schedule_section_read<Door>(),
+		schedule_section_read<CharacterComponentInventory>(),
 		schedule_section_read<CharacterComponentFollow>(),
 		schedule_section_read<CharacterComponentActivity>(),
 		schedule_section_read<TransitVehicle>(),
 		schedule_section_read<CharacterComponentConversation>(),
+		// the hours it has read, to not plan on a closed building
+		schedule_section_read<CharacterComponentComms>(),
 		schedule_section_write<CharacterComponentTransit>(),
 		schedule_section_read<CharacterComponentPosition>(),
 		schedule_section_read<Tile>(),

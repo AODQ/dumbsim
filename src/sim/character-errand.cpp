@@ -368,6 +368,8 @@ auto impl_errand_trip_worthy(
 		case csim::CharacterAgendaPurpose::Flee:
 		case csim::CharacterAgendaPurpose::Case:
 		case csim::CharacterAgendaPurpose::Peek:
+		case csim::CharacterAgendaPurpose::Deliver:
+		case csim::CharacterAgendaPurpose::Fetch:
 			return false;
 	}
 	return false;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <sim/calendar.hpp>
+#include <sim/crime-plan.hpp>
 #include <sim/crime.hpp>
 #include <sim/house-belief.hpp>
 #include <sim/path.hpp>
@@ -62,7 +63,8 @@ namespace csim
 		u32 askedLogged { 0u };
 		CalendarTimestamp nextAsk {};
 
-		// -- what it knows
+		// -- what it means to do, and knows
+		CrimePlan plan {};
 		HouseBelief belief {};
 		// visits to the house so far, and when to plan the next
 		u32 visits { 0u };
@@ -71,9 +73,6 @@ namespace csim
 		bool lurking { false };
 		// waiting at the door for a chance to go in
 		bool atDoor { false };
-		// one last look, at the slot
-		bool finalLook { false };
-		CalendarTimestamp nextLook {};
 		bool peeked { false };
 		// ticks of the visit, those in a row with the door in view, and everyone
 		//   in view at the last

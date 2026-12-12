@@ -28,10 +28,15 @@ namespace csim
 
 		// -- robbing it
 		PickedTime,
-		FinalLook,
+		TriedDoor,
+		PickedLock,
 		BackedOff,
 		BrokeIn,
+		// took something from a store
+		Stole,
 		GotAway,
+		// couldn't go on with the plan
+		Panicked,
 		GaveUp,
 
 		// -- what came of it
@@ -41,7 +46,7 @@ namespace csim
 		Accused,
 	};
 
-	static constexpr u32 skCrimeStepCount = 17u;
+	static constexpr u32 skCrimeStepCount = 20u;
 
 	struct CrimeLogEntry {
 		CrimeStep step;

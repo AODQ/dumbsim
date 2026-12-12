@@ -32,6 +32,8 @@ namespace csim
 		std::vector<ZonePosition> steps;
 		// index of the next step to take
 		u32 cursor;
+		// no new route is looked for before this, after not finding one
+		CalendarTimestamp retryAt {};
 	};
 
 	struct CharacterComponentMovement {

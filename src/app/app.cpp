@@ -35,6 +35,7 @@
 #include <sim/character-casing.hpp>
 #include <sim/character-crime.hpp>
 #include <sim/crime-log.hpp>
+#include <sim/crime-plan.hpp>
 #include <sim/house.hpp>
 #include <sim/house-belief.hpp>
 #include <sim/character-cult.hpp>
@@ -122,6 +123,11 @@ struct csim::App {
 	std::optional<ZonePosition> cameraGoToPlace;
 	// character the world view keeps centered on
 	std::optional<entt::entity> cameraLock;
+	// whether the play view has been put on the shared camera yet
+	bool cameraSynced;
+	// what the world view's camera was when the play view last matched it
+	ImVec2 cameraSyncCenter;
+	i32 cameraSyncLevel;
 	// time of day to forward to, chosen in the clock panel
 	u32 forwardHour;
 	u32 forwardMinute;
@@ -206,6 +212,11 @@ static constexpr f64 skImplAppFrameSpareMilliseconds = 4.0;
 // how much of a recent worst time is kept each frame
 static constexpr f64 skImplAppFrameWorstDecay = 0.95;
 
+// the game starts at five in the morning
+static constexpr csim::CalendarDuration skImplAppStart = (
+	csim::calendar_hours(5u)
+);
+
 // creates the scenario along with a schedule of its systems
 static
 auto impl_app_scenario_start(
@@ -222,7 +233,7 @@ auto impl_app_scenario_start(
 			.worldSeed = 1u,
 		}
 	);
-	app.timestamp = {};
+	app.timestamp = csim::CalendarTimestamp {} + skImplAppStart;
 	app.selected.reset();
 	app.selectedEvent = {};
 	app.cameraGoToPlace.reset();
@@ -233,6 +244,7 @@ auto impl_app_scenario_start(
 	app.cameraCenter.reset();
 	app.cameraGoTo.reset();
 	app.cameraLock.reset();
+	app.cameraSynced = false;
 	app.forwardTarget.reset();
 	app.forwardCharacter.reset();
 	app.forwardResult.clear();
@@ -366,7 +378,10 @@ auto impl_app_crime_step_label(csim::CrimeStep const step) -> char const *
 		case csim::CrimeStep::PeekedIn: return "peeked in on";
 		case csim::CrimeStep::AskedAround: return "asked about";
 		case csim::CrimeStep::PickedTime: return "picked when to rob";
-		case csim::CrimeStep::FinalLook: return "takes a final look at";
+		case csim::CrimeStep::TriedDoor: return "tried the door of";
+		case csim::CrimeStep::PickedLock: return "picked the lock of";
+		case csim::CrimeStep::Stole: return "stole from a store, after";
+		case csim::CrimeStep::Panicked: return "panicked, after";
 		case csim::CrimeStep::BackedOff: return "backed off from";
 		case csim::CrimeStep::BrokeIn: return "broke in on";
 		case csim::CrimeStep::GotAway: return "got away from";
@@ -2494,7 +2509,9 @@ auto impl_app_world_activity_draw(
 		app.registry.view<csim::CharacterComponentActivity const>()
 	);
 	for (auto const [character, activity] : view.each()) {
-		std::string_view const text = csim::render_activity_text(activity.kind);
+		std::string_view const text = csim::render_character_text(
+			app.registry, character
+		);
 		if (text.empty()) { continue; }
 		std::optional<ImVec2> const cell = (
 			impl_app_view_character(app, character)
@@ -2661,6 +2678,12 @@ auto impl_app_whereabouts(
 static
 auto impl_app_shift_text(csim::WorkShift const & shift) -> std::string;
 
+static
+auto impl_app_action_summary(
+	csim::App const & app,
+	entt::entity const character
+) -> std::string;
+
 // returns the size of a cell in the world view, in pixels
 static
 auto impl_app_view_cell_size(csim::App const & app) -> f32
@@ -2668,7 +2691,44 @@ auto impl_app_view_cell_size(csim::App const & app) -> f32
 	return ImGui::GetFontSize() * app.zoom;
 }
 
-// pans, zooms and follows characters within the current world view window
+// moves the camera shared by the world and play views to a requested place or
+//   character, and keeps it on the locked one
+static
+auto impl_app_camera_resolve(csim::App & app) -> void
+{
+	// -- a place, which lets go of a lock
+	if (app.cameraGoToPlace) {
+		csim::ZonePosition const place = *app.cameraGoToPlace;
+		app.cameraGoToPlace.reset();
+		app.cameraLock.reset();
+		app.viewLevel = csim::zone_level(place.zone);
+		i32v2 const cell = impl_app_view_cell(app, place);
+		app.cameraCenter = ImVec2(
+			static_cast<f32>(cell.x) + 0.5f,
+			static_cast<f32>(cell.y) + 0.5f
+		);
+		return;
+	}
+
+	// -- a character
+	std::optional<entt::entity> const target = (
+		app.cameraGoTo ? app.cameraGoTo : app.cameraLock
+	);
+	app.cameraGoTo.reset();
+	if (!target || !app.registry.valid(*target)) { return; }
+	csim::RenderCharacterPlace const place = (
+		csim::render_character_place(
+			app.registry,
+			*target,
+			app.tickFraction
+		)
+	);
+	app.viewLevel = csim::zone_level(place.zone);
+	std::optional<ImVec2> const cell = impl_app_view_character(app, *target);
+	if (cell) { app.cameraCenter = *cell + ImVec2(0.5f, 0.5f); }
+}
+
+// pans and zooms within the current world view window
 // returns the new middle of the view, in cells
 static
 auto impl_app_world_camera(
@@ -2710,36 +2770,7 @@ auto impl_app_world_camera(
 	center.x = std::clamp(center.x, 0.0f, mapSize.x);
 	center.y = std::clamp(center.y, 0.0f, mapSize.y);
 
-	// -- center on a place, which lets go of a lock
-	if (app.cameraGoToPlace) {
-		csim::ZonePosition const place = *app.cameraGoToPlace;
-		app.cameraGoToPlace.reset();
-		app.cameraLock.reset();
-		app.viewLevel = csim::zone_level(place.zone);
-		i32v2 const cell = impl_app_view_cell(app, place);
-		return ImVec2(
-			static_cast<f32>(cell.x) + 0.5f,
-			static_cast<f32>(cell.y) + 0.5f
-		);
-	}
-
-	// -- center on a character
-	std::optional<entt::entity> const target = (
-		app.cameraGoTo ? app.cameraGoTo : app.cameraLock
-	);
-	app.cameraGoTo.reset();
-	if (!target || !app.registry.valid(*target)) { return center; }
-	csim::RenderCharacterPlace const place = (
-		csim::render_character_place(
-			app.registry,
-			*target,
-			app.tickFraction
-		)
-	);
-	app.viewLevel = csim::zone_level(place.zone);
-	std::optional<ImVec2> const cell = impl_app_view_character(app, *target);
-	if (!cell) { return center; }
-	return *cell + ImVec2(0.5f, 0.5f);
+	return center;
 }
 
 // pixels a cell must be for its glyph to be drawn, more so for bare floor
@@ -2804,6 +2835,8 @@ auto impl_app_character_tooltip(
 	ImGui::TextUnformatted(name.c_str());
 	std::string const whereabouts { impl_app_whereabouts(app, character) };
 	ImGui::TextDisabled("%s", whereabouts.c_str());
+	std::string const action = impl_app_action_summary(app, character);
+	ImGui::Text("doing: %s", action.c_str());
 
 	// -- job and home
 	auto const * const job = (
@@ -2850,7 +2883,8 @@ auto impl_app_character_tooltip(
 static
 auto impl_app_panel_world(csim::App & app) -> void
 {
-	if (!ImGui::Begin("World")) {
+	impl_app_camera_resolve(app);
+	if (!ImGui::Begin("View [Ascii]")) {
 		ImGui::End();
 		return;
 	}
@@ -4108,6 +4142,127 @@ auto impl_app_range_bar(
 	}
 }
 
+// returns what an agenda purpose is called
+static
+auto impl_app_purpose_name(
+	csim::CharacterAgendaPurpose const purpose
+) -> std::string_view
+{
+	using Purpose = csim::CharacterAgendaPurpose;
+	switch (purpose) {
+		case Purpose::Meet: return "meet";
+		case Purpose::Eat: return "eat";
+		case Purpose::Dinner: return "dinner";
+		case Purpose::Shop: return "shop";
+		case Purpose::Stock: return "stock";
+		case Purpose::Work: return "work";
+		case Purpose::Sleep: return "sleep";
+		case Purpose::Visit: return "visit";
+		case Purpose::Stroll: return "stroll";
+		case Purpose::Worship: return "worship";
+		case Purpose::Play: return "play";
+		case Purpose::Watch: return "watch";
+		case Purpose::Errand: return "errand";
+		case Purpose::Lunch: return "lunch";
+		case Purpose::Follow: return "follow";
+		case Purpose::Gather: return "gather";
+		case Purpose::Wander: return "wander";
+		case Purpose::Rob: return "rob";
+		case Purpose::Flee: return "flee";
+		case Purpose::Case: return "case";
+		case Purpose::Peek: return "peek";
+	}
+	return "?";
+}
+
+// returns an agenda entry as text, such as "work at office 1, 09:00-17:00"
+static
+auto impl_app_agenda_text(
+	csim::CharacterAgendaEntry const & entry
+) -> std::string
+{
+	csim::CalendarDate const start = csim::calendar_date(entry.start);
+	csim::CalendarDate const end = csim::calendar_date(entry.end);
+	return std::format(
+		"{} at {}, {:02}:{:02}-{:02}:{:02}",
+		impl_app_purpose_name(entry.purpose),
+		csim::zone_region_name(entry.region),
+		start.hour, start.minute, end.hour, end.minute
+	);
+}
+
+// returns what the character is doing in a line, from its agenda
+static
+auto impl_app_action_summary(
+	csim::App const & app,
+	entt::entity const character
+) -> std::string
+{
+	entt::registry const & registry = app.registry;
+	std::string text;
+	auto const * const agenda = (
+		registry.try_get<csim::CharacterComponentAgenda>(character)
+	);
+	std::optional<csim::CharacterAgendaEntry> const current = (
+		agenda ? agenda->agendaAtTimestamp(app.timestamp) : std::nullopt
+	);
+	text = current ? impl_app_agenda_text(*current) : "nothing planned";
+	if (csim::character_following(registry, character)) {
+		text += ", following someone";
+	}
+	return text;
+}
+
+// shows what the character is doing, from its activity and agenda
+static
+auto impl_app_character_action(
+	csim::App const & app,
+	entt::entity const character
+) -> void
+{
+	entt::registry const & registry = app.registry;
+	ImGui::SeparatorText("action");
+	std::string_view const where = impl_app_whereabouts(app, character);
+	ImGui::Text("%.*s", static_cast<int>(where.size()), where.data());
+
+	auto const * const activity = (
+		registry.try_get<csim::CharacterComponentActivity>(character)
+	);
+	if (activity && activity->kind != csim::CharacterActivityKind::Idle) {
+		csim::CalendarDate const until = csim::calendar_date(activity->until);
+		char const * const names[] = {
+			"idle", "eating", "shopping", "working", "sleeping",
+			"passed out", "robbing",
+		};
+		ImGui::Text(
+			"activity %s until %02u:%02u",
+			names[static_cast<u32>(activity->kind)], until.hour, until.minute
+		);
+	}
+	if (csim::character_following(registry, character)) {
+		ImGui::TextUnformatted("following someone");
+	}
+
+	auto const * const agenda = (
+		registry.try_get<csim::CharacterComponentAgenda>(character)
+	);
+	if (!agenda) { return; }
+	std::optional<csim::CharacterAgendaEntry> const current = (
+		agenda->agendaAtTimestamp(app.timestamp)
+	);
+	if (current) {
+		ImGui::Text("agenda: %s", impl_app_agenda_text(*current).c_str());
+	} else {
+		ImGui::TextDisabled("agenda: nothing now");
+	}
+	std::optional<csim::CharacterAgendaEntry> const next = (
+		agenda->entryAfterTimestamp(app.timestamp)
+	);
+	if (next) {
+		ImGui::Text("next: %s", impl_app_agenda_text(*next).c_str());
+	}
+}
+
 static
 auto impl_app_panel_character(csim::App & app) -> void
 {
@@ -4176,6 +4331,9 @@ auto impl_app_panel_character(csim::App & app) -> void
 		position.value.position.y,
 		csim::zone_level(position.value.zone)
 	);
+
+	// -- action
+	impl_app_character_action(app, character);
 
 	// -- path
 	ImGui::SeparatorText("path");
@@ -5186,6 +5344,56 @@ auto impl_app_house_belief(
 	ImGui::TreePop();
 }
 
+// returns where a step of a plan leads, as text
+static
+auto impl_app_crime_plan_target(u8 const index) -> std::string
+{
+	if (index == csim::skCrimePlanDone) { return "done"; }
+	if (index == csim::skCrimePlanAbandon) { return "panic"; }
+	return std::format("{}", index + 1u);
+}
+
+// shows a thief's plan, step by step, with the one under way marked
+static
+auto impl_app_crime_plan(
+	csim::App const & app,
+	csim::CharacterComponentBurglar const & burglar
+) -> void
+{
+	csim::CrimePlan const & plan = burglar.plan;
+	if (plan.steps.empty()) { return; }
+	u32 const confidence = csim::crime_plan_confidence(
+		burglar.belief,
+		app.timestamp
+	);
+	ImGui::Text(
+		"plan, sure %u of the %u it needs",
+		confidence,
+		static_cast<u32>(plan.needed)
+	);
+	for (usize index = 0u; index < plan.steps.size(); ++index) {
+		csim::CrimePlanStep const & step = plan.steps[index];
+		std::string const kind { csim::enum_name(step.kind) };
+		std::string const text = std::format(
+			"{} {}. {}, then {}, else {}{}",
+			index == plan.current ? ">" : " ",
+			index + 1u,
+			kind,
+			impl_app_crime_plan_target(step.next),
+			impl_app_crime_plan_target(step.otherwise),
+			step.confidence > 0u
+			? std::format(" (when {} sure)", step.confidence)
+			: std::string {}
+		);
+		if (index == plan.current) {
+			ImVec4 const current { 1.0f, 0.85f, 0.4f, 1.0f };
+			ImGui::TextColored(current, "%s", text.c_str());
+			continue;
+		}
+		ImGui::TextUnformatted(text.c_str());
+	}
+}
+
 // shows everyone up to something, and all they know
 static
 auto impl_app_crimes_burglars(
@@ -5222,12 +5430,12 @@ auto impl_app_crimes_burglars(
 		ImGui::SameLine();
 		impl_app_character_button(app, burglar.target, select);
 		ImGui::Text(
-			"inclination %d, visits %u, tries %u%s",
+			"inclination %d, visits %u, tries %u",
 			csim::character_inclination(app.registry, character),
 			burglar.visits,
-			burglar.tries,
-			burglar.finalLook ? ", one last look" : ""
+			burglar.tries
 		);
+		impl_app_crime_plan(app, burglar);
 		bool const knows = csim::world_site_valid(burglar.belief.site);
 		if (knows) { impl_app_house_belief(app, burglar.belief, select); }
 		ImGui::TreePop();
@@ -5300,15 +5508,15 @@ auto impl_app_panel_crimes(csim::App & app) -> void
 			? app.registry.try_get<csim::CharacterComponentHousehold>(victim)
 			: nullptr
 		);
-		bool const plans = home && csim::crime_plan(
-			app.registry,
-			*app.selected,
-			victim,
-			csim::household_home(home->household),
-			app.timestamp
-		);
-		if (plans) {
+		if (home) {
 			csim::character_inclination_shift(app.registry, *app.selected, 100);
+			(void)csim::crime_plan(
+				app.registry,
+				*app.selected,
+				victim,
+				csim::household_home(home->household),
+				app.timestamp
+			);
 		}
 	}
 	if (ImGui::IsItemHovered()) {
@@ -6492,6 +6700,30 @@ auto impl_app_play_labels(
 		);
 	}
 
+	// -- what anyone is up to, under their feet
+	auto const activities = (
+		app.registry.view<csim::CharacterComponentActivity const>()
+	);
+	for (auto const [character, activity] : activities.each()) {
+		std::string_view const text = csim::render_character_text(
+			app.registry, character
+		);
+		if (text.empty()) { continue; }
+		csim::ViewportActor const actor = csim::play_actor_compose(
+			app.registry, character, app.tickFraction
+		);
+		labels.push_back(
+			csim::ViewportLabel {
+				.position = actor.position,
+				.lift = 0.0f,
+				.text = std::string(text),
+				.radius = 0.0f,
+				.alpha = 1.0f,
+				.below = true,
+			}
+		);
+	}
+
 	// -- bubbles rising from anyone who had too much to drink
 	f32 const time = (
 		static_cast<f32>(app.timestamp.tick % 1000u) + app.tickFraction
@@ -6558,6 +6790,42 @@ auto impl_app_panel_graphics(csim::App & app) -> void
 		}
 		ImGui::EndCombo();
 	}
+
+	// -- sun shadows
+	csim::ViewportShadow shadow = csim::viewport_shadow(*app.viewport);
+	ImGui::Checkbox("Shadows", &shadow.enabled);
+	if (shadow.enabled) {
+		std::string const sizeText = std::format("{}", shadow.size);
+		if (ImGui::BeginCombo("Shadow resolution", sizeText.c_str())) {
+			for (i32 option = 512; option <= 8192; option *= 2) {
+				std::string const text = std::format("{}", option);
+				if (ImGui::Selectable(text.c_str(), option == shadow.size)) {
+					shadow.size = option;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		static constexpr char const * skSoftNames[] = { "Hard", "8 taps", "16 taps" };
+		if (ImGui::BeginCombo("Shadow filter", skSoftNames[shadow.soft])) {
+			for (i32 option = 0; option < 3; option += 1) {
+				bool const chosen = option == shadow.soft;
+				if (ImGui::Selectable(skSoftNames[option], chosen)) {
+					shadow.soft = option;
+				}
+			}
+			ImGui::EndCombo();
+		}
+		if (shadow.soft > 0) {
+			ImGui::SliderFloat(
+				"Shadow softness", &shadow.radius, 0.5f, 6.0f, "%.1f texels"
+			);
+		}
+		ImGui::SliderFloat(
+			"Shadow bias", &shadow.bias, 0.0002f, 0.01f, "%.4f",
+			ImGuiSliderFlags_Logarithmic
+		);
+	}
+	csim::viewport_shadow_set(*app.viewport, shadow);
 	ImGui::End();
 }
 
@@ -6565,6 +6833,7 @@ auto impl_app_panel_graphics(csim::App & app) -> void
 static
 auto impl_app_panel_play(csim::App & app) -> void
 {
+	impl_app_camera_resolve(app);
 	if (app.viewport == nullptr) { return; }
 
 	// -- the buildings only change along with the zones
@@ -6583,7 +6852,6 @@ auto impl_app_panel_play(csim::App & app) -> void
 		app.viewportZonesSet = true;
 	}
 
-	// -- the selected character is what the camera can follow
 	csim::viewport_level_height_set(*app.viewport, csim::skPlayLevelHeight);
 	u64 const tickOfDay = app.timestamp.tick % csim::skCalendarTicksPerDay;
 	f32 dayFraction = static_cast<f32>(tickOfDay) / static_cast<f32>(
@@ -6597,32 +6865,26 @@ auto impl_app_panel_play(csim::App & app) -> void
 		if (time != nullptr) { dayFraction = std::strtof(time, nullptr); }
 		char const * const level = std::getenv("CSIM_VIEWPORT_LEVEL");
 		if (level != nullptr) {
-			csim::viewport_level_set(
-				*app.viewport, static_cast<i32>(std::strtol(level, nullptr, 10))
-			);
+			app.viewLevel = static_cast<i32>(std::strtol(level, nullptr, 10));
+		}
+		if (std::getenv("CSIM_VIEWPORT_FIRST") != nullptr) {
+			auto const walkers = app.registry.view<
+				csim::CharacterComponentMovement
+			>();
+			if (!app.cameraLock && walkers.begin() != walkers.end()) {
+				app.cameraLock = *walkers.begin();
+			}
 		}
 		app.viewportDumpFrames += 1u;
 		if (app.viewportDumpFrames == 60u) {
-			csim::viewport_capture_request(*app.viewport, dumpPath);
+			csim::viewport_capture_request(
+				*app.viewport, dumpPath,
+				std::getenv("CSIM_VIEWPORT_FIRST") != nullptr
+			);
 		}
 		if (csim::viewport_capture_done(*app.viewport)) { std::exit(0); }
 	}
 	csim::viewport_time_set(*app.viewport, dayFraction);
-	std::optional<csim::ViewportFocus> focus;
-	if (app.selected && app.registry.valid(*app.selected)) {
-		csim::ViewportActor const actor = csim::play_actor_compose(
-			app.registry, *app.selected, app.tickFraction
-		);
-		focus = csim::ViewportFocus {
-			.position = actor.position,
-			.level = static_cast<i32>(
-				std::floor(
-					(actor.position.y + 0.5f) / csim::skPlayLevelHeight
-				)
-			),
-		};
-	}
-	csim::viewport_focus_set(*app.viewport, focus);
 
 	// -- characters move every frame
 	std::vector<csim::ViewportActor> const actors = (
@@ -6643,7 +6905,89 @@ auto impl_app_panel_play(csim::App & app) -> void
 	csim::viewport_labels_set(
 		*app.viewport, { labels.data(), labels.size() }
 	);
-	csim::viewport_panel(*app.viewport);
+	bool const shared = app.grid.dim.x > 0u && app.grid.dim.y > 0u;
+	f32 const tile = csim::skTileSizeMeters;
+	f32v2 const origin = {
+		static_cast<f32>(app.grid.worldOrigin.x),
+		static_cast<f32>(app.grid.worldOrigin.y),
+	};
+	f32v3 before {};
+	i32 levelBefore = 0;
+	ImVec2 center {};
+	if (shared) {
+		// -- put the view where the world view is, if that moved
+		ImVec2 const mid = ImVec2(
+			static_cast<f32>(app.grid.dim.x) * 0.5f,
+			static_cast<f32>(app.grid.dim.y) * 0.5f
+		);
+		center = app.cameraCenter.value_or(mid);
+		bool const moved = (
+			!app.cameraSynced
+			|| center.x != app.cameraSyncCenter.x
+			|| center.y != app.cameraSyncCenter.y
+			|| app.viewLevel != app.cameraSyncLevel
+			|| app.cameraLock.has_value()
+		);
+		if (moved) {
+			csim::viewport_level_set(*app.viewport, app.viewLevel);
+			csim::viewport_target_set(
+				*app.viewport,
+				f32v3 {
+					(center.x + origin.x) * tile,
+					static_cast<f32>(app.viewLevel) * csim::skPlayLevelHeight,
+					(center.y + origin.y) * tile,
+				}
+			);
+		}
+		before = csim::viewport_target(*app.viewport);
+		levelBefore = csim::viewport_level(*app.viewport);
+	}
+	std::optional<f32v3> selectedFeet;
+	if (app.selected && app.registry.valid(*app.selected)) {
+		selectedFeet = csim::play_actor_compose(
+			app.registry, *app.selected, app.tickFraction
+		).position;
+	}
+	csim::viewport_selected_set(*app.viewport, selectedFeet);
+	csim::viewport_panel_isometric(*app.viewport);
+
+	// -- the first person view looks through whoever the camera is locked to
+	csim::ViewportView view;
+	if (app.cameraLock && app.registry.valid(*app.cameraLock)) {
+		csim::ViewportActor const actor = csim::play_actor_compose(
+			app.registry, *app.cameraLock, app.tickFraction
+		);
+		view = csim::ViewportView {
+			.kind = csim::ViewportViewKind::Person,
+			.position = actor.position,
+			.facing = actor.facing,
+			.level = static_cast<i32>(
+				std::lround(actor.position.y / csim::skPlayLevelHeight)
+			),
+			.actor = static_cast<u32>(*app.cameraLock),
+		};
+	}
+	csim::viewport_view_set(*app.viewport, view);
+	csim::viewport_panel_firstperson(*app.viewport);
+
+	// -- and the other way, which lets go of a lock
+	if (shared) {
+		f32v3 const after = csim::viewport_target(*app.viewport);
+		i32 const levelAfter = csim::viewport_level(*app.viewport);
+		if (after.x != before.x || after.z != before.z) {
+			app.cameraCenter = ImVec2(
+				after.x / tile - origin.x, after.z / tile - origin.y
+			);
+			app.cameraLock.reset();
+		}
+		if (levelAfter != levelBefore) {
+			app.viewLevel = levelAfter;
+			app.cameraLock.reset();
+		}
+		app.cameraSyncCenter = app.cameraCenter.value_or(center);
+		app.cameraSyncLevel = app.viewLevel;
+		app.cameraSynced = true;
+	}
 
 	// -- hovering a person says who they are
 	std::optional<u32> const hovered = csim::viewport_hovered(*app.viewport);
@@ -6654,11 +6998,16 @@ auto impl_app_panel_play(csim::App & app) -> void
 		}
 	}
 
-	// -- a right click on a person selects them
-	std::optional<u32> const picked = csim::viewport_picked_take(*app.viewport);
-	if (picked) {
-		entt::entity const entity = static_cast<entt::entity>(*picked);
-		if (app.registry.valid(entity)) { app.selected = entity; }
+	// -- a right click on a person selects them, anywhere else clears it
+	if (csim::viewport_clicked_take(*app.viewport)) {
+		std::optional<u32> const picked = (
+			csim::viewport_picked_take(*app.viewport)
+		);
+		app.selected.reset();
+		if (picked) {
+			entt::entity const entity = static_cast<entt::entity>(*picked);
+			if (app.registry.valid(entity)) { app.selected = entity; }
+		}
 	}
 }
 

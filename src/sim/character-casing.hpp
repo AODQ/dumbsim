@@ -1,6 +1,7 @@
 #pragma once
 
 #include <sim/calendar.hpp>
+#include <sim/path.hpp>
 
 #include <srat/core-types.hpp>
 
@@ -53,27 +54,36 @@ namespace csim
 
 	struct CasingSlot {
 		CalendarTimestamp at;
-		// nobody ought to be up and about there
-		bool sure;
+		// how sure it is of nobody being up, out of 100
+		u32 confidence;
 	};
 
-	// returns the best time to break in, if any
+	// returns the first time it is sure enough of to break in, or the one it
+	//   is the most sure of when there is none
 	[[nodiscard]]
 	auto casing_slot_find(
-		CharacterCasingInfo const & info
+		CharacterCasingInfo const & info,
+		u32 const needed
 	) -> std::optional<CasingSlot>;
+
+	// people in the house it sees
+	struct CasingSeen {
+		u32 anyone;
+		// awake
+		u32 up;
+	};
+
+	// returns who it sees in the house looking in from the tile, taking in
+	//   whether they are home and asleep
+	[[nodiscard]]
+	auto casing_look_in(
+		CharacterCasingInfo const & info,
+		ZonePosition const & from
+	) -> CasingSeen;
 
 	// returns true if nobody ought to be home right now
 	[[nodiscard]]
 	auto casing_empty_now(CharacterCasingInfo const & info) -> bool;
-
-	// goes to look at the house one last time, some time from the timestamp
-	// returns false if it has something better to do
-	[[nodiscard]]
-	auto casing_final_look(
-		CharacterCasingInfo const & info,
-		CalendarTimestamp const at
-	) -> bool;
 
 	// drops any visits it planned
 	auto casing_visits_drop(CharacterCasingInfo const & info) -> void;

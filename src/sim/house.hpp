@@ -27,8 +27,9 @@ namespace csim
 	struct House {
 		WorldSite site;
 		std::vector<HouseOpening> openings;
-		// where to keep an eye on the door from
+		// where to keep an eye on the door from, and right outside of it
 		ZoneRegion lookout;
+		ZoneRegion doorstep;
 		// right outside of an opening, to look in through it
 		ZoneRegion peek;
 		HouseOpening peekThrough;
