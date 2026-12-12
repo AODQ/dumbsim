@@ -19,10 +19,6 @@ static constexpr f32 skImplPlayWaist = 0.45f;
 static constexpr f32 skImplPlayHeader = 0.8f;
 // strength of the light a window of the ground floor spills outside
 static constexpr f32 skImplPlayWindowEmit = 0.7f;
-// a lamp post along the curb every so many tiles, its light pooling around it
-static constexpr i32 skImplPlayLampSpacing = 10;
-static constexpr f32 skImplPlayLampHeight = 2.3f;
-static constexpr f32 skImplPlayLampEmit = 1.4f;
 
 // returns the color the material is drawn in
 static
@@ -199,83 +195,6 @@ auto impl_play_box(
 			.glass = glass,
 		}
 	);
-}
-
-// adds lamp posts along the curbs of the street level, the lit head of each
-//   casts a pool of light in every direction
-static
-auto impl_play_lamps(
-	std::vector<csim::ViewportBox> & out,
-	csim::Zone const zone
-) -> void
-{
-	if (csim::zone_level(zone) != 0) { return; }
-	u32v2 const dim = csim::zone_dim(zone);
-	i32v2 const origin = csim::zone_world_origin(zone);
-	f32 const size = csim::skTileSizeMeters;
-	for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
-		for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
-			i32v2 const local { x, y };
-			csim::Tile const tile = csim::zone_tile(zone, local);
-			if (tile.kind != csim::TileKind::Floor) { continue; }
-			if (tile.material != csim::TileMaterial::Concrete) { continue; }
-			if (impl_play_class(zone, local) != ImplPlayClass::Outdoor) {
-				continue;
-			}
-			i32v2 const world { origin.x + x, origin.y + y };
-			if ((world.x + world.y) % skImplPlayLampSpacing != 0) { continue; }
-
-			// -- only at the edge of the road
-			bool curb = false;
-			for (u32 side = 0u; side < 4u; ++side) {
-				i32v2 const step = skImplPlaySides[side];
-				i32v2 const across { x + step.x, y + step.y };
-				if (!csim::zone_contains(zone, across)) { continue; }
-				csim::Tile const next = csim::zone_tile(zone, across);
-				curb = curb || next.material == csim::TileMaterial::Asphalt;
-			}
-			if (!curb) { continue; }
-			f32 const middleX = (static_cast<f32>(world.x) + 0.5f) * size;
-			f32 const middleZ = (static_cast<f32>(world.y) + 0.5f) * size;
-			f32 const post = 0.06f;
-			out.push_back(
-				csim::ViewportBox {
-					.min = { middleX - post, 0.0f, middleZ - post },
-					.max = {
-						middleX + post, skImplPlayLampHeight, middleZ + post
-					},
-					.color = { 0.16f, 0.17f, 0.19f },
-					.faces = csim::skViewportFacesAll,
-					.wall = false,
-					.outward = {},
-					.indoor = 0x00,
-					.building = 0u,
-					.emit = 0.0f,
-					.glass = false,
-				}
-			);
-			f32 const head = 0.13f;
-			out.push_back(
-				csim::ViewportBox {
-					.min = {
-						middleX - head, skImplPlayLampHeight, middleZ - head
-					},
-					.max = {
-						middleX + head, skImplPlayLampHeight + 0.2f,
-						middleZ + head
-					},
-					.color = { 1.0f, 0.88f, 0.62f },
-					.faces = csim::skViewportFacesAll,
-					.wall = false,
-					.outward = {},
-					.indoor = 0x00,
-					.building = 0u,
-					.emit = skImplPlayLampEmit,
-					.glass = false,
-				}
-			);
-		}
-	}
 }
 
 // returns true if a zone on the level has something to stand on at the tile
@@ -539,7 +458,6 @@ auto csim::play_boxes_compose(
 			}
 		}
 		impl_play_roofs(boxes, zones, zone);
-		impl_play_lamps(boxes, zone);
 	}
 
 	// -- the building of each box is the one over its tile

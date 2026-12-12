@@ -89,6 +89,19 @@ auto csim::crime_plan_make(CrimePlanMakeInfo const & makeInfo) -> CrimePlan
 		return plan;
 	}
 
+	// -- outside a door, with a look round first by the careful
+	if (makeInfo.target == CrimePlanTarget::Parcel) {
+		impl_crime_plan_add(plan, Kind::Approach);
+		if (cautious >= skImplCrimePlanLooks) {
+			impl_crime_plan_add(plan, Kind::LookAround);
+		}
+		impl_crime_plan_add(plan, Kind::Take);
+		impl_crime_plan_add(plan, Kind::Leave);
+		plan.steps.back().next = skCrimePlanDone;
+		plan.current = 0u;
+		return plan;
+	}
+
 	// -- or in a home, found and watched first by the careful
 	bool const cases = cautious >= skImplCrimePlanCases;
 	if (makeInfo.target == CrimePlanTarget::Home) {

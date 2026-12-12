@@ -355,6 +355,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-transit.cpp
 		tests/test-traffic.cpp
 		tests/test-delivery.cpp
+		tests/test-crime-plan.cpp
 		tests/test-character-memory.cpp
 		tests/test-world-site.cpp
 		tests/test-scenario-town.cpp

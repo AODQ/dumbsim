@@ -11,6 +11,8 @@
 #include <render/transit.hpp>
 #include <shim/character-idle-region.hpp>
 #include <sim/bond.hpp>
+#include <sim/delivery.hpp>
+#include <sim/parcel.hpp>
 #include <sim/calendar.hpp>
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
@@ -2253,6 +2255,71 @@ auto impl_app_world_vehicles_draw(
 	}
 }
 
+// draws delivery vans out on the road, and parcels left lying, on the viewed
+//   floor
+static
+auto impl_app_world_deliveries_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	// -- vans, the front lit
+	csim::Zone const streets = csim::delivery_streets_zone();
+	bool const viewed = (
+		streets.id != 0u && csim::zone_level(streets) == app.viewLevel
+	);
+	if (viewed) {
+		f32 const size = static_cast<f32>(csim::skVehicleCarSize);
+		for (csim::DeliveryDepot const depot : csim::delivery_depots()) {
+			for (csim::Vehicle const van : csim::delivery_depot_vans(depot)) {
+				csim::VehicleData const & data = csim::vehicle_data(van);
+				if (data.stored) { continue; }
+				i32v2 const at = (
+					csim::zone_local_to_world(
+						streets,
+						csim::delivery_van_position(van)
+					)
+				);
+				ImVec2 const min = impl_app_world_point(
+					app,
+					origin,
+					cellSize,
+					{ static_cast<f32>(at.x), static_cast<f32>(at.y) }
+				);
+				ImVec2 const max = min + ImVec2(size, size) * cellSize;
+				drawList->AddRectFilled(min, max, IM_COL32(150, 95, 40, 255));
+				drawList->AddRect(
+					min,
+					max,
+					IM_COL32(240, 200, 120, 255),
+					0.0f,
+					0,
+					2.0f
+				);
+				drawList->AddText(min, IM_COL32(255, 240, 210, 255), "van");
+			}
+		}
+	}
+
+	// -- parcels, as small boxes
+	for (csim::Parcel const parcel : csim::parcels()) {
+		csim::ZonePosition const & tile = csim::parcel_data(parcel).tile;
+		if (csim::zone_level(tile.zone) != app.viewLevel) { continue; }
+		i32v2 const at = csim::zone_local_to_world(tile.zone, tile.position);
+		ImVec2 const min = impl_app_world_point(
+			app,
+			origin,
+			cellSize,
+			{ static_cast<f32>(at.x) + 0.25f, static_cast<f32>(at.y) + 0.25f }
+		);
+		ImVec2 const max = min + ImVec2(0.5f, 0.5f) * cellSize;
+		drawList->AddRectFilled(min, max, IM_COL32(200, 150, 80, 255));
+		drawList->AddRect(min, max, IM_COL32(90, 60, 30, 255));
+	}
+}
+
 // draws the routes and stops on the viewed floor
 static
 auto impl_app_world_transit_draw(
@@ -3107,6 +3174,7 @@ auto impl_app_panel_world(csim::App & app) -> void
 	// -- layers, with recent speech on top
 	if (app.layers.transit) {
 		impl_app_world_transit_draw(app, drawList, origin, cellSize);
+		impl_app_world_deliveries_draw(app, drawList, origin, cellSize);
 	}
 	if (app.layers.crosswalks) {
 		impl_app_world_crosswalks_draw(app, drawList, origin, cellSize);
@@ -4248,6 +4316,8 @@ auto impl_app_purpose_name(
 		case Purpose::Flee: return "flee";
 		case Purpose::Case: return "case";
 		case Purpose::Peek: return "peek";
+		case Purpose::Deliver: return "deliver";
+		case Purpose::Fetch: return "fetch";
 	}
 	return "?";
 }

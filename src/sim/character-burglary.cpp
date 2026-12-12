@@ -18,6 +18,7 @@
 #include <sim/character.hpp>
 #include <sim/crime-log.hpp>
 #include <sim/house.hpp>
+#include <sim/parcel.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
 
@@ -845,6 +846,31 @@ auto impl_crime_loot(
 	inventory.add(csim::ItemKind::Food, food);
 }
 
+// picks up every parcel left for the home, returns false when none is left
+static
+auto impl_crime_parcels_take(
+	entt::registry & registry,
+	entt::entity const thief,
+	csim::Crime const & crime
+) -> bool
+{
+	auto & inventory = (
+		registry.get<csim::CharacterComponentInventory>(thief)
+	);
+	std::vector<csim::Parcel> const lying {
+		csim::parcels().begin(),
+		csim::parcels().end(),
+	};
+	u32 taken = 0u;
+	for (csim::Parcel const parcel : lying) {
+		if (!(csim::parcel_data(parcel).to == crime.home)) { continue; }
+		csim::parcel_take(parcel);
+		inventory.add(csim::ItemKind::Package, 1u, crime.home.id);
+		taken += 1u;
+	}
+	return taken > 0u;
+}
+
 // lets the thief go through the steps of its plan at the door, or in the store
 static
 auto impl_crime_set_update(
@@ -979,16 +1005,34 @@ auto impl_crime_set_update(
 		case csim::CrimePlanStepKind::Enter:
 			break;
 
-		// -- shoplifting, out in the open
-		case csim::CrimePlanStepKind::Take:
-			if (house) { break; }
+		// -- shoplifting, or a parcel off the doorstep, out in the open
+		case csim::CrimePlanStepKind::Take: {
+			bool const outside = (
+				!house
+				|| !csim::crime_plan_has(
+					burglar.plan,
+					csim::CrimePlanStepKind::Enter
+				)
+			);
+			if (!outside) { break; }
+			bool taken = true;
+			if (house) {
+				taken = impl_crime_parcels_take(registry, thief, crime);
+			} else {
+				impl_crime_loot(registry, thief, crime, now);
+			}
+			if (!taken) {
+				// someone took it in first
+				impl_crime_leave(registry, thief, burglar, now, false);
+				return;
+			}
 			crime.status = csim::CrimeStatus::Done;
 			crime.started = now;
-			impl_crime_loot(registry, thief, crime, now);
 			impl_crime_log(csim::CrimeStep::Stole, thief, crime.victim, now);
 			advance(true);
 			impl_crime_leave(registry, thief, burglar, now, false);
 			return;
+		}
 		case csim::CrimePlanStepKind::Leave:
 			return;
 	}
@@ -1190,7 +1234,84 @@ auto impl_crime_store_near(
 	return std::nullopt;
 }
 
-// lets those with few scruples try a house or a store they come across
+// how much seeing a parcel left lying tempts someone, and the chance of
+//   taking it at the most inclined
+static constexpr i32 skImplCrimeParcelTempts = 1;
+static constexpr f32 skImplCrimeParcelTaken = 0.4f;
+
+// returns the home a parcel lying close by was left for, if not the
+//   household's own
+static
+auto impl_crime_parcel_near(
+	csim::ZonePosition const & position,
+	csim::Household const own
+) -> std::optional<csim::WorldSite>
+{
+	csim::WorldSite const home = csim::household_home(own);
+	for (
+		csim::Parcel const parcel
+		: csim::parcels_near(position, skImplCrimeChanceNear)
+	) {
+		csim::WorldSite const to = csim::parcel_data(parcel).to;
+		if (to == home || !csim::house_of_site(to)) { continue; }
+		return to;
+	}
+	return std::nullopt;
+}
+
+// sets the thief to take what was left outside the home's door
+static
+auto impl_crime_parcel_plan(
+	entt::registry & registry,
+	entt::entity const thief,
+	csim::WorldSite const home,
+	csim::CalendarTimestamp const now,
+	u64 const worldSeed
+) -> void
+{
+	std::optional<csim::Household> const household = (
+		csim::house_household(home)
+	);
+	if (!household) { return; }
+	entt::entity const victim = csim::household_members(*household)[0];
+	auto & burglar = registry.get<csim::CharacterComponentBurglar>(thief);
+	burglar = {};
+	burglar.plan = impl_crime_plan_make(
+		registry,
+		thief,
+		csim::CrimePlanTarget::Parcel
+	);
+	burglar.belief.site = home;
+	burglar.target = victim;
+	burglar.crime = static_cast<u32>(csim::crimes().size());
+	burglar.since = now;
+	(void)csim::crime_add(
+		csim::Crime {
+			.thief = thief,
+			.victim = victim,
+			.household = *household,
+			.home = home,
+			.status = csim::CrimeStatus::Planned,
+			.planned = now,
+			.started = {},
+			.ended = {},
+			.caughtBy = entt::null,
+			.event = {},
+		}
+	);
+	impl_crime_set(
+		csim::CharacterCasingInfo {
+			.registry = registry,
+			.thief = thief,
+			.timestamp = now,
+			.worldSeed = worldSeed,
+		},
+		now
+	);
+}
+
+// lets those with few scruples try a parcel, a house or a store they come
+//   across
 static
 auto impl_crime_chances_take(
 	entt::registry & registry,
@@ -1208,6 +1329,24 @@ auto impl_crime_chances_take(
 		u64 const stagger = now.tick + entt::to_integral(character);
 		if (stagger % skImplCrimeChanceInterval != 0u) { continue; }
 		auto & burglar = view.get<csim::CharacterComponentBurglar>(character);
+
+		// -- someone else's parcel lying about tempts anyone passing
+		csim::Household const own = (
+			view.get<csim::CharacterComponentHousehold>(character).household
+		);
+		csim::ZonePosition const position = (
+			registry.get<csim::CharacterComponentPosition>(character).value
+		);
+		std::optional<csim::WorldSite> const parcel = (
+			impl_crime_parcel_near(position, own)
+		);
+		if (parcel) {
+			csim::character_inclination_shift(
+				registry,
+				character,
+				skImplCrimeParcelTempts
+			);
+		}
 		i32 const inclined = csim::character_inclination(registry, character);
 		bool const able = (
 			burglar.stage == csim::BurglarStage::None
@@ -1218,9 +1357,6 @@ auto impl_crime_chances_take(
 			&& !csim::character_following(registry, character)
 		);
 		if (!able) { continue; }
-		csim::ZonePosition const position = (
-			registry.get<csim::CharacterComponentPosition>(character).value
-		);
 		if (csim::world_site_at(position)) { continue; }
 		csim::SampleStream stream = csim::SampleStream::create(
 			csim::SampleStreamCreateInfo {
@@ -1230,13 +1366,23 @@ auto impl_crime_chances_take(
 				.tag = csim::hash_tag("crime-chance"),
 			}
 		);
+		// -- a parcel to take, easier to talk oneself into
 		f32 const share = static_cast<f32>(inclined) / 100.0f;
+		if (parcel) {
+			if (stream.nextChance(skImplCrimeParcelTaken * share)) {
+				impl_crime_parcel_plan(
+					registry,
+					character,
+					*parcel,
+					now,
+					worldSeed
+				);
+			}
+			continue;
+		}
 		if (!stream.nextChance(skImplCrimeChanceTaken * share)) { continue; }
 
-		// -- someone else's home right there, or a store open for business
-		csim::Household const own = (
-			view.get<csim::CharacterComponentHousehold>(character).household
-		);
+		// -- or someone else's home right there, or a store open for business
 		csim::House const * const house = (
 			csim::house_door_near(position, skImplCrimeChanceNear)
 		);

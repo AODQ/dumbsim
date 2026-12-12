@@ -67,6 +67,8 @@ namespace csim
 		HouseAtHand,
 		// a store, in plain sight
 		Store,
+		// a parcel left outside someone's door
+		Parcel,
 	};
 
 	struct CrimePlanMakeInfo {
