@@ -3,6 +3,7 @@
 #include <sim/calendar.hpp>
 #include <sim/character-gossip.hpp>
 #include <sim/communication-content.hpp>
+#include <sim/conversation.hpp>
 #include <sim/memory-persona.hpp>
 #include <sim/schedule.hpp>
 
@@ -27,6 +28,11 @@
 // -- character romance
 // -----------------------------------------------------------------------------
 // who could fall for whom, and how easily, and flirting with them
+//
+// word of who is seeing whom gets around in conversation, believed as much
+//   as the teller is trusted, and whoever comes to believe its partner is
+//   seeing someone else confronts them, who denies it, truthfully or not,
+//   admits it and leaves, or confesses and asks to be forgiven
 //
 // a flirt is said in conversation to someone the speaker fancies, who flirts
 //   back if it fancies them too and spurns them otherwise, which is held back
@@ -92,11 +98,19 @@ namespace csim
 		bool accepted;
 	};
 
+	// the last time someone was accused of seeing someone else
+	struct CharacterAccusation {
+		entt::entity who;
+		CalendarTimestamp at;
+	};
+
 	struct CharacterComponentRomance {
 		// with each person flirted with, the last time
 		std::vector<CharacterFlirt> flirts;
 		// to each person proposed to, the last time
 		std::vector<CharacterProposal> proposals;
+		// of each person accused, the last time
+		std::vector<CharacterAccusation> accusations;
 
 		[[nodiscard]]
 		auto flirt(entt::entity const other) const -> CharacterFlirt const *;
@@ -109,6 +123,13 @@ namespace csim
 		) const -> CharacterProposal const *;
 
 		auto proposalRecord(CharacterProposal const & proposal) -> void;
+
+		[[nodiscard]]
+		auto accusation(
+			entt::entity const other
+		) const -> CharacterAccusation const *;
+
+		auto accusationRecord(CharacterAccusation const & accusation) -> void;
 	};
 
 	// returns the furthest the character wants to go with the other, if
@@ -183,6 +204,30 @@ namespace csim
 	auto character_breakup_pick(
 		CharacterGossipPickInfo const & pickInfo
 	) -> entt::entity;
+
+	// returns who the speaker tells its conversation is seeing whom, an
+	//   affair above all, if it feels like passing anything on
+	[[nodiscard]]
+	auto character_romance_gossip_pick(
+		CharacterGossipPickInfo const & pickInfo
+	) -> std::optional<CommunicationContent>;
+
+	// returns the accusation the speaker puts to its partner in the
+	//   conversation, having come to believe they are seeing someone else
+	[[nodiscard]]
+	auto character_accuse_pick(
+		CharacterGossipPickInfo const & pickInfo
+	) -> std::optional<ConversationQuestion>;
+
+	// returns how the accused answers: denying it, truthfully or not,
+	//   admitting it and leaving, or confessing and asking to be forgiven
+	[[nodiscard]]
+	auto character_accuse_answer(
+		entt::registry const & registry,
+		entt::entity const accused,
+		entt::entity const accuser,
+		CommunicationContent const & accusation
+	) -> CommunicationContent;
 
 	struct CharactersRomanceInfo {
 		entt::registry & registry;

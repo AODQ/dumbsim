@@ -180,6 +180,15 @@ namespace csim
 			CalendarTimestamp const now
 		) -> MemoryPersona;
 
+		// returns what it makes of a report, learning of anyone named in it it
+		//   didn't know of
+		auto understand(
+			MemoryReport const & report,
+			MemoryPersona const teller,
+			std::optional<CharacterName> const name,
+			CalendarTimestamp const now
+		) -> MemoryClaim;
+
 		// finds out that both are the same person
 		auto identify(
 			MemoryPersona const into,

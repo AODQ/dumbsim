@@ -46,6 +46,9 @@ TEST_CASE("character romance [people flirt, some flirt back, word gets out]") {
 	u32 proposals = 0u;
 	u32 yeses = 0u;
 	u32 noes = 0u;
+	u32 rumours = 0u;
+	u32 accusations = 0u;
+	u32 breakups = 0u;
 	csim::CalendarTimestamp const end = (
 		csim::calendar_timestamp_at(2u, 0u, 0u)
 	);
@@ -69,6 +72,9 @@ TEST_CASE("character romance [people flirt, some flirt back, word gets out]") {
 			proposals += action.content.kind == Kind::Propose ? 1u : 0u;
 			yeses += action.content.kind == Kind::ProposalYes ? 1u : 0u;
 			noes += action.content.kind == Kind::ProposalNo ? 1u : 0u;
+			rumours += action.content.kind == Kind::RomanceGossip ? 1u : 0u;
+			accusations += action.content.kind == Kind::Accuse ? 1u : 0u;
+			breakups += action.content.kind == Kind::BreakUp ? 1u : 0u;
 			if (action.content.kind != Kind::Flirt) { continue; }
 
 			// -- never with a partner in the conversation
@@ -102,6 +108,11 @@ TEST_CASE("character romance [people flirt, some flirt back, word gets out]") {
 	CHECK(returned + spurned <= flirts);
 	CHECK(partnerWatching == 0u);
 	MESSAGE("proposals ", proposals, " yes ", yeses, " no ", noes);
+	MESSAGE(
+		"rumours ", rumours, " accusations ", accusations,
+		" break-ups ", breakups
+	);
+	CHECK(rumours > 0u);
 	CHECK(proposals > 0u);
 	CHECK(yeses + noes <= proposals);
 
@@ -505,4 +516,298 @@ TEST_CASE("character romance [flirting that goes nowhere is forgotten]") {
 
 	csim::scenario_destroy(scenario);
 	csim::schedule_destroy(schedule);
+}
+
+// a couple, and someone the partner may be seeing on the side
+struct TestTriangle {
+	entt::entity accuser;
+	entt::entity partner;
+	entt::entity lover;
+};
+
+static
+auto test_triangle_find(
+	entt::registry const & registry,
+	csim::Scenario const scenario
+) -> TestTriangle
+{
+	TestTriangle triangle {
+		.accuser = entt::null,
+		.partner = entt::null,
+		.lover = entt::null,
+	};
+	for (entt::entity const x : csim::scenario_characters(scenario)) {
+		csim::PersonId const self = csim::character_person(registry, x);
+		std::optional<csim::PersonId> const partner = csim::bond_partner(self);
+		bool const faithful = (
+			partner
+			&& !csim::bond_unfaithful(self)
+			&& !csim::bond_unfaithful(*partner)
+		);
+		if (!faithful) { continue; }
+		triangle.accuser = x;
+		triangle.partner = csim::person_entity(*partner);
+		break;
+	}
+	csim::PersonId const partner = (
+		csim::character_person(registry, triangle.partner)
+	);
+	for (entt::entity const x : csim::scenario_characters(scenario)) {
+		csim::PersonId const self = csim::character_person(registry, x);
+		bool const fits = (
+			csim::bonds_of(self).empty()
+			&& csim::person_sex(self) != csim::person_sex(partner)
+		);
+		if (!fits) { continue; }
+		triangle.lover = x;
+		break;
+	}
+	return triangle;
+}
+
+// returns the persona the one knows the other by, meeting them if need be
+static
+auto test_know(
+	entt::registry & registry,
+	entt::entity const from,
+	entt::entity const to
+) -> csim::MemoryPersona
+{
+	auto & memory = registry.get<csim::CharacterComponentMemory>(from);
+	return memory.observe(
+		csim::MemoryPersonaObservation {
+			.entity = to,
+			.appearance = (
+				registry.get<csim::CharacterComponentAppearance>(to).value
+			),
+			.cues = static_cast<u8>(csim::MemoryPersonaCue::Face),
+			.name = registry.get<csim::CharacterComponentName>(to).value,
+		},
+		{}
+	);
+}
+
+// lets the accuser believe the partner is seeing the lover, and asks
+static
+auto test_accusation(
+	entt::registry & registry,
+	TestTriangle const & triangle
+) -> std::optional<csim::ConversationQuestion>
+{
+	csim::MemoryPersona const toPartner = (
+		test_know(registry, triangle.accuser, triangle.partner)
+	);
+	csim::MemoryPersona const toLover = (
+		test_know(registry, triangle.accuser, triangle.lover)
+	);
+	auto & memory = registry.get<csim::CharacterComponentMemory>(
+		triangle.accuser
+	);
+	memory.bondsMut().believe(
+		csim::MemoryBondBelief {
+			.a = toPartner,
+			.b = toLover,
+			.kind = csim::BondKind::Romance,
+			.stage = csim::RomanceStage::Dating,
+			.source = csim::skMemoryPersonaSelf,
+			.confidence = 90u,
+			.timestamp = {},
+		}
+	);
+	std::array<entt::entity, 2> const pair {
+		triangle.accuser,
+		triangle.partner,
+	};
+	for (u64 tick = 0u; tick < 40u; ++tick) {
+		std::optional<csim::ConversationQuestion> const asked = (
+			csim::character_accuse_pick(
+				csim::CharacterGossipPickInfo {
+					.registry = registry,
+					.speaker = triangle.accuser,
+					.participants = { pair.data(), pair.size() },
+					.timestamp = { tick },
+					.worldSeed = 1u,
+				}
+			)
+		);
+		if (asked) { return asked; }
+	}
+	return std::nullopt;
+}
+
+// says the answer and settles it
+static
+auto test_answer_settle(
+	entt::registry & registry,
+	TestTriangle const & triangle,
+	csim::CommunicationContent const & answer
+) -> void
+{
+	csim::speech_post(
+		csim::SpeechPostInfo {
+			.action = csim::SpeechAction {
+				.content = answer,
+				.speaker = triangle.partner,
+				.addressee = triangle.accuser,
+				.conversation = {},
+				.position = registry.get<csim::CharacterComponentPosition>(
+					triangle.partner
+				).value,
+				.range = 4u,
+				.timestamp = { 200u },
+				.duration = { 12u },
+			},
+			.worker = 0u,
+		}
+	);
+	csim::speech_commit();
+	csim::characters_romance_settle(
+		csim::CharactersRomanceInfo {
+			.registry = registry,
+			.timestamp = { 201u },
+		}
+	);
+}
+
+TEST_CASE("character romance [found out, a cheat confesses, admits or lies]") {
+	struct Case {
+		// the partner's
+		u8 loyalty;
+		u8 bluntness;
+		// whether it can't stand the accuser any more
+		bool fedUp;
+		// whether there is an affair at all
+		bool affair;
+		csim::CommunicationKind expected;
+	};
+	using Kind = csim::CommunicationKind;
+	for (Case const & test : {
+		Case { 80u, 80u, false, true, Kind::Confess },
+		Case { 20u, 20u, false, true, Kind::Deny },
+		Case { 80u, 80u, true, true, Kind::Admit },
+		Case { 20u, 20u, false, false, Kind::Deny },
+	}) {
+		// arrange
+		entt::registry registry;
+		csim::Schedule const schedule = csim::schedule_create();
+		csim::Scenario const scenario = csim::scenario_create(
+			csim::ScenarioCreateInfo {
+				.kind = csim::ScenarioKind::SmallTown,
+				.registry = registry,
+				.schedule = schedule,
+				.worldSeed = 1u,
+			}
+		);
+		TestTriangle const triangle = test_triangle_find(registry, scenario);
+		REQUIRE(triangle.lover != entt::entity { entt::null });
+		csim::PersonId const accuser = (
+			csim::character_person(registry, triangle.accuser)
+		);
+		csim::PersonId const partner = (
+			csim::character_person(registry, triangle.partner)
+		);
+		csim::PersonId const lover = (
+			csim::character_person(registry, triangle.lover)
+		);
+		auto & personality = registry.get<csim::CharacterComponentPersonality>(
+			triangle.partner
+		).value;
+		personality.loyalty = test.loyalty;
+		personality.bluntness = test.bluntness;
+		test_know(registry, triangle.partner, triangle.lover);
+		if (test.affair) {
+			csim::bond_set(
+				csim::BondSetInfo {
+					.a = partner,
+					.b = lover,
+					.kind = csim::BondKind::Romance,
+					.stage = csim::RomanceStage::Dating,
+					.timestamp = {},
+				}
+			);
+		}
+		if (test.fedUp) {
+			auto & memory = registry.get<csim::CharacterComponentMemory>(
+				triangle.partner
+			);
+			csim::MemoryPersona const toAccuser = (
+				test_know(registry, triangle.partner, triangle.accuser)
+			);
+			for (u32 twice = 0u; twice < 2u; ++twice) {
+				memory.tiesMut().change(
+					csim::skMemoryPersonaSelf,
+					toAccuser,
+					csim::MemoryTieKind::Respect,
+					csim::MemoryTieReason {
+						.action = csim::MemoryAction::Argument,
+						.change = -100,
+						.source = csim::skMemoryPersonaSelf,
+						.timestamp = {},
+					}
+				);
+			}
+		}
+
+		// act
+		std::optional<csim::ConversationQuestion> const asked = (
+			test_accusation(registry, triangle)
+		);
+		REQUIRE(asked);
+		CHECK(asked->asked == triangle.partner);
+		csim::CommunicationContent const answer = csim::character_accuse_answer(
+			registry,
+			triangle.partner,
+			triangle.accuser,
+			asked->content
+		);
+
+		// check
+		CHECK(answer.kind == test.expected);
+		bool const lied = test.affair && answer.kind == Kind::Deny;
+		CHECK(answer.question.lie == lied);
+		auto const & memory = registry.get<csim::CharacterComponentMemory>(
+			triangle.accuser
+		);
+		csim::MemoryPersona const toPartner = (
+			memory.personas().believedPersona(triangle.partner).value()
+		);
+		i32 const respectBefore = memory.ties().strength(
+			csim::skMemoryPersonaSelf,
+			toPartner,
+			csim::MemoryTieKind::Respect
+		);
+		test_answer_settle(registry, triangle, answer);
+		std::optional<csim::Bond> const couple = (
+			csim::bond_find(accuser, partner, csim::BondKind::Romance)
+		);
+		REQUIRE(couple);
+
+		// -- admitting it, it leaves
+		if (test.expected == Kind::Admit) {
+			CHECK(couple->stage == csim::RomanceStage::Ex);
+		}
+
+		// -- caught out either way, it costs dearly
+		if (test.expected != Kind::Deny) {
+			i32 const respectAfter = memory.ties().strength(
+				csim::skMemoryPersonaSelf,
+				toPartner,
+				csim::MemoryTieKind::Respect
+			);
+			CHECK(respectAfter < respectBefore);
+		}
+
+		// -- confessed, and either forgiven with the affair over, or left
+		if (test.expected == Kind::Confess) {
+			std::optional<csim::Bond> const affair = (
+				csim::bond_find(partner, lover, csim::BondKind::Romance)
+			);
+			REQUIRE(affair);
+			bool const forgiven = csim::romance_stage_current(couple->stage);
+			CHECK(forgiven != csim::romance_stage_current(affair->stage));
+		}
+
+		csim::scenario_destroy(scenario);
+		csim::schedule_destroy(schedule);
+	}
 }

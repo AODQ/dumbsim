@@ -370,6 +370,12 @@ auto csim::character_question_pick(
 		);
 	}
 
+	// -- or has it out with a partner it believes is seeing someone else
+	std::optional<ConversationQuestion> const accusation = (
+		character_accuse_pick(pickInfo)
+	);
+	if (accusation) { return accusation; }
+
 	// -- or ends things with someone it can't stand being with any more, who
 	//   takes its leave
 	entt::entity const leaving = character_breakup_pick(pickInfo);
@@ -410,6 +416,18 @@ auto csim::character_question_pick(
 				.kind = CommunicationKind::Flirt,
 				.plan = {},
 			},
+		};
+	}
+
+	// -- or passes on who is seeing whom, said to everyone
+	std::optional<CommunicationContent> const scandal = (
+		character_romance_gossip_pick(pickInfo)
+	);
+	if (scandal) {
+		return ConversationQuestion {
+			.asker = speaker,
+			.asked = entt::null,
+			.content = *scandal,
 		};
 	}
 
@@ -635,6 +653,16 @@ auto csim::character_question_answer(
 			question.asker
 		);
 		return content;
+	}
+
+	// -- or accused, which it denies, admits or confesses
+	if (question.content.kind == CommunicationKind::Accuse) {
+		return character_accuse_answer(
+			registry,
+			question.asked,
+			question.asker,
+			question.content
+		);
 	}
 
 	// -- or left, which it walks away from

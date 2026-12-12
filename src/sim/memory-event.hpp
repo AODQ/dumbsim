@@ -48,6 +48,8 @@ namespace csim
 		Proposal,
 		// ending things
 		BreakUp,
+		// being found out carrying on with someone else
+		Cheating,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing
