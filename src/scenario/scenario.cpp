@@ -3869,7 +3869,8 @@ auto impl_scenario_tram_underground() -> ImplScenarioTramLayout
 		.stairRows = { 7 },
 		.groundRows = { 7 },
 		.around = skImplScenarioWall,
-		.track = skImplScenarioAsphalt,
+		// a trench, so nobody walks the tunnel from one station to the next
+		.track = skImplScenarioGap,
 		.cars = 3u,
 		.seats = 40u,
 	};
