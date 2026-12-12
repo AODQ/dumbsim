@@ -1,5 +1,6 @@
 #pragma once
 
+#include <sim/bond.hpp>
 #include <sim/calendar.hpp>
 #include <sim/memory-report.hpp>
 #include <sim/memory-tie.hpp>
@@ -51,6 +52,12 @@ namespace csim
 		FlirtBack,
 		// turns down whoever flirted
 		Spurn,
+		// asks the addressee to take things as far as the romance stage
+		Propose,
+		// says yes to whoever proposed
+		ProposalYes,
+		// says no to whoever proposed
+		ProposalNo,
 
 		// -- requests
 		// asks the addressee to step out of the sender's way
@@ -138,6 +145,8 @@ namespace csim
 		// only for questions and answers, which tell whose whereabouts and when
 		//   in the report
 		CommunicationQuestion question {};
+		// only for proposals and their answers, how far things are to go
+		RomanceStage romance {};
 
 		auto operator<=>(CommunicationContent const &) const = default;
 	};

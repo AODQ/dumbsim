@@ -370,6 +370,22 @@ auto csim::character_question_pick(
 		);
 	}
 
+	// -- or asks someone to take things further, who answers it next
+	std::optional<CharacterProposalPick> const proposal = (
+		character_propose_pick(pickInfo)
+	);
+	if (proposal) {
+		return ConversationQuestion {
+			.asker = speaker,
+			.asked = proposal->who,
+			.content = {
+				.kind = CommunicationKind::Propose,
+				.plan = {},
+				.romance = proposal->stage,
+			},
+		};
+	}
+
 	// -- or flirts with someone it fancies, who answers it next
 	entt::entity const fancied = character_flirt_pick(pickInfo);
 	if (fancied != entt::null) {
@@ -603,6 +619,17 @@ auto csim::character_question_answer(
 			registry,
 			question.asked,
 			question.asker
+		);
+		return content;
+	}
+
+	// -- or asked to take things further, which it agrees to or not
+	if (question.content.kind == CommunicationKind::Propose) {
+		content.kind = character_propose_answer(
+			registry,
+			question.asked,
+			question.asker,
+			question.content.romance
 		);
 		return content;
 	}

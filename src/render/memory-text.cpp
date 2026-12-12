@@ -167,6 +167,7 @@ auto csim::render_memory_action_text(
 		case MemoryAction::ContactShared: return "swapped numbers with";
 		case MemoryAction::Invited: return "made plans with";
 		case MemoryAction::Flirt: return "flirted with";
+		case MemoryAction::Proposal: return "proposed to";
 		case MemoryAction::Drunk: return "was completely wasted";
 		case MemoryAction::PassedOut: return "passed out drunk";
 		case MemoryAction::Stare: return "stared at";
@@ -425,6 +426,7 @@ auto csim::render_memory_reason_text(
 		case MemoryAction::ContactShared: text = "swapped numbers"; break;
 		case MemoryAction::Invited: text = "made plans"; break;
 		case MemoryAction::Flirt: text = "flirting"; break;
+		case MemoryAction::Proposal: text = "a proposal"; break;
 		case MemoryAction::Drunk: text = "was wasted"; break;
 		case MemoryAction::PassedOut: text = "passed out"; break;
 		case MemoryAction::Stare: text = "kept staring"; break;

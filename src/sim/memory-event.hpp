@@ -44,6 +44,8 @@ namespace csim
 		Invited,
 		// flirting, and how it went
 		Flirt,
+		// asking to take things further, and the answer
+		Proposal,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing

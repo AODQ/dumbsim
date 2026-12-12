@@ -3,10 +3,12 @@
 #include <sim/bond.hpp>
 #include <sim/character-appearance.hpp>
 #include <sim/character-conversation.hpp>
+#include <sim/character-household.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/character.hpp>
 #include <sim/conversation.hpp>
+#include <sim/household.hpp>
 #include <sim/person.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
@@ -172,9 +174,9 @@ static constexpr i32 skImplFlirtBackFear = 40;
 
 // what a returned flirt does to the one who flirted and the one who flirted
 //   back
-static constexpr i32 skImplFlirtReturnedAttraction = 8;
+static constexpr i32 skImplFlirtReturnedAttraction = 10;
 static constexpr i32 skImplFlirtReturnedLiking = 3;
-static constexpr i32 skImplFlirtBackAttraction = 5;
+static constexpr i32 skImplFlirtBackAttraction = 8;
 static constexpr i32 skImplFlirtBackLikingGain = 2;
 
 // what being spurned does to the one who flirted, at its most tolerant, and
@@ -336,6 +338,38 @@ auto impl_romance_believe(
 	);
 }
 
+// lets anyone close enough to make out the line believe what it says of the
+//   speaker and the one it was said to
+static
+auto impl_romance_overheard(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	csim::RomanceStage const stage,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	auto const view = registry.view<
+		csim::CharacterComponentMemory const,
+		csim::CharacterComponentPosition const
+	>();
+	for (auto const [other, memory, position] : view.each()) {
+		if (other == action.speaker || other == action.addressee) { continue; }
+		i32v2 const offset = action.position.position - position.value.position;
+		i32 const distance = std::max(std::abs(offset.x), std::abs(offset.y));
+		if (distance > skImplFlirtSeenRange) { continue; }
+		if (!csim::speech_audible(action, position.value)) { continue; }
+		impl_romance_believe(
+			registry,
+			other,
+			action.addressee,
+			action.speaker,
+			stage,
+			skImplFlirtSeenConfidence,
+			now
+		);
+	}
+}
+
 // lets the flirt returned be taken in, by the two and anyone who made it out
 static
 auto impl_romance_returned(
@@ -406,26 +440,12 @@ auto impl_romance_returned(
 	impl_romance_believe(registry, target, flirter, target, stage, 100u, now);
 
 	// -- and anyone close enough to make it out
-	auto const view = registry.view<
-		csim::CharacterComponentMemory const,
-		csim::CharacterComponentPosition const
-	>();
-	for (auto const [other, memory, position] : view.each()) {
-		if (other == flirter || other == target) { continue; }
-		i32v2 const offset = action.position.position - position.value.position;
-		i32 const distance = std::max(std::abs(offset.x), std::abs(offset.y));
-		if (distance > skImplFlirtSeenRange) { continue; }
-		if (!csim::speech_audible(action, position.value)) { continue; }
-		impl_romance_believe(
-			registry,
-			other,
-			flirter,
-			target,
-			csim::RomanceStage::Flirting,
-			skImplFlirtSeenConfidence,
-			now
-		);
-	}
+	impl_romance_overheard(
+		registry,
+		action,
+		csim::RomanceStage::Flirting,
+		now
+	);
 }
 
 // lets the one who flirted feel the sting of being spurned, the more so the
@@ -484,6 +504,242 @@ auto impl_romance_record(
 }
 
 // -----------------------------------------------------------------------------
+// -- impl proposals
+// -----------------------------------------------------------------------------
+
+// how attracted someone has to be for a fling, before romanticism lowers or
+//   raises it, and to go out
+static constexpr i32 skImplDesireHookup = 40;
+static constexpr i32 skImplDesireDating = 30;
+static constexpr i32 skImplDesireDatingLiking = 20;
+static constexpr u8 skImplDesireDatingRomantic = 30u;
+
+// liking, respect, attraction, romanticism and familiarity it takes to want
+//   to be together, and to marry
+static constexpr i32 skImplDesireSteadyLiking = 40;
+static constexpr i32 skImplDesireSteadyRespect = 30;
+static constexpr i32 skImplDesireSteadyAttraction = 15;
+static constexpr u8 skImplDesireSteadyRomantic = 35u;
+static constexpr u32 skImplDesireSteadyFamiliar = 30u;
+static constexpr i32 skImplDesireMarriedLiking = 50;
+static constexpr i32 skImplDesireMarriedRespect = 60;
+static constexpr i32 skImplDesireMarriedAttraction = 5;
+static constexpr u8 skImplDesireMarriedRomantic = 50u;
+static constexpr u32 skImplDesireMarriedFamiliar = 50u;
+
+// how much more drawn someone is to whoever it is already seeing
+static constexpr i32 skImplDesireSeeing = 10;
+
+// fear past which nothing is wanted
+static constexpr i32 skImplDesireFear = 50;
+
+// romanticism from which dating is wanted over a fling, and up to which a
+//   fling is agreed to by someone who wanted to date
+static constexpr u8 skImplDesireRomantic = 50u;
+static constexpr u8 skImplDesireFlingAgreeable = 60u;
+
+// how likely asking is on a turn, at middling outspokenness and
+//   sociability, and days before asking again after a no, for each rank
+static constexpr f32 skImplProposeChance = 0.2f;
+static constexpr u64 skImplProposeAgainDays = 2u;
+
+// what a yes does to both, for each rank and one more
+static constexpr i32 skImplProposalYesLiking = 3;
+static constexpr i32 skImplProposalYesAttraction = 3;
+static constexpr i32 skImplProposalYesRespect = 2;
+
+// what a no does to the one asking, at its most tolerant and patient, for
+//   each rank and one more
+static constexpr i32 skImplProposalNoLiking = 4;
+static constexpr i32 skImplProposalNoAttraction = 5;
+
+// how much respect the one asked loses for being asked far too soon
+static constexpr i32 skImplProposalForwardRespect = -5;
+
+// how sure those living with them are of a couple getting together
+static constexpr u8 skImplProposalHouseholdConfidence = 95u;
+
+// lets everyone the two live with believe they are together now
+static
+auto impl_romance_household_told(
+	entt::registry & registry,
+	entt::entity const a,
+	entt::entity const b,
+	csim::RomanceStage const stage,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	for (entt::entity const party : { a, b }) {
+		auto const * const home = (
+			registry.try_get<csim::CharacterComponentHousehold>(party)
+		);
+		if (!home || !csim::household_valid(home->household)) { continue; }
+		srat::slice<entt::entity const> const members = (
+			csim::household_members(home->household)
+		);
+		for (entt::entity const member : members) {
+			if (member == a || member == b) { continue; }
+			impl_romance_believe(
+				registry,
+				member,
+				a,
+				b,
+				stage,
+				skImplProposalHouseholdConfidence,
+				now
+			);
+		}
+	}
+}
+
+// lets the two take the yes in, and whoever would know of it
+static
+auto impl_romance_proposal_yes(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	using Kind = csim::MemoryTieKind;
+	entt::entity const proposer = action.addressee;
+	entt::entity const accepter = action.speaker;
+	csim::RomanceStage const stage = action.content.romance;
+	csim::PersonId const a = csim::character_person(registry, proposer);
+	csim::PersonId const b = csim::character_person(registry, accepter);
+	if (!csim::person_valid(a) || !csim::person_valid(b)) { return; }
+
+	// -- that far now
+	csim::bond_set(
+		csim::BondSetInfo {
+			.a = a,
+			.b = b,
+			.kind = csim::BondKind::Romance,
+			.stage = stage,
+			.timestamp = now,
+		}
+	);
+
+	// -- and happy of it, the more so the further
+	i32 const scale = csim::romance_stage_rank(stage) + 1;
+	for (bool const first : { true, false }) {
+		entt::entity const from = first ? proposer : accepter;
+		entt::entity const to = first ? accepter : proposer;
+		impl_romance_feel(
+			registry,
+			from,
+			to,
+			Kind::Liking,
+			skImplProposalYesLiking * scale,
+			now
+		);
+		impl_romance_feel(
+			registry,
+			from,
+			to,
+			Kind::Attraction,
+			skImplProposalYesAttraction * scale,
+			now
+		);
+		impl_romance_feel(
+			registry,
+			from,
+			to,
+			Kind::Respect,
+			skImplProposalYesRespect * scale,
+			now
+		);
+		impl_romance_believe(
+			registry,
+			from,
+			proposer,
+			accepter,
+			stage,
+			100u,
+			now
+		);
+	}
+
+	// -- which those at home and around them come to know, unless it is a
+	//   fling
+	if (csim::romance_stage_committed(stage)) {
+		impl_romance_household_told(registry, proposer, accepter, stage, now);
+	}
+	if (stage != csim::RomanceStage::Hookup) {
+		impl_romance_overheard(registry, action, stage, now);
+	}
+}
+
+// lets the one asking feel the no, the more so the further it asked for and
+//   the less tolerant and patient it is, and the one asked mind being asked
+//   far too soon
+static
+auto impl_romance_proposal_no(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	using Kind = csim::MemoryTieKind;
+	entt::entity const proposer = action.addressee;
+	entt::entity const refuser = action.speaker;
+	csim::RomanceStage const stage = action.content.romance;
+	i32 const scale = csim::romance_stage_rank(stage) + 1;
+	csim::CharacterPersonality const own = (
+		csim::character_personality_base(registry, proposer)
+	);
+	impl_romance_feel(
+		registry,
+		proposer,
+		refuser,
+		Kind::Liking,
+		-(skImplProposalNoLiking * scale + (100 - own.tolerance) / 15),
+		now
+	);
+	impl_romance_feel(
+		registry,
+		proposer,
+		refuser,
+		Kind::Attraction,
+		-skImplProposalNoAttraction * scale,
+		now
+	);
+	auto * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(proposer)
+	);
+	std::optional<csim::MemoryPersona> const persona = (
+		memory
+		? memory->personas().believedPersona(refuser)
+		: std::nullopt
+	);
+	if (persona) {
+		memory->irritate(
+			*persona,
+			(100 - own.patience) / 10 * scale,
+			csim::MemoryAction::Proposal,
+			now
+		);
+	}
+
+	// -- far more than it wanted
+	std::optional<csim::RomanceStage> const wanted = (
+		csim::character_romance_desire(registry, refuser, proposer)
+	);
+	i32 const wantedRank = (
+		wanted ? csim::romance_stage_rank(*wanted) : -1
+	);
+	if (csim::romance_stage_rank(stage) > wantedRank + 1) {
+		impl_romance_feel(
+			registry,
+			refuser,
+			proposer,
+			Kind::Respect,
+			skImplProposalForwardRespect,
+			now
+		);
+	}
+}
+
+// -----------------------------------------------------------------------------
 // -- flirting
 // -----------------------------------------------------------------------------
 
@@ -505,6 +761,235 @@ auto csim::CharacterComponentRomance::flirtRecord(
 		return;
 	}
 	*it = flirt;
+}
+
+auto csim::CharacterComponentRomance::proposal(
+	entt::entity const other
+) const -> CharacterProposal const *
+{
+	auto const it = (
+		std::ranges::find(proposals, other, &CharacterProposal::who)
+	);
+	return it == proposals.end() ? nullptr : &*it;
+}
+
+auto csim::CharacterComponentRomance::proposalRecord(
+	CharacterProposal const & proposal
+) -> void
+{
+	auto const it = std::ranges::find(
+		proposals,
+		proposal.who,
+		&CharacterProposal::who
+	);
+	if (it == proposals.end()) {
+		proposals.emplace_back(proposal);
+		return;
+	}
+	*it = proposal;
+}
+
+auto csim::romance_stage_rank(RomanceStage const stage) -> i32
+{
+	switch (stage) {
+		case RomanceStage::Flirting: return 0;
+		case RomanceStage::Dating:
+		case RomanceStage::Hookup:
+			return 1;
+		case RomanceStage::Steady: return 2;
+		case RomanceStage::Married: return 3;
+		case RomanceStage::Ex: return -1;
+	}
+	return -1;
+}
+
+auto csim::character_romance_desire(
+	entt::registry const & registry,
+	entt::entity const character,
+	entt::entity const other
+) -> std::optional<RomanceStage>
+{
+	if (!character_romance_possible(registry, character, other)) {
+		return std::nullopt;
+	}
+	auto const * const memory = (
+		registry.try_get<CharacterComponentMemory>(character)
+	);
+	if (!memory) { return std::nullopt; }
+	std::optional<MemoryPersona> const persona = (
+		memory->personas().believedPersona(other)
+	);
+	if (!persona) { return std::nullopt; }
+	i32 const attraction = (
+		impl_romance_tie(*memory, *persona, MemoryTieKind::Attraction)
+	);
+	i32 const respect = (
+		impl_romance_tie(*memory, *persona, MemoryTieKind::Respect)
+	);
+	i32 const fear = impl_romance_tie(*memory, *persona, MemoryTieKind::Fear);
+	i32 const liking = memory->liking(*persona);
+	u32 const familiar = memory_persona_familiarity_percent(
+		memory->personas().data(*persona).familiarity
+	);
+	if (fear >= skImplDesireFear) { return std::nullopt; }
+	CharacterPersonality const personality = (
+		character_personality_base(registry, character)
+	);
+	u8 const romantic = personality.romanticism;
+	i32 const held = impl_romance_held_back(registry, character, other);
+	bool const seeing = (
+		impl_romance_between(registry, character, other).has_value()
+	);
+	i32 const drawn = attraction - held + (seeing ? skImplDesireSeeing : 0);
+
+	// -- for good, unless committed to someone else
+	if (held == 0) {
+		bool const marry = (
+			liking >= skImplDesireMarriedLiking
+			&& respect >= skImplDesireMarriedRespect
+			&& attraction >= skImplDesireMarriedAttraction
+			&& romantic >= skImplDesireMarriedRomantic
+			&& familiar >= skImplDesireMarriedFamiliar
+		);
+		if (marry) { return RomanceStage::Married; }
+		bool const steady = (
+			liking >= skImplDesireSteadyLiking
+			&& respect >= skImplDesireSteadyRespect
+			&& attraction >= skImplDesireSteadyAttraction
+			&& romantic >= skImplDesireSteadyRomantic
+			&& familiar >= skImplDesireSteadyFamiliar
+		);
+		if (steady) { return RomanceStage::Steady; }
+	}
+
+	// -- going out, or a fling, the less romantic the sooner
+	bool const date = (
+		drawn >= skImplDesireDating
+		&& liking >= skImplDesireDatingLiking
+		&& romantic >= skImplDesireDatingRomantic
+	);
+	i32 const flingLeast = skImplDesireHookup - (50 - romantic) / 2;
+	bool const fling = drawn >= flingLeast && liking >= 0;
+	if (date && (!fling || romantic >= skImplDesireRomantic)) {
+		return RomanceStage::Dating;
+	}
+	if (fling) { return RomanceStage::Hookup; }
+	return std::nullopt;
+}
+
+auto csim::character_propose_pick(
+	CharacterGossipPickInfo const & pickInfo
+) -> std::optional<CharacterProposalPick>
+{
+	entt::registry const & registry = pickInfo.registry;
+	entt::entity const speaker = pickInfo.speaker;
+	auto const * const romance = (
+		registry.try_get<CharacterComponentRomance>(speaker)
+	);
+	if (!romance) { return std::nullopt; }
+
+	// -- feels like it
+	SampleStream stream = SampleStream::create(
+		SampleStreamCreateInfo {
+			.worldSeed = pickInfo.worldSeed,
+			.time = pickInfo.timestamp.tick,
+			.entity = entt::to_integral(speaker),
+			.tag = hash_tag("propose"),
+		}
+	);
+	CharacterPersonality const personality = (
+		character_personality(registry, speaker)
+	);
+	f32 const bold = (
+		static_cast<f32>(personality.outspokenness + personality.sociability)
+		/ 100.0f
+	);
+	if (!stream.nextChance(skImplProposeChance * bold)) { return std::nullopt; }
+
+	// -- whoever it wants the most more with, past where they are
+	entt::entity const partner = impl_romance_partner(registry, speaker);
+	bool const watched = (
+		partner != entt::null
+		&& std::ranges::contains(pickInfo.participants, partner)
+	);
+	std::optional<CharacterProposalPick> best {};
+	i32 bestGap = 0;
+	u64 const today = calendar_day_index(pickInfo.timestamp);
+	for (entt::entity const other : pickInfo.participants) {
+		if (other == speaker) { continue; }
+		if (watched && other != partner) { continue; }
+		std::optional<RomanceStage> const wanted = (
+			character_romance_desire(registry, speaker, other)
+		);
+		if (!wanted) { continue; }
+		std::optional<Bond> const now = (
+			impl_romance_between(registry, speaker, other)
+		);
+		i32 const gap = (
+			romance_stage_rank(*wanted)
+			- (now ? romance_stage_rank(now->stage) : -1)
+		);
+		if (gap <= bestGap) { continue; }
+
+		// -- not again so soon after a no
+		CharacterProposal const * const last = romance->proposal(other);
+		bool const waiting = (
+			last
+			&& !last->accepted
+			&& calendar_day_index(last->at)
+				+ skImplProposeAgainDays
+					* static_cast<u64>(romance_stage_rank(last->stage) + 1)
+				> today
+		);
+		if (waiting) { continue; }
+		best = CharacterProposalPick { .who = other, .stage = *wanted };
+		bestGap = gap;
+	}
+	return best;
+}
+
+auto csim::character_propose_answer(
+	entt::registry const & registry,
+	entt::entity const character,
+	entt::entity const proposer,
+	RomanceStage const stage
+) -> CommunicationKind
+{
+	// -- never in front of a partner
+	entt::entity const partner = impl_romance_partner(registry, character);
+	auto const * const conversation = (
+		registry.try_get<CharacterComponentConversation>(character)
+	);
+	bool const watched = (
+		partner != entt::null
+		&& partner != proposer
+		&& conversation
+		&& conversation_valid(conversation->conversation)
+		&& std::ranges::contains(
+			conversation_participants(conversation->conversation),
+			partner
+		)
+	);
+	if (watched) { return CommunicationKind::ProposalNo; }
+
+	// -- wants at least as much, and a fling only from the not so romantic
+	std::optional<RomanceStage> const wanted = (
+		character_romance_desire(registry, character, proposer)
+	);
+	if (!wanted) { return CommunicationKind::ProposalNo; }
+	if (romance_stage_rank(*wanted) < romance_stage_rank(stage)) {
+		return CommunicationKind::ProposalNo;
+	}
+	bool const fling = (
+		stage == RomanceStage::Hookup && *wanted != RomanceStage::Hookup
+	);
+	u8 const romantic = (
+		character_personality_base(registry, character).romanticism
+	);
+	if (fling && romantic > skImplDesireFlingAgreeable) {
+		return CommunicationKind::ProposalNo;
+	}
+	return CommunicationKind::ProposalYes;
 }
 
 auto csim::character_flirt_pick(
@@ -635,7 +1120,41 @@ auto csim::character_flirt_answer(
 	return back ? CommunicationKind::FlirtBack : CommunicationKind::Spurn;
 }
 
-auto csim::characters_flirts_settle(
+// takes in a proposal, or its answer
+static
+auto impl_romance_proposal_settle(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	using Kind = csim::CommunicationKind;
+	bool const asked = action.content.kind == Kind::Propose;
+	bool const yes = action.content.kind == Kind::ProposalYes;
+	entt::entity const proposer = asked ? action.speaker : action.addressee;
+	entt::entity const proposed = asked ? action.addressee : action.speaker;
+	auto * const romance = (
+		registry.try_get<csim::CharacterComponentRomance>(proposer)
+	);
+	if (romance) {
+		romance->proposalRecord(
+			csim::CharacterProposal {
+				.who = proposed,
+				.stage = action.content.romance,
+				.at = now,
+				.accepted = yes,
+			}
+		);
+	}
+	if (asked) { return; }
+	if (yes) {
+		impl_romance_proposal_yes(registry, action, now);
+		return;
+	}
+	impl_romance_proposal_no(registry, action, now);
+}
+
+auto csim::characters_romance_settle(
 	CharactersRomanceInfo const & romanceInfo
 ) -> void
 {
@@ -646,18 +1165,27 @@ auto csim::characters_flirts_settle(
 	);
 	CalendarTimestamp const now = romanceInfo.timestamp;
 
-	// -- last tick's flirting, in log order
+	// -- last tick's flirting and proposing, in log order
 	for (SpeechAction const & action : speech_log_at(previous)) {
+		bool const valid = (
+			registry.valid(action.speaker) && registry.valid(action.addressee)
+		);
+		if (!valid) { continue; }
+		bool const proposing = (
+			action.content.kind == CommunicationKind::Propose
+			|| action.content.kind == CommunicationKind::ProposalYes
+			|| action.content.kind == CommunicationKind::ProposalNo
+		);
+		if (proposing) {
+			impl_romance_proposal_settle(registry, action, now);
+			continue;
+		}
 		bool const flirting = (
 			action.content.kind == CommunicationKind::Flirt
 			|| action.content.kind == CommunicationKind::FlirtBack
 			|| action.content.kind == CommunicationKind::Spurn
 		);
 		if (!flirting) { continue; }
-		bool const valid = (
-			registry.valid(action.speaker) && registry.valid(action.addressee)
-		);
-		if (!valid) { continue; }
 		if (action.content.kind == CommunicationKind::Flirt) {
 			impl_romance_record(
 				registry,
@@ -694,7 +1222,9 @@ auto csim::characters_flirts_settle(
 auto csim::characters_romance_schedule_add(Schedule const schedule) -> void
 {
 	// -- schedule sections
-	srat::array<ScheduleSection, 6> const sections {{
+	srat::array<ScheduleSection, 8> const sections {{
+		schedule_section_read<CharacterComponentHousehold>(),
+		schedule_section_read<Household>(),
 		schedule_section_read<SpeechAction>(),
 		schedule_section_read<CharacterComponentPosition>(),
 		schedule_section_read<CharacterComponentPersonality>(),
@@ -707,10 +1237,10 @@ auto csim::characters_romance_schedule_add(Schedule const schedule) -> void
 	schedule_system_add(
 		schedule,
 		ScheduleSystemCreateInfo {
-			.name = "character-flirts-settle",
+			.name = "character-romance-settle",
 			.sections = { sections.ptr(), sections.size() },
 			.fn = [](ScheduleSystemContext const & context) {
-				characters_flirts_settle(
+				characters_romance_settle(
 					CharactersRomanceInfo {
 						.registry = context.registry,
 						.timestamp = context.timestamp,

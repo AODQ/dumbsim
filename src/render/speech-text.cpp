@@ -28,6 +28,9 @@ auto csim::render_speech_text(CommunicationKind const kind) -> std::string_view
 		case CommunicationKind::Flirt: return "you look great today";
 		case CommunicationKind::FlirtBack: return "not so bad yourself";
 		case CommunicationKind::Spurn: return "i'm not interested";
+		case CommunicationKind::Propose: return "what are we?";
+		case CommunicationKind::ProposalYes: return "yes!";
+		case CommunicationKind::ProposalNo: return "i don't think so";
 		// -- no line yet
 		case CommunicationKind::Request:
 		case CommunicationKind::Offer:

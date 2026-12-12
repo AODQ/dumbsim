@@ -29,6 +29,9 @@
 static constexpr i32 skImplContactAskLeast = 30;
 static constexpr f32 skImplContactAskChance = 0.15f;
 
+// how likely it asks on a turn with someone it is flirting with or seeing
+static constexpr f32 skImplContactAskSmitten = 0.6f;
+
 // familiarity, out of 100, it takes to ask at all
 static constexpr u32 skImplContactAskFamiliar = 5u;
 
@@ -391,7 +394,7 @@ auto csim::character_contact_ask_pick(
 	);
 	if (!memory || !contacts) { return entt::null; }
 
-	// -- feels like asking
+	// -- feels like asking, all the more so of someone it is flirting with
 	SampleStream stream = SampleStream::create(
 		SampleStreamCreateInfo {
 			.worldSeed = pickInfo.worldSeed,
@@ -404,9 +407,23 @@ auto csim::character_contact_ask_pick(
 		static_cast<f32>(character_personality(registry, speaker).sociability)
 		/ 50.0f
 	);
-	if (!stream.nextChance(skImplContactAskChance * sociable)) {
-		return entt::null;
-	}
+	PersonId const self = character_person(registry, speaker);
+	bool const smitten = std::ranges::any_of(
+		pickInfo.participants,
+		[&](entt::entity const other) {
+			if (other == speaker || contacts->find(other)) { return false; }
+			PersonId const them = character_person(registry, other);
+			if (!person_valid(self) || !person_valid(them)) { return false; }
+			std::optional<Bond> const romance = (
+				bond_find(self, them, BondKind::Romance)
+			);
+			return romance && romance_stage_current(romance->stage);
+		}
+	);
+	f32 const chance = (
+		smitten ? skImplContactAskSmitten : skImplContactAskChance * sociable
+	);
+	if (!stream.nextChance(chance)) { return entt::null; }
 
 	// -- whoever it wants it from the most, not asked lately
 	entt::entity best = entt::null;

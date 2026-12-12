@@ -92,7 +92,11 @@ auto impl_conversation_line_duration(
 		case csim::CommunicationKind::Flirt:
 		case csim::CommunicationKind::FlirtBack:
 		case csim::CommunicationKind::Spurn:
+		case csim::CommunicationKind::ProposalYes:
+		case csim::CommunicationKind::ProposalNo:
 			return { stream.nextU32Range(6u, 13u) };
+		case csim::CommunicationKind::Propose:
+			return { stream.nextU32Range(10u, 21u) };
 		case csim::CommunicationKind::Argue:
 			return { stream.nextU32Range(2u, 6u) };
 		// -- not said within conversations yet

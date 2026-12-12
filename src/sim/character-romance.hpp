@@ -10,6 +10,7 @@
 
 #include <entt/entity/registry.hpp>
 
+#include <optional>
 #include <vector>
 
 // -----------------------------------------------------------------------------
@@ -83,15 +84,72 @@ namespace csim
 		bool returned;
 	};
 
+	// the last time someone was asked to take things further
+	struct CharacterProposal {
+		entt::entity who;
+		RomanceStage stage;
+		CalendarTimestamp at;
+		bool accepted;
+	};
+
 	struct CharacterComponentRomance {
 		// with each person flirted with, the last time
 		std::vector<CharacterFlirt> flirts;
+		// to each person proposed to, the last time
+		std::vector<CharacterProposal> proposals;
 
 		[[nodiscard]]
 		auto flirt(entt::entity const other) const -> CharacterFlirt const *;
 
 		auto flirtRecord(CharacterFlirt const & flirt) -> void;
+
+		[[nodiscard]]
+		auto proposal(
+			entt::entity const other
+		) const -> CharacterProposal const *;
+
+		auto proposalRecord(CharacterProposal const & proposal) -> void;
 	};
+
+	// returns the furthest the character wants to go with the other, if
+	//   anywhere, which may skip stages
+	// attraction alone makes for flings, the less romantic the sooner, while
+	//   the liking and respect built up over time make for something lasting,
+	//   so that a long friendship can go straight to marriage
+	// committed to someone else, it takes much more attraction, the more so
+	//   the more loyal, and never goes past dating or a fling
+	[[nodiscard]]
+	auto character_romance_desire(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const other
+	) -> std::optional<RomanceStage>;
+
+	// returns how committed the stage is, from flirting at 0 to marriage at 3,
+	//   and -1 once it is over
+	[[nodiscard]]
+	auto romance_stage_rank(RomanceStage const stage) -> i32;
+
+	struct CharacterProposalPick {
+		entt::entity who;
+		RomanceStage stage;
+	};
+
+	// returns whom in the conversation the speaker asks to take things
+	//   further, and how far, if it wants more than they have
+	[[nodiscard]]
+	auto character_propose_pick(
+		CharacterGossipPickInfo const & pickInfo
+	) -> std::optional<CharacterProposalPick>;
+
+	// returns how the character answers being asked to go that far
+	[[nodiscard]]
+	auto character_propose_answer(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const proposer,
+		RomanceStage const stage
+	) -> CommunicationKind;
 
 	// returns whom in the conversation the speaker flirts with, if it fancies
 	//   anyone enough and feels like it, or entt::null
@@ -114,9 +172,9 @@ namespace csim
 		CalendarTimestamp timestamp;
 	};
 
-	// lets everyone flirting on the last tick, and anyone who heard them
-	//   flirt back, take in how it went
-	auto characters_flirts_settle(
+	// lets everyone flirting and proposing on the last tick, and anyone who
+	//   heard it go well, take in how it went
+	auto characters_romance_settle(
 		CharactersRomanceInfo const & romanceInfo
 	) -> void;
 
