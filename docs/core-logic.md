@@ -1,6 +1,7 @@
 # Core logic: decision code behind an interface
 
-Status: proposal, for review before any code.
+Status: approved. Steps 1 and 2 (scaffolding, vocabulary) are done; the
+concrete police interface comes to the user for sign-off before step 3.
 
 ## Why
 
@@ -34,7 +35,7 @@ Two kinds of code, with a build-enforced boundary between them.
 - **World** (`src/sim`, unchanged): what is true and what happens. Movement,
   doors, perception, whether a lock is picked, what got stolen, putting
   someone in a cell. It sees everything, as now.
-- **Logic** (`src/logic`, new): what someone decides. It sees only what the
+- **Logic** (`logic/`, new): what someone decides. It sees only what the
   interface hands it.
 
 Rendering, the app, debug panels, stats and tests keep seeing everything.
@@ -42,48 +43,53 @@ Rendering, the app, debug panels, stats and tests keep seeing everything.
 ## Layout
 
 ```
-src/api/      the interface: headers only, plus small value types
-src/logic/    decision code, namespace csim::logic
+logic/api/    the interface: headers, and small value types
+logic/<x>/    decision code, namespace csim::logic
 src/sim/      the world, plus the bridge that implements the interface
 ```
 
-`src/core` is taken (generic containers), hence `logic`.
+The interface sits outside `src/` on purpose. Everything under `src/` is
+reachable from the `src` include root, so `#include <sim/...>` would still
+work from `src/logic`. From `logic/` it can't even be found.
 
 ### What enforces it
 
-1. **Include paths.** A new static library, `crime-sim-logic`, is built from
-   `src/logic`. Its include path is `src/api`, `src/logic` and srat, nothing
-   else: `sim/`, `scenario/`, `city/` and entt can't be found.
-   `crime-sim-core` (sim) links it and calls into it.
-2. **API headers stand alone.** Nothing under `src/api` includes anything
-   from `src/sim`, otherwise the world leaks back in through them. Sim
-   includes the API, never the other way round.
-3. **An include check**, built like the line-length check, run on every
-   build: any file under `src/logic` or `src/api` that includes `sim/`,
-   `scenario/`, `city/`, `render/`, `app/` or `entt` fails the build.
-4. **A rule in `CLAUDE.md`**: never change `src/api/` without the user's
-   approval; propose the change and its reason instead. Reviewing the
-   boundary is reviewing the diff under `src/api/`.
+1. **Include paths.** The static library `crime-sim-logic` is built from
+   `logic/`. Its include path is `logic/` and srat, nothing else: `sim/`,
+   `scenario/`, `city/` and entt can't be found. `crime-sim-core` links it
+   and calls into it.
+2. **API headers stand alone.** Nothing under `logic/api` includes anything
+   from `src/`. `logic/api/api.cpp` includes every interface header with only
+   that include path, so a header that leans on the simulation fails to
+   build. Sim includes the API, never the other way round.
+3. **`tools/boundary-check`**, run on every build: any file under `logic/`
+   that includes `sim/`, `scenario/`, `city/`, `render/`, `app/`, `core/`,
+   entt and the like, or a path with `..` or `src/`, fails the build with a
+   pointer to propose an interface change instead.
+4. **A rule in `CLAUDE.md`**: never change `logic/api/`, or the logic
+   target's include paths and links, without the user's approval. Reviewing
+   the boundary is reviewing those diffs.
 
 ## The interface
 
 ### Vocabulary types
 
-Small value types that both sides speak move into `src/api`. The old
+Small value types that both sides speak move into `logic/api`. The old
 `sim/` header becomes a one-line include of the new one, so sim code doesn't
 change.
 
 - `api/calendar.hpp`: `CalendarTimestamp`, `CalendarDuration` (already
-  self-contained).
-- `api/character-name.hpp`: `CharacterName`. The sampling function stays in
-  sim, since it needs `sampler.hpp`.
-- `api/character-traits.hpp`: `CharacterTraits` without sampling.
+  self-contained). Done.
+- `api/character-name.hpp`: `CharacterName` and its text. Sampling stays in
+  sim, since it needs `sampler.hpp`. Done.
+- `api/character-traits.hpp`: `CharacterTraits` and the trait enums, without
+  sampling. Done.
 - `api/place.hpp`: `api::Place`, an opaque site id with a name and kind
   query. Logic never sees zones, regions or tiles. Where to go is said as a
   place, and the bridge works out the region (a house's doorstep, a store's
   floor, the station's desks).
-- `api/memory-action.hpp`: just the `MemoryAction` enum, split out of
-  `memory-event.hpp`.
+- `api/memory-action.hpp`: the `MemoryAction` enums, split out of
+  `memory-event.hpp`. Done.
 
 `CommunicationContent` does not move for the pilot. It pulls in half the
 sim. The police get their own message types instead, and the bridge converts.
@@ -173,7 +179,7 @@ decision you make on the API, not something an agent slipped in.
 
 ## The pilot: police
 
-### Moves to `src/logic/police`
+### Moves to `logic/police`
 
 Everything the police decide:
 
@@ -212,14 +218,15 @@ debug table.
 
 Each step is a commit that builds and passes the tests.
 
-1. **Scaffolding.** `src/api`, `src/logic`, the `crime-sim-logic` target, the
-   include check and the `CLAUDE.md` rule. Nothing moves yet.
-2. **Vocabulary.** Move calendar, names, traits, the `MemoryAction` enum and
-   `Place` into `src/api`, with one-line `sim/` shims.
+1. **Scaffolding.** `logic/api`, the `crime-sim-logic` target, the boundary
+   check and the `CLAUDE.md` rule. Done.
+2. **Vocabulary.** Move calendar, names, traits and the `MemoryAction` enum
+   into `logic/api`, with `sim/` headers including them. Done. `Place` comes
+   with the police interface, as it needs the bridge.
 3. **Identities and the truth table.** Add `IdNumber` and its private map in
    sim. Move `debugCrime` and the verdict tally into the sim debug table.
    Panels and stats read from there.
-4. **Case files into logic.** Move `police.hpp/.cpp` to `src/logic/police`,
+4. **Case files into logic.** Move `police.hpp/.cpp` to `logic/police`,
    with `IdNumber` in place of `entity`. App, stats and tests point at the new
    headers.
 5. **Officers and dispatch into logic.** The contexts and bridge, then the
@@ -233,8 +240,7 @@ change.
 
 ## Open questions
 
-1. **Names.** Is `src/api` / `src/logic` / `csim::logic` right, or would you
-   rather `mind`?
+1. **Names.** Settled: `logic/api`, `logic/<x>`, `csim::logic`.
 2. **Immediate calls versus requests only.** I propose questions answer
    straight away and world changes are queued. The stricter alternative
    queues everything and delivers answers next tick. That's purer, but makes

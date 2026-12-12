@@ -39,6 +39,12 @@ Several agents often work on this repo at the same time. These rules keep them o
 - When a feature is done, add its numbers to the stats panel (`src/app/stats.cpp`) in the same branch: counts of people in each new state, running totals of new events, and anything else that shows at a glance whether the feature is working.
 - Record them in the single sampling pass `stats_sample()`, as a gauge (a value now), a counter (a running total, shown per hour) or a spread (one value each for many). Attach `members` so the panel can list who counts, and give an `expected` range wherever a value should never leave one.
 
+## Core logic boundary
+
+- Decision code (what a character or an organization chooses to do) lives in `logic/` and may only use the interface in `logic/api/`. It must never reach the simulation, entt or true state; the build enforces this. See `docs/core-logic.md`.
+- **Never change `logic/api/`, or the include paths and links of the `crime-sim-logic` target, without the user's approval.** If logic needs something the interface doesn't offer, stop and propose the change: what to add and why.
+- Debug-only truth (who really did it, true identities) never goes into anything logic can see. Keep it in sim-side tables for panels, stats and tests.
+
 ## Finishing
 
 - Once the branch is fully in `main` and nothing is left uncommitted, remove the worktree and delete the branch: `git worktree remove .claude/worktrees/<task>` and `git branch -d <task>`.

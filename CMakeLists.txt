@@ -41,6 +41,8 @@ file(
 	${CMAKE_SOURCE_DIR}/src/*.cpp
 	${CMAKE_SOURCE_DIR}/tests/*.cpp
 	${CMAKE_SOURCE_DIR}/tools/*.cpp
+	${CMAKE_SOURCE_DIR}/logic/*.hpp
+	${CMAKE_SOURCE_DIR}/logic/*.cpp
 )
 
 add_custom_command(
@@ -76,6 +78,63 @@ target_compile_options(
 	PUBLIC
 	-mavx2 -mfma
 )
+
+# ------------------------------------------------------------------------------
+# -- crime-sim logic, decisions made only through the interface in logic/api
+# ------------------------------------------------------------------------------
+# its include path holds logic/ and srat alone, so the simulation can't even
+#   be found from here; see docs/core-logic.md
+
+add_library(
+	crime-sim-logic
+	STATIC
+	logic/api/api.cpp
+	logic/api/character-name.cpp
+)
+target_include_directories(
+	crime-sim-logic
+	PUBLIC
+	logic
+)
+target_link_libraries(
+	crime-sim-logic
+	PUBLIC
+	srat
+	PRIVATE
+	crime-sim-flags
+)
+target_compile_options(
+	crime-sim-logic
+	PUBLIC
+	# disable fused multiply-add to support deterministic simulation
+	-ffp-contract=off
+)
+
+# -- and a check that nothing in it includes past the interface, every build
+add_executable(
+	boundary-check
+	tools/boundary-check/main.cpp
+)
+file(
+	GLOB_RECURSE logic-sources
+	CONFIGURE_DEPENDS
+	${CMAKE_SOURCE_DIR}/logic/*.hpp
+	${CMAKE_SOURCE_DIR}/logic/*.cpp
+)
+add_custom_command(
+	OUTPUT ${CMAKE_BINARY_DIR}/boundary-check.stamp
+	COMMAND boundary-check ${logic-sources}
+	COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/boundary-check.stamp
+	DEPENDS boundary-check ${logic-sources}
+	COMMENT "Checking the core logic boundary"
+	VERBATIM
+)
+add_custom_target(
+	boundary-check-run
+	ALL
+	DEPENDS ${CMAKE_BINARY_DIR}/boundary-check.stamp
+)
+add_dependencies(crime-sim-logic boundary-check-run)
 
 # ------------------------------------------------------------------------------
 # -- crime-sim core
@@ -176,6 +235,7 @@ target_link_libraries(
 	crime-sim-core
 	PUBLIC
 	srat
+	crime-sim-logic
 	EnTT::EnTT
 	PRIVATE
 	crime-sim-taskflow
@@ -424,7 +484,7 @@ endif()
 # ------------------------------------------------------------------------------
 
 install(
-	TARGETS srat crime-sim-core crime-sim-shim crime-sim-scenario crime-sim-render
+	TARGETS srat crime-sim-logic crime-sim-core crime-sim-shim crime-sim-scenario crime-sim-render
 	ARCHIVE DESTINATION lib
 	LIBRARY DESTINATION lib
 )

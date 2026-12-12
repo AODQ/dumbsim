@@ -1,5 +1,6 @@
 #pragma once
 
+#include <api/character-name.hpp>
 #include <sim/sampler.hpp>
 
 #include <srat/core-array.hpp>
@@ -13,13 +14,6 @@
 
 namespace csim
 {
-	struct CharacterName {
-		u16 given;
-		u16 family;
-
-		auto operator<=>(CharacterName const &) const = default;
-	};
-
 	struct CharacterComponentName {
 		CharacterName value;
 	};
@@ -35,8 +29,4 @@ namespace csim
 		CharacterName const name,
 		srat::slice<CharacterName const> const taken
 	) -> CharacterName;
-
-	// returns the name as shown, such as "Wren Ashdown"
-	[[nodiscard]]
-	auto character_name_text(CharacterName const name) -> std::string;
 }
