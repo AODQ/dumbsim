@@ -317,6 +317,12 @@ auto csim::character_communication_react(
 		case CommunicationKind::Propose:
 		case CommunicationKind::ProposalYes:
 		case CommunicationKind::ProposalNo:
+		case CommunicationKind::BreakUp:
+		case CommunicationKind::RomanceGossip:
+		case CommunicationKind::Accuse:
+		case CommunicationKind::Deny:
+		case CommunicationKind::Admit:
+		case CommunicationKind::Confess:
 		case CommunicationKind::Request:
 		case CommunicationKind::Accept:
 		case CommunicationKind::Decline:

@@ -59,6 +59,18 @@ namespace csim
 		ProposalYes,
 		// says no to whoever proposed
 		ProposalNo,
+		// ends things with the addressee
+		BreakUp,
+		// passes on who is seeing whom, in the report
+		RomanceGossip,
+		// asks the addressee whether it is seeing the one in the report
+		Accuse,
+		// says it isn't, which may be a lie
+		Deny,
+		// says it is, and leaves
+		Admit,
+		// says it is, and asks to be forgiven
+		Confess,
 
 		// -- requests
 		// asks the addressee to step out of the sender's way

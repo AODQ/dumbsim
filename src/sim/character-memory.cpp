@@ -163,6 +163,24 @@ auto csim::CharacterComponentMemory::introduce(
 	return implPersonas.introduce(name, now);
 }
 
+auto csim::CharacterComponentMemory::understand(
+	MemoryReport const & report,
+	MemoryPersona const teller,
+	std::optional<CharacterName> const name,
+	CalendarTimestamp const now
+) -> MemoryClaim
+{
+	return memory_report_understand(
+		MemoryReportUnderstandInfo {
+			.report = report,
+			.personas = implPersonas,
+			.teller = teller,
+			.name = name,
+			.timestamp = now,
+		}
+	);
+}
+
 auto csim::CharacterComponentMemory::personaFamiliarize(
 	MemoryPersona const persona,
 	u16 const amount

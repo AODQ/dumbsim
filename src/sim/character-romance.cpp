@@ -5,10 +5,12 @@
 #include <sim/character-conversation.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-memory.hpp>
+#include <sim/character-name.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/character.hpp>
 #include <sim/conversation.hpp>
 #include <sim/household.hpp>
+#include <sim/memory-report.hpp>
 #include <sim/person.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
@@ -155,6 +157,10 @@ static constexpr i32 skImplFlirtSeeingLeast = 10;
 // how much more it takes while committed to someone else, before loyalty
 static constexpr i32 skImplFlirtCommitted = 30;
 
+// familiarity, out of 100, with which someone knows a partner well enough to
+//   tell on them
+static constexpr u32 skImplRomanceWitnessFamiliar = 20u;
+
 // how likely flirting is on a turn, at middling outspokenness and
 //   sociability
 static constexpr f32 skImplFlirtChance = 0.25f;
@@ -207,7 +213,8 @@ auto impl_romance_feel(
 	entt::entity const to,
 	csim::MemoryTieKind const kind,
 	i32 const change,
-	csim::CalendarTimestamp const now
+	csim::CalendarTimestamp const now,
+	csim::MemoryAction const why = csim::MemoryAction::Flirt
 ) -> void
 {
 	if (change == 0) { return; }
@@ -224,7 +231,7 @@ auto impl_romance_feel(
 		*persona,
 		kind,
 		csim::MemoryTieReason {
-			.action = csim::MemoryAction::Flirt,
+			.action = why,
 			.change = static_cast<i8>(change),
 			.source = csim::skMemoryPersonaSelf,
 			.timestamp = now,
@@ -271,7 +278,8 @@ auto impl_romance_between(
 }
 
 // returns how much more it takes the character to flirt with the other,
-//   for being committed to someone else, the more so the more loyal
+//   for being committed to someone else, the more so the more loyal and the
+//   more it still fancies, respects or fears whoever it is with
 [[nodiscard]]
 static
 auto impl_romance_held_back(
@@ -286,7 +294,77 @@ auto impl_romance_held_back(
 		registry,
 		character
 	).loyalty;
-	return skImplFlirtCommitted + loyalty / 2;
+	i32 held = skImplFlirtCommitted + loyalty / 2;
+	auto const * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(character)
+	);
+	std::optional<csim::MemoryPersona> const persona = (
+		memory
+		? memory->personas().believedPersona(partner)
+		: std::nullopt
+	);
+	if (!persona) { return held; }
+	using Kind = csim::MemoryTieKind;
+	i32 const attraction = (
+		impl_romance_tie(*memory, *persona, Kind::Attraction)
+	);
+	i32 const respect = impl_romance_tie(*memory, *persona, Kind::Respect);
+	held += std::max(attraction, 0) / 2;
+	held += std::max(respect, 0) / 3;
+	held += impl_romance_tie(*memory, *persona, Kind::Fear) / 3;
+	return held;
+}
+
+// returns true if nobody else in the conversation knows whoever the
+//   character is committed to, so that it could carry on unseen
+[[nodiscard]]
+static
+auto impl_romance_unseen(
+	entt::registry const & registry,
+	entt::entity const character,
+	entt::entity const other,
+	srat::slice<entt::entity const> const participants
+) -> bool
+{
+	entt::entity const partner = impl_romance_partner(registry, character);
+	if (partner == entt::null || partner == other) { return true; }
+	return std::ranges::none_of(
+		participants,
+		[&](entt::entity const watcher) {
+			if (watcher == character || watcher == other) { return false; }
+			if (watcher == partner) { return true; }
+			auto const * const memory = (
+				registry.try_get<csim::CharacterComponentMemory>(watcher)
+			);
+			if (!memory) { return false; }
+			std::optional<csim::MemoryPersona> const known = (
+				memory->personas().believedPersona(partner)
+			);
+			if (!known) { return false; }
+			u32 const familiar = csim::memory_persona_familiarity_percent(
+				memory->personas().data(*known).familiarity
+			);
+			return familiar >= skImplRomanceWitnessFamiliar;
+		}
+	);
+}
+
+// returns everyone in the character's conversation, if it is in one
+[[nodiscard]]
+static
+auto impl_romance_company(
+	entt::registry const & registry,
+	entt::entity const character
+) -> srat::slice<entt::entity const>
+{
+	auto const * const conversation = (
+		registry.try_get<csim::CharacterComponentConversation>(character)
+	);
+	bool const talking = (
+		conversation && csim::conversation_valid(conversation->conversation)
+	);
+	if (!talking) { return {}; }
+	return csim::conversation_participants(conversation->conversation);
 }
 
 // lets the one believe the two are flirting, unless it already believes they
@@ -321,6 +399,7 @@ auto impl_romance_believe(
 	);
 	bool const further = (
 		before
+		&& csim::romance_stage_current(stage)
 		&& csim::romance_stage_current(before->stage)
 		&& before->stage > stage
 	);
@@ -344,8 +423,11 @@ static
 auto impl_romance_overheard(
 	entt::registry & registry,
 	csim::SpeechAction const & action,
+	entt::entity const a,
+	entt::entity const b,
 	csim::RomanceStage const stage,
-	csim::CalendarTimestamp const now
+	csim::CalendarTimestamp const now,
+	u8 const confidence = skImplFlirtSeenConfidence
 ) -> void
 {
 	auto const view = registry.view<
@@ -358,15 +440,8 @@ auto impl_romance_overheard(
 		i32 const distance = std::max(std::abs(offset.x), std::abs(offset.y));
 		if (distance > skImplFlirtSeenRange) { continue; }
 		if (!csim::speech_audible(action, position.value)) { continue; }
-		impl_romance_believe(
-			registry,
-			other,
-			action.addressee,
-			action.speaker,
-			stage,
-			skImplFlirtSeenConfidence,
-			now
-		);
+		if (other == a || other == b) { continue; }
+		impl_romance_believe(registry, other, a, b, stage, confidence, now);
 	}
 }
 
@@ -443,6 +518,8 @@ auto impl_romance_returned(
 	impl_romance_overheard(
 		registry,
 		action,
+		flirter,
+		target,
 		csim::RomanceStage::Flirting,
 		now
 	);
@@ -665,7 +742,14 @@ auto impl_romance_proposal_yes(
 		impl_romance_household_told(registry, proposer, accepter, stage, now);
 	}
 	if (stage != csim::RomanceStage::Hookup) {
-		impl_romance_overheard(registry, action, stage, now);
+		impl_romance_overheard(
+			registry,
+			action,
+			proposer,
+			accepter,
+			stage,
+			now
+		);
 	}
 }
 
@@ -740,6 +824,546 @@ auto impl_romance_proposal_no(
 }
 
 // -----------------------------------------------------------------------------
+// -- impl break-ups
+// -----------------------------------------------------------------------------
+
+// satisfaction below which someone of no loyalty at all leaves, and how much
+//   lower each point of loyalty lets it go
+static constexpr i32 skImplBreakupLeast = 15;
+static constexpr i32 skImplBreakupLoyalty = 2;
+
+// how likely leaving is on a turn, once it would
+static constexpr f32 skImplBreakupChance = 0.5f;
+
+// what being left does to whoever is left, at its most patient, and to
+//   whoever leaves
+static constexpr i32 skImplBreakupLiking = -20;
+static constexpr i32 skImplBreakupAttraction = -10;
+static constexpr i32 skImplBreakupIrritation = 15;
+static constexpr i32 skImplBreakupLeaverAttraction = -5;
+
+// hour of the night flirting that went nowhere is forgotten, and days it is
+//   given first
+static constexpr u64 skImplRomanceFadeHour = 4u;
+static constexpr u64 skImplRomanceFadeDays = 3u;
+
+// ends whatever the two have, the leaver walking out on whoever is left, who
+//   is hurt and angry, the more so the less patient, and lets both and those
+//   at home know
+// returns false if there was nothing between them
+static
+auto impl_romance_end(
+	entt::registry & registry,
+	entt::entity const leaver,
+	entt::entity const left,
+	csim::CalendarTimestamp const now
+) -> bool
+{
+	using Kind = csim::MemoryTieKind;
+	csim::PersonId const a = csim::character_person(registry, leaver);
+	csim::PersonId const b = csim::character_person(registry, left);
+	if (!csim::person_valid(a) || !csim::person_valid(b)) { return false; }
+	std::optional<csim::Bond> const bond = (
+		csim::bond_find(a, b, csim::BondKind::Romance)
+	);
+	if (!bond || !csim::romance_stage_current(bond->stage)) { return false; }
+
+	// -- over
+	csim::bond_set(
+		csim::BondSetInfo {
+			.a = a,
+			.b = b,
+			.kind = csim::BondKind::Romance,
+			.stage = csim::RomanceStage::Ex,
+			.timestamp = now,
+		}
+	);
+
+	// -- hurt and angry
+	u8 const patience = (
+		csim::character_personality_base(registry, left).patience
+	);
+	csim::MemoryAction const why = csim::MemoryAction::BreakUp;
+	impl_romance_feel(
+		registry,
+		left,
+		leaver,
+		Kind::Liking,
+		skImplBreakupLiking,
+		now,
+		why
+	);
+	impl_romance_feel(
+		registry,
+		left,
+		leaver,
+		Kind::Attraction,
+		skImplBreakupAttraction,
+		now,
+		why
+	);
+	impl_romance_feel(
+		registry,
+		leaver,
+		left,
+		Kind::Attraction,
+		skImplBreakupLeaverAttraction,
+		now,
+		why
+	);
+	auto * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(left)
+	);
+	std::optional<csim::MemoryPersona> const persona = (
+		memory
+		? memory->personas().believedPersona(leaver)
+		: std::nullopt
+	);
+	if (persona) {
+		memory->irritate(
+			*persona,
+			skImplBreakupIrritation + (100 - patience) / 4,
+			why,
+			now
+		);
+	}
+
+	// -- which both know, and those at home come to
+	csim::RomanceStage const ex = csim::RomanceStage::Ex;
+	impl_romance_believe(registry, leaver, leaver, left, ex, 100u, now);
+	impl_romance_believe(registry, left, leaver, left, ex, 100u, now);
+	if (csim::romance_stage_committed(bond->stage)) {
+		impl_romance_household_told(registry, leaver, left, ex, now);
+	}
+	return true;
+}
+
+// lets the two take in that it is over, and whoever would know of it
+static
+auto impl_romance_breakup(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	entt::entity const leaver = action.speaker;
+	entt::entity const left = action.addressee;
+	if (!impl_romance_end(registry, leaver, left, now)) { return; }
+	csim::RomanceStage const ex = csim::RomanceStage::Ex;
+	impl_romance_overheard(registry, action, leaver, left, ex, now);
+}
+
+// -----------------------------------------------------------------------------
+// -- impl rumours and confrontations
+// -----------------------------------------------------------------------------
+
+// how likely passing on a romance is on a turn, at middling outspokenness,
+//   how sure the teller has to be, and how long before telling it again
+static constexpr f32 skImplGossipChance = 0.12f;
+static constexpr u8 skImplGossipSure = 40u;
+static constexpr csim::CalendarDuration skImplGossipAgain = (
+	csim::CalendarDuration { csim::skCalendarTicksPerDay }
+);
+
+// how long a romance that isn't an affair stays news
+static constexpr csim::CalendarDuration skImplGossipFresh = (
+	csim::CalendarDuration { csim::skCalendarTicksPerDay * 2u }
+);
+
+// how sure someone has to be of its partner seeing someone else to have it
+//   out with them, how likely it does on a turn, and how long before asking
+//   again
+static constexpr u8 skImplAccuseSure = 50u;
+static constexpr f32 skImplAccuseChance = 0.5f;
+static constexpr csim::CalendarDuration skImplAccuseAgain = (
+	csim::CalendarDuration { csim::skCalendarTicksPerDay }
+);
+
+// satisfaction below which a cheat found out leaves, and the loyalty and
+//   bluntness below which it lies instead of confessing
+static constexpr i32 skImplCaughtLeaves = 20;
+static constexpr u8 skImplCaughtLiesLoyalty = 50u;
+static constexpr u8 skImplCaughtLiesBluntness = 60u;
+
+// trust it takes to believe a denial, and the forgiveness it takes to stay
+static constexpr i32 skImplDenialBelieved = 40;
+static constexpr u8 skImplForgives = 40u;
+
+// what finding out does to the one cheated on, about the cheat and whoever
+//   it cheated with, when confessed and when admitted on the way out
+static constexpr i32 skImplCheatedLiking = -25;
+static constexpr i32 skImplCheatedRespect = -30;
+static constexpr i32 skImplCheatedAttraction = -15;
+static constexpr i32 skImplCheatedDistrust = 40;
+static constexpr i32 skImplCheatedLeftLiking = -15;
+static constexpr i32 skImplCheatedRival = -40;
+
+// distrust a denial costs even when believed
+static constexpr i32 skImplDenialDistrust = 10;
+
+// how sure bystanders are of an affair they heard confessed
+static constexpr u8 skImplConfessionHeard = 80u;
+
+// returns the persona the believer knows the entity by, itself if it is them
+[[nodiscard]]
+static
+auto impl_romance_persona_of(
+	csim::CharacterComponentMemory const & memory,
+	entt::entity const believer,
+	entt::entity const who
+) -> std::optional<csim::MemoryPersona>
+{
+	if (who == believer) { return csim::skMemoryPersonaSelf; }
+	return memory.personas().believedPersona(who);
+}
+
+// returns who the one telling the report means by an actor, as the listener
+//   takes it, if it can tell
+[[nodiscard]]
+static
+auto impl_romance_report_entity(
+	csim::CharacterComponentMemory const & memory,
+	entt::entity const listener,
+	csim::MemoryReportActor const & actor
+) -> entt::entity
+{
+	if (actor.kind != csim::MemoryReportActorKind::Named) { return entt::null; }
+	std::optional<csim::MemoryPersona> const persona = (
+		memory.personas().named(actor.name)
+	);
+	if (!persona) { return entt::null; }
+	if (*persona == csim::skMemoryPersonaSelf) { return listener; }
+	return memory.personas().data(*persona).believed;
+}
+
+// returns whoever the believer believes is committed to the person, other
+//   than the one given, if anyone
+[[nodiscard]]
+static
+auto impl_romance_believed_partner(
+	csim::MemoryBondTable const & bonds,
+	csim::MemoryPersona const person,
+	csim::MemoryPersona const besides
+) -> std::optional<csim::MemoryPersona>
+{
+	for (csim::MemoryBondBelief const & belief : bonds.beliefsOf(person)) {
+		if (belief.kind != csim::BondKind::Romance) { continue; }
+		if (!csim::romance_stage_committed(belief.stage)) { continue; }
+		csim::MemoryPersona const other = (
+			belief.a == person ? belief.b : belief.a
+		);
+		if (other == besides) { continue; }
+		return other;
+	}
+	return std::nullopt;
+}
+
+// returns the report the believer would make of the two seeing each other
+[[nodiscard]]
+static
+auto impl_romance_report(
+	csim::CharacterComponentMemory const & memory,
+	csim::MemoryPersona const a,
+	csim::MemoryPersona const b,
+	u8 const confidence,
+	csim::CalendarTimestamp const now
+) -> csim::MemoryReport
+{
+	csim::MemoryClaim const claim {
+		.action = csim::MemoryAction::Flirt,
+		.actorCount = 2u,
+		.actors = { a, b, csim::skMemoryPersonaSentinel },
+		.site = std::nullopt,
+		.timestamp = now,
+	};
+	return csim::memory_report_create(
+		csim::MemoryReportCreateInfo {
+			.claim = claim,
+			.personas = memory.personas(),
+			.confidence = confidence,
+			.event = {},
+		}
+	);
+}
+
+// lets a listener take in who the teller says is seeing whom, believed as
+//   much as the teller is trusted
+static
+auto impl_romance_gossip_heard(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	entt::entity const listener,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	auto * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(listener)
+	);
+	if (!memory) { return; }
+	std::optional<csim::MemoryPersona> const teller = (
+		memory->personas().believedPersona(action.speaker)
+	);
+	if (!teller) { return; }
+	auto const * const name = (
+		registry.try_get<csim::CharacterComponentName>(listener)
+	);
+	csim::MemoryClaim const claim = memory->understand(
+		action.content.report,
+		*teller,
+		name ? std::optional { name->value } : std::nullopt,
+		now
+	);
+	csim::MemoryPersona const a = claim.actors[0];
+	csim::MemoryPersona const b = claim.actors[1];
+	bool const clear = (
+		a != csim::skMemoryPersonaSentinel
+		&& b != csim::skMemoryPersonaSentinel
+		&& a != b
+	);
+	if (!clear) { return; }
+
+	// -- about itself, which it knows better
+	if (a == csim::skMemoryPersonaSelf || b == csim::skMemoryPersonaSelf) {
+		return;
+	}
+
+	// -- as much as the teller is trusted, never over what it saw itself
+	i32 const trust = std::clamp(
+		50 + memory->liking(*teller) / 2 - memory->distrust(*teller) / 2,
+		10,
+		90
+	);
+	auto const confidence = static_cast<u8>(
+		action.content.report.confidence * trust / 100
+	);
+	std::optional<csim::MemoryBondBelief> const before = (
+		memory->bonds().find(a, b, csim::BondKind::Romance)
+	);
+	if (before && before->confidence >= confidence) { return; }
+	memory->bondsMut().believe(
+		csim::MemoryBondBelief {
+			.a = a,
+			.b = b,
+			.kind = csim::BondKind::Romance,
+			.stage = action.content.romance,
+			.source = *teller,
+			.confidence = confidence,
+			.timestamp = now,
+		}
+	);
+}
+
+// lets everyone in the conversation take in the gossip, and the teller
+//   remember telling it
+static
+auto impl_romance_gossip_settle(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	auto * const own = (
+		registry.try_get<csim::CharacterComponentMemory>(action.speaker)
+	);
+	if (own) { own->recordTold(action.content.report, now); }
+	if (!csim::conversation_valid(action.conversation)) { return; }
+	std::vector<entt::entity> const listeners (
+		csim::conversation_participants(action.conversation).begin(),
+		csim::conversation_participants(action.conversation).end()
+	);
+	for (entt::entity const listener : listeners) {
+		if (listener == action.speaker) { continue; }
+		impl_romance_gossip_heard(registry, action, listener, now);
+	}
+}
+
+// lets whoever was cheated on take in the affair, thinking far less of the
+//   cheat and badly of whoever it was with
+static
+auto impl_romance_cheated(
+	entt::registry & registry,
+	entt::entity const cheated,
+	entt::entity const cheat,
+	entt::entity const lover,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	using Kind = csim::MemoryTieKind;
+	csim::MemoryAction const why = csim::MemoryAction::Cheating;
+	impl_romance_feel(
+		registry,
+		cheated,
+		cheat,
+		Kind::Liking,
+		skImplCheatedLiking,
+		now,
+		why
+	);
+	impl_romance_feel(
+		registry,
+		cheated,
+		cheat,
+		Kind::Respect,
+		skImplCheatedRespect,
+		now,
+		why
+	);
+	impl_romance_feel(
+		registry,
+		cheated,
+		cheat,
+		Kind::Attraction,
+		skImplCheatedAttraction,
+		now,
+		why
+	);
+	auto * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(cheated)
+	);
+	std::optional<csim::MemoryPersona> const persona = (
+		memory ? memory->personas().believedPersona(cheat) : std::nullopt
+	);
+	if (persona) {
+		memory->distrustChange(*persona, skImplCheatedDistrust, now);
+	}
+	if (lover == entt::null) { return; }
+	impl_romance_feel(
+		registry,
+		cheated,
+		lover,
+		Kind::Liking,
+		skImplCheatedRival,
+		now,
+		why
+	);
+}
+
+// lets the accuser take in the answer, believing a denial or leaving,
+//   forgiving a confession or leaving, and being left by whoever admits it
+static
+auto impl_romance_answered(
+	entt::registry & registry,
+	csim::SpeechAction const & action,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	using Kind = csim::CommunicationKind;
+	entt::entity const accused = action.speaker;
+	entt::entity const accuser = action.addressee;
+	auto * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(accuser)
+	);
+	if (!memory) { return; }
+	std::optional<csim::MemoryPersona> const toAccused = (
+		memory->personas().believedPersona(accused)
+	);
+	if (!toAccused) { return; }
+	entt::entity const lover = impl_romance_report_entity(
+		*memory,
+		accuser,
+		action.content.report.actors[1]
+	);
+	std::optional<csim::MemoryPersona> const toLover = (
+		lover == entt::null
+		? std::nullopt
+		: impl_romance_persona_of(*memory, accuser, lover)
+	);
+
+	// -- denied, and believed if the accused is trusted enough
+	if (action.content.kind == Kind::Deny) {
+		std::optional<csim::MemoryBondBelief> const suspicion = (
+			toLover
+			? memory->bonds().find(
+				*toAccused,
+				*toLover,
+				csim::BondKind::Romance
+			)
+			: std::nullopt
+		);
+		i32 const sure = suspicion ? suspicion->confidence : 50;
+		csim::MemoryTieTable const & ties = memory->ties();
+		i32 const trust = (
+			50
+			+ ties.strength(
+				csim::skMemoryPersonaSelf,
+				*toAccused,
+				csim::MemoryTieKind::Respect
+			) / 2
+			+ memory->liking(*toAccused) / 4
+			- memory->distrust(*toAccused)
+			- (sure - 50) / 2
+		);
+		if (trust >= skImplDenialBelieved) {
+			if (toLover) {
+				memory->bondsMut().disbelieve(
+					*toAccused,
+					*toLover,
+					csim::BondKind::Romance
+				);
+			}
+			memory->distrustChange(*toAccused, skImplDenialDistrust, now);
+			return;
+		}
+		impl_romance_cheated(registry, accuser, accused, lover, now);
+		impl_romance_end(registry, accuser, accused, now);
+		return;
+	}
+
+	// -- not denied, so certain of the affair now, as is anyone who heard
+	if (toLover) {
+		memory->bondsMut().believe(
+			csim::MemoryBondBelief {
+				.a = *toAccused,
+				.b = *toLover,
+				.kind = csim::BondKind::Romance,
+				.stage = action.content.romance,
+				.source = *toAccused,
+				.confidence = 100u,
+				.timestamp = now,
+			}
+		);
+	}
+	impl_romance_cheated(registry, accuser, accused, lover, now);
+	if (lover != entt::null) {
+		impl_romance_overheard(
+			registry,
+			action,
+			accused,
+			lover,
+			action.content.romance,
+			now,
+			skImplConfessionHeard
+		);
+	}
+
+	// -- admitted on the way out
+	if (action.content.kind == Kind::Admit) {
+		impl_romance_end(registry, accused, accuser, now);
+		return;
+	}
+
+	// -- confessed, and forgiven if there is still enough to stay for and the
+	//   accuser forgives readily, on condition the affair ends
+	csim::CharacterPersonality const own = (
+		csim::character_personality_base(registry, accuser)
+	);
+	i32 const tolerated = static_cast<i32>(own.loyalty) / skImplBreakupLoyalty;
+	i32 const least = skImplBreakupLeast - tolerated;
+	bool const forgives = (
+		own.forgiveness >= skImplForgives
+		&& csim::character_romance_satisfaction(registry, accuser, accused)
+			>= least
+	);
+	if (!forgives) {
+		impl_romance_end(registry, accuser, accused, now);
+		return;
+	}
+	if (lover != entt::null) {
+		impl_romance_end(registry, accused, lover, now);
+	}
+}
+
+// -----------------------------------------------------------------------------
 // -- flirting
 // -----------------------------------------------------------------------------
 
@@ -787,6 +1411,252 @@ auto csim::CharacterComponentRomance::proposalRecord(
 		return;
 	}
 	*it = proposal;
+}
+
+auto csim::CharacterComponentRomance::accusation(
+	entt::entity const other
+) const -> CharacterAccusation const *
+{
+	auto const it = (
+		std::ranges::find(accusations, other, &CharacterAccusation::who)
+	);
+	return it == accusations.end() ? nullptr : &*it;
+}
+
+auto csim::CharacterComponentRomance::accusationRecord(
+	CharacterAccusation const & accusation
+) -> void
+{
+	auto const it = std::ranges::find(
+		accusations,
+		accusation.who,
+		&CharacterAccusation::who
+	);
+	if (it == accusations.end()) {
+		accusations.emplace_back(accusation);
+		return;
+	}
+	*it = accusation;
+}
+
+auto csim::character_romance_gossip_pick(
+	CharacterGossipPickInfo const & pickInfo
+) -> std::optional<CommunicationContent>
+{
+	entt::registry const & registry = pickInfo.registry;
+	entt::entity const speaker = pickInfo.speaker;
+	auto const * const memory = (
+		registry.try_get<CharacterComponentMemory>(speaker)
+	);
+	if (!memory || pickInfo.participants.size() < 2u) { return std::nullopt; }
+
+	// -- feels like it
+	SampleStream stream = SampleStream::create(
+		SampleStreamCreateInfo {
+			.worldSeed = pickInfo.worldSeed,
+			.time = pickInfo.timestamp.tick,
+			.entity = entt::to_integral(speaker),
+			.tag = hash_tag("romance-gossip"),
+		}
+	);
+	f32 const outspoken = (
+		static_cast<f32>(character_personality(registry, speaker).outspokenness)
+		/ 50.0f
+	);
+	if (!stream.nextChance(skImplGossipChance * outspoken)) {
+		return std::nullopt;
+	}
+
+	// -- the juiciest it is sure enough of, about nobody there, an affair
+	//   above all
+	std::optional<CommunicationContent> best {};
+	i32 bestJuice = 0;
+	for (MemoryBondBelief const & belief : memory->bonds().beliefs()) {
+		if (belief.kind != BondKind::Romance) { continue; }
+		if (!romance_stage_current(belief.stage)) { continue; }
+		if (belief.confidence < skImplGossipSure) { continue; }
+		bool const self = (
+			belief.a == skMemoryPersonaSelf || belief.b == skMemoryPersonaSelf
+		);
+		if (self) { continue; }
+		bool const there = std::ranges::any_of(
+			pickInfo.participants,
+			[&](entt::entity const who) {
+				std::optional<MemoryPersona> const known = (
+					memory->personas().believedPersona(who)
+				);
+				return known && (*known == belief.a || *known == belief.b);
+			}
+		);
+		if (there) { continue; }
+		MemoryBondTable const & believed = memory->bonds();
+		bool const affair = (
+			impl_romance_believed_partner(believed, belief.a, belief.b)
+			|| impl_romance_believed_partner(believed, belief.b, belief.a)
+		);
+		// -- anything else only while it is news, and nothing known since
+		//   before the world began
+		bool const fresh = (
+			belief.timestamp.tick > 0u
+			&& pickInfo.timestamp < belief.timestamp + skImplGossipFresh
+		);
+		i32 const juice = affair ? 3 : fresh ? 1 : 0;
+		if (juice <= bestJuice) { continue; }
+		MemoryReport const report = impl_romance_report(
+			*memory,
+			belief.a,
+			belief.b,
+			belief.confidence,
+			pickInfo.timestamp
+		);
+		if (memory->toldWithin(report, skImplGossipAgain, pickInfo.timestamp)) {
+			continue;
+		}
+		best = CommunicationContent {
+			.kind = CommunicationKind::RomanceGossip,
+			.plan = {},
+			.report = report,
+			.romance = belief.stage,
+		};
+		bestJuice = juice;
+	}
+	return best;
+}
+
+auto csim::character_accuse_pick(
+	CharacterGossipPickInfo const & pickInfo
+) -> std::optional<ConversationQuestion>
+{
+	entt::registry const & registry = pickInfo.registry;
+	entt::entity const speaker = pickInfo.speaker;
+	auto const * const memory = (
+		registry.try_get<CharacterComponentMemory>(speaker)
+	);
+	auto const * const romance = (
+		registry.try_get<CharacterComponentRomance>(speaker)
+	);
+	if (!memory || !romance) { return std::nullopt; }
+
+	// -- whoever it believes it is with, there now
+	std::optional<MemoryPersona> const partner = (
+		impl_romance_believed_partner(
+			memory->bonds(),
+			skMemoryPersonaSelf,
+			skMemoryPersonaSentinel
+		)
+	);
+	if (!partner) { return std::nullopt; }
+	entt::entity const accused = memory->personas().data(*partner).believed;
+	if (!std::ranges::contains(pickInfo.participants, accused)) {
+		return std::nullopt;
+	}
+	CharacterAccusation const * const last = romance->accusation(accused);
+	if (last && pickInfo.timestamp < last->at + skImplAccuseAgain) {
+		return std::nullopt;
+	}
+
+	// -- and seeing someone else, as far as it is sure
+	std::optional<MemoryBondBelief> worst {};
+	std::vector<MemoryBondBelief> const about = (
+		memory->bonds().beliefsOf(*partner)
+	);
+	for (MemoryBondBelief const & belief : about) {
+		if (belief.kind != BondKind::Romance) { continue; }
+		if (!romance_stage_current(belief.stage)) { continue; }
+		if (belief.confidence < skImplAccuseSure) { continue; }
+		MemoryPersona const other = (
+			belief.a == *partner ? belief.b : belief.a
+		);
+		if (other == skMemoryPersonaSelf) { continue; }
+		if (worst && worst->confidence >= belief.confidence) { continue; }
+		worst = belief;
+	}
+	if (!worst) { return std::nullopt; }
+
+	// -- has it out with them
+	SampleStream stream = SampleStream::create(
+		SampleStreamCreateInfo {
+			.worldSeed = pickInfo.worldSeed,
+			.time = pickInfo.timestamp.tick,
+			.entity = entt::to_integral(speaker),
+			.tag = hash_tag("accuse"),
+		}
+	);
+	if (!stream.nextChance(skImplAccuseChance)) { return std::nullopt; }
+	MemoryPersona const lover = worst->a == *partner ? worst->b : worst->a;
+	return ConversationQuestion {
+		.asker = speaker,
+		.asked = accused,
+		.content = {
+			.kind = CommunicationKind::Accuse,
+			.plan = {},
+			.report = impl_romance_report(
+				*memory,
+				*partner,
+				lover,
+				worst->confidence,
+				pickInfo.timestamp
+			),
+			.romance = worst->stage,
+		},
+	};
+}
+
+auto csim::character_accuse_answer(
+	entt::registry const & registry,
+	entt::entity const accused,
+	entt::entity const accuser,
+	CommunicationContent const & accusation
+) -> CommunicationContent
+{
+	// -- innocent of it, as far as anyone can tell
+	CommunicationContent content = accusation;
+	content.kind = CommunicationKind::Deny;
+	content.question.lie = false;
+	auto const * const memory = (
+		registry.try_get<CharacterComponentMemory>(accused)
+	);
+	if (!memory) { return content; }
+	entt::entity const lover = impl_romance_report_entity(
+		*memory,
+		accused,
+		accusation.report.actors[1]
+	);
+	if (lover == entt::null) { return content; }
+	std::optional<Bond> const affair = (
+		impl_romance_between(registry, accused, lover)
+	);
+	if (!affair) { return content; }
+
+	// -- or caught, and leaving for them if there is little left to stay
+	//   for or the affair is the real thing
+	i32 const satisfaction = (
+		character_romance_satisfaction(registry, accused, accuser)
+	);
+	std::optional<RomanceStage> const wanted = (
+		character_romance_desire(registry, accused, lover)
+	);
+	bool const leaves = (
+		satisfaction < skImplCaughtLeaves
+		|| (wanted && romance_stage_rank(*wanted) >= 2)
+	);
+	content.romance = affair->stage;
+	if (leaves) {
+		content.kind = CommunicationKind::Admit;
+		return content;
+	}
+
+	// -- lying about it if it can, confessing otherwise
+	CharacterPersonality const own = (
+		character_personality_base(registry, accused)
+	);
+	bool const lies = (
+		own.loyalty < skImplCaughtLiesLoyalty
+		&& own.bluntness < skImplCaughtLiesBluntness
+	);
+	content.kind = lies ? CommunicationKind::Deny : CommunicationKind::Confess;
+	content.question.lie = lies;
+	return content;
 }
 
 auto csim::romance_stage_rank(RomanceStage const stage) -> i32
@@ -912,12 +1782,20 @@ auto csim::character_propose_pick(
 		partner != entt::null
 		&& std::ranges::contains(pickInfo.participants, partner)
 	);
+	srat::slice<entt::entity const> const participants = (
+		pickInfo.participants
+	);
 	std::optional<CharacterProposalPick> best {};
 	i32 bestGap = 0;
 	u64 const today = calendar_day_index(pickInfo.timestamp);
 	for (entt::entity const other : pickInfo.participants) {
 		if (other == speaker) { continue; }
 		if (watched && other != partner) { continue; }
+		bool const unseen = (
+			impl_romance_unseen(registry, speaker, other, participants)
+			&& impl_romance_unseen(registry, other, speaker, participants)
+		);
+		if (!unseen) { continue; }
 		std::optional<RomanceStage> const wanted = (
 			character_romance_desire(registry, speaker, other)
 		);
@@ -955,22 +1833,14 @@ auto csim::character_propose_answer(
 	RomanceStage const stage
 ) -> CommunicationKind
 {
-	// -- never in front of a partner
-	entt::entity const partner = impl_romance_partner(registry, character);
-	auto const * const conversation = (
-		registry.try_get<CharacterComponentConversation>(character)
+	// -- never where it would be told on
+	bool const unseen = impl_romance_unseen(
+		registry,
+		character,
+		proposer,
+		impl_romance_company(registry, character)
 	);
-	bool const watched = (
-		partner != entt::null
-		&& partner != proposer
-		&& conversation
-		&& conversation_valid(conversation->conversation)
-		&& std::ranges::contains(
-			conversation_participants(conversation->conversation),
-			partner
-		)
-	);
-	if (watched) { return CommunicationKind::ProposalNo; }
+	if (!unseen) { return CommunicationKind::ProposalNo; }
 
 	// -- wants at least as much, and a fling only from the not so romantic
 	std::optional<RomanceStage> const wanted = (
@@ -1033,6 +1903,9 @@ auto csim::character_flirt_pick(
 	if (!stream.nextChance(skImplFlirtChance * bold)) { return entt::null; }
 
 	// -- whoever it fancies the most past what holds it back
+	srat::slice<entt::entity const> const participants = (
+		pickInfo.participants
+	);
 	entt::entity best = entt::null;
 	i32 bestMargin = -1;
 	for (entt::entity const other : pickInfo.participants) {
@@ -1041,6 +1914,13 @@ auto csim::character_flirt_pick(
 			memory->personas().believedPersona(other)
 		);
 		if (!persona) { continue; }
+
+		// -- not where it would be told on, for either of them
+		bool const unseen = (
+			impl_romance_unseen(registry, speaker, other, participants)
+			&& impl_romance_unseen(registry, other, speaker, participants)
+		);
+		if (!unseen) { continue; }
 
 		// -- not again so soon
 		CharacterFlirt const * const last = romance->flirt(other);
@@ -1085,22 +1965,14 @@ auto csim::character_flirt_answer(
 	);
 	if (!persona) { return CommunicationKind::Spurn; }
 
-	// -- never in front of a partner
-	entt::entity const partner = impl_romance_partner(registry, character);
-	auto const * const conversation = (
-		registry.try_get<CharacterComponentConversation>(character)
+	// -- never where it would be told on
+	bool const unseen = impl_romance_unseen(
+		registry,
+		character,
+		flirter,
+		impl_romance_company(registry, character)
 	);
-	bool const watched = (
-		partner != entt::null
-		&& partner != flirter
-		&& conversation
-		&& conversation_valid(conversation->conversation)
-		&& std::ranges::contains(
-			conversation_participants(conversation->conversation),
-			partner
-		)
-	);
-	if (watched) { return CommunicationKind::Spurn; }
+	if (!unseen) { return CommunicationKind::Spurn; }
 
 	// -- fancies them back, enough to get past what holds it back
 	i32 const least = (
@@ -1118,6 +1990,118 @@ auto csim::character_flirt_answer(
 			< skImplFlirtBackFear
 	);
 	return back ? CommunicationKind::FlirtBack : CommunicationKind::Spurn;
+}
+
+auto csim::character_romance_satisfaction(
+	entt::registry const & registry,
+	entt::entity const character,
+	entt::entity const other
+) -> i32
+{
+	auto const * const memory = (
+		registry.try_get<CharacterComponentMemory>(character)
+	);
+	if (!memory) { return 0; }
+	std::optional<MemoryPersona> const persona = (
+		memory->personas().believedPersona(other)
+	);
+	if (!persona) { return 0; }
+	return (
+		impl_romance_tie(*memory, *persona, MemoryTieKind::Respect)
+		+ memory->liking(*persona) / 2
+		+ impl_romance_tie(*memory, *persona, MemoryTieKind::Attraction) / 4
+		- memory->irritation(*persona) / 2
+	);
+}
+
+auto csim::character_breakup_pick(
+	CharacterGossipPickInfo const & pickInfo
+) -> entt::entity
+{
+	entt::registry const & registry = pickInfo.registry;
+	entt::entity const speaker = pickInfo.speaker;
+	u8 const loyalty = character_personality_base(registry, speaker).loyalty;
+	i32 const least = (
+		skImplBreakupLeast - static_cast<i32>(loyalty) / skImplBreakupLoyalty
+	);
+
+	// -- the one it is least happy with, past what its loyalty puts up with
+	entt::entity worst = entt::null;
+	i32 worstSatisfaction = least;
+	for (entt::entity const other : pickInfo.participants) {
+		if (other == speaker) { continue; }
+		std::optional<Bond> const bond = (
+			impl_romance_between(registry, speaker, other)
+		);
+		if (!bond || bond->stage == RomanceStage::Flirting) { continue; }
+		i32 const satisfaction = (
+			character_romance_satisfaction(registry, speaker, other)
+		);
+		if (satisfaction >= worstSatisfaction) { continue; }
+		worst = other;
+		worstSatisfaction = satisfaction;
+	}
+	if (worst == entt::null) { return entt::null; }
+
+	// -- and has it out with them
+	SampleStream stream = SampleStream::create(
+		SampleStreamCreateInfo {
+			.worldSeed = pickInfo.worldSeed,
+			.time = pickInfo.timestamp.tick,
+			.entity = entt::to_integral(speaker),
+			.tag = hash_tag("breakup"),
+		}
+	);
+	return stream.nextChance(skImplBreakupChance) ? worst : entt::null;
+}
+
+auto csim::characters_romance_fade(
+	CharactersRomanceInfo const & romanceInfo
+) -> void
+{
+	// -- once a night
+	CalendarTimestamp const now = romanceInfo.timestamp;
+	u64 const hour = calendar_hours(skImplRomanceFadeHour).ticks;
+	if (now.tick % skCalendarTicksPerDay != hour) { return; }
+	entt::registry & registry = romanceInfo.registry;
+
+	// -- flirting neither wants anything more from
+	std::vector<Bond> const all (bonds().begin(), bonds().end());
+	for (Bond const & bond : all) {
+		if (bond.kind != BondKind::Romance) { continue; }
+		if (bond.stage != RomanceStage::Flirting) { continue; }
+		bool const young = (
+			calendar_day_index(bond.stageSince) + skImplRomanceFadeDays
+			> calendar_day_index(now)
+		);
+		if (young) { continue; }
+		entt::entity const a = person_entity(bond.a);
+		entt::entity const b = person_entity(bond.b);
+		if (a == entt::null || b == entt::null) { continue; }
+		bool const wanted = (
+			character_romance_desire(registry, a, b).has_value()
+			|| character_romance_desire(registry, b, a).has_value()
+		);
+		if (wanted) { continue; }
+		bond_end(bond.a, bond.b, BondKind::Romance);
+		for (bool const first : { true, false }) {
+			entt::entity const self = first ? a : b;
+			entt::entity const other = first ? b : a;
+			auto * const memory = (
+				registry.try_get<CharacterComponentMemory>(self)
+			);
+			if (!memory) { continue; }
+			std::optional<MemoryPersona> const persona = (
+				memory->personas().believedPersona(other)
+			);
+			if (!persona) { continue; }
+			memory->bondsMut().disbelieve(
+				skMemoryPersonaSelf,
+				*persona,
+				BondKind::Romance
+			);
+		}
+	}
 }
 
 // takes in a proposal, or its answer
@@ -1180,6 +2164,34 @@ auto csim::characters_romance_settle(
 			impl_romance_proposal_settle(registry, action, now);
 			continue;
 		}
+		if (action.content.kind == CommunicationKind::BreakUp) {
+			impl_romance_breakup(registry, action, now);
+			continue;
+		}
+		if (action.content.kind == CommunicationKind::RomanceGossip) {
+			impl_romance_gossip_settle(registry, action, now);
+			continue;
+		}
+		if (action.content.kind == CommunicationKind::Accuse) {
+			auto * const romance = (
+				registry.try_get<CharacterComponentRomance>(action.speaker)
+			);
+			if (romance) {
+				romance->accusationRecord(
+					CharacterAccusation { .who = action.addressee, .at = now }
+				);
+			}
+			continue;
+		}
+		bool const answered = (
+			action.content.kind == CommunicationKind::Deny
+			|| action.content.kind == CommunicationKind::Admit
+			|| action.content.kind == CommunicationKind::Confess
+		);
+		if (answered) {
+			impl_romance_answered(registry, action, now);
+			continue;
+		}
 		bool const flirting = (
 			action.content.kind == CommunicationKind::Flirt
 			|| action.content.kind == CommunicationKind::FlirtBack
@@ -1222,7 +2234,9 @@ auto csim::characters_romance_settle(
 auto csim::characters_romance_schedule_add(Schedule const schedule) -> void
 {
 	// -- schedule sections
-	srat::array<ScheduleSection, 8> const sections {{
+	srat::array<ScheduleSection, 10> const sections {{
+		schedule_section_read<CharacterComponentName>(),
+		schedule_section_read<Conversation>(),
 		schedule_section_read<CharacterComponentHousehold>(),
 		schedule_section_read<Household>(),
 		schedule_section_read<SpeechAction>(),
@@ -1241,6 +2255,30 @@ auto csim::characters_romance_schedule_add(Schedule const schedule) -> void
 			.sections = { sections.ptr(), sections.size() },
 			.fn = [](ScheduleSystemContext const & context) {
 				characters_romance_settle(
+					CharactersRomanceInfo {
+						.registry = context.registry,
+						.timestamp = context.timestamp,
+					}
+				);
+			},
+		}
+	);
+
+	// -- flirting that went nowhere, once a night
+	srat::array<ScheduleSection, 5> const fadeSections {{
+		schedule_section_read<CharacterComponentPerson>(),
+		schedule_section_read<CharacterComponentPersonality>(),
+		schedule_section_read<CharacterComponentAppearance>(),
+		schedule_section_write<CharacterComponentMemory>(),
+		schedule_section_write<Bond>(),
+	}};
+	schedule_system_add(
+		schedule,
+		ScheduleSystemCreateInfo {
+			.name = "character-romance-fade",
+			.sections = { fadeSections.ptr(), fadeSections.size() },
+			.fn = [](ScheduleSystemContext const & context) {
+				characters_romance_fade(
 					CharactersRomanceInfo {
 						.registry = context.registry,
 						.timestamp = context.timestamp,
