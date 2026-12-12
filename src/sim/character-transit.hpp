@@ -13,10 +13,15 @@
 // -- threading
 // -----------------------------------------------------------------------------
 // writes
-//   TransitVehicle, Occupant, Conversation, CharacterComponentTransit,
-//   CharacterComponentPosition, CharacterComponentTrail,
-//   CharacterComponentPath, CharacterComponentMovement,
-//   CharacterComponentConversation
+//   TransitDemand, TransitVehicle, Vehicle, Occupant, Conversation,
+//   CharacterComponentTransit, CharacterComponentPosition,
+//   CharacterComponentTrail, CharacterComponentPath,
+//   CharacterComponentMovement, CharacterComponentConversation
+// reads
+//   Tile, CommsChannel
+// in order
+//   character-transit-count, transit-lines-run, traffic-drive,
+//   character-transit-board
 
 // -----------------------------------------------------------------------------
 // -- character transit
@@ -85,17 +90,21 @@ namespace csim
 
 	auto characters_transit_stats_clear() -> void;
 
-	struct CharactersTransitRideInfo {
+	// returns where everyone waiting and riding wants to get on and off
+	[[nodiscard]]
+	auto characters_transit_demand(
+		entt::registry const & registry
+	) -> TransitDemand;
+
+	struct CharactersTransitBoardInfo {
 		entt::registry & registry;
 		CalendarTimestamp timestamp;
 		u64 worldSeed;
-		// index of the calling worker, from executor_worker_index
-		u32 worker;
 	};
 
-	// moves vehicles, letting people off and on at stops
-	auto characters_transit_ride(
-		CharactersTransitRideInfo const & rideInfo
+	// lets people off and on vehicles standing at stops
+	auto characters_transit_board(
+		CharactersTransitBoardInfo const & boardInfo
 	) -> void;
 
 	auto characters_transit_schedule_add(

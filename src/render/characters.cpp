@@ -17,9 +17,9 @@
 static constexpr ColorRgba8 skImplRenderCharacterBlocked { 150, 30, 30, 255 };
 static constexpr ColorRgba8 skImplRenderCharacterClear { 0, 0, 0, 0 };
 
-// returns a bright color unique to the character, the same every frame
-static
-auto impl_render_character_color(entt::entity const character) -> ColorRgba8
+auto csim::render_character_color(
+	entt::entity const character
+) -> ColorRgba8
 {
 	// -- hue from the id, fixed saturation and value
 	u64 const hash = csim::hash_u64(entt::to_integral(character));
@@ -235,7 +235,7 @@ auto csim::render_characters_compose(
 				},
 				.glyph = U'@',
 				.foreground = render_cell_fade(
-					impl_render_character_color(character),
+					render_character_color(character),
 					depth
 				),
 				.background = render_cell_fade(background, depth),

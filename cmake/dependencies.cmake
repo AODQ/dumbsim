@@ -63,7 +63,15 @@ if(CRIME_SIM_BUILD_APP)
 	set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 	set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
 
-	FetchContent_MakeAvailable(imgui glfw)
+	# Pre-generated glad (GL core), so no python is needed at build time.
+	# The repository has no tags, so it is pinned to a commit.
+	FetchContent_Declare(
+		glad
+		GIT_REPOSITORY https://github.com/libigl/libigl-glad.git
+		GIT_TAG 651a425101365aa6e8504988ef9bb363d066c5ee
+	)
+
+	FetchContent_MakeAvailable(imgui glfw glad)
 
 	find_package(OpenGL REQUIRED)
 

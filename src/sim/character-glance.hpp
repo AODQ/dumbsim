@@ -12,8 +12,9 @@
 // -- threading
 // -----------------------------------------------------------------------------
 // writes
-//   CharacterComponentGlance, CharacterComponentWatch, CharacterComponentFollow,
-//   CharacterComponentSuspicion, CharacterComponentMemory,
+//   CharacterComponentGlance, CharacterComponentWatch,
+//   CharacterComponentFollow, CharacterComponentSuspicion,
+//   CharacterComponentMemory,
 //   CharacterComponentWitness, CharacterComponentConversation, Conversation,
 //   MemoryEvent
 // reads

@@ -1,4 +1,5 @@
 #include <app/app.hpp>
+#include <app/play.hpp>
 
 #include <core/core-enum.hpp>
 #include <render/cells.hpp>
@@ -56,6 +57,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -82,6 +84,12 @@ struct csim::App {
 	CalendarTimestamp timestamp;
 
 	// -- interface
+	// owned by the caller, unset when there is nothing to draw with
+	Viewport * viewport;
+	// version of the zones the viewport's scene was built from
+	u64 viewportZonesVersion;
+	bool viewportZonesSet;
+	u32 viewportDumpFrames;
 	RenderCellGrid grid;
 	// level the grid was last composed for, unset when it must be again
 	std::optional<i32> gridLevel;
@@ -2009,7 +2017,11 @@ auto impl_app_zones_occupied(csim::App const & app) -> std::vector<csim::Zone>
 			csim::TransitVehicle const vehicle
 			: csim::transit_line_vehicles(line)
 		) {
-			zones.emplace_back(csim::transit_vehicle_data(vehicle).zone);
+			zones.emplace_back(
+				csim::vehicle_data(
+					csim::transit_vehicle_data(vehicle).vehicle
+				).inside
+			);
 		}
 	}
 	return zones;
@@ -5852,14 +5864,15 @@ auto impl_app_panel_transit(csim::App & app) -> void
 			csim::TransitVehicleData const & data = (
 				csim::transit_vehicle_data(vehicle)
 			);
-			std::vector<entt::entity> const & aboard = riders[data.zone.id];
-			std::string const name { csim::zone_name(data.zone) };
+			csim::VehicleData const & moving = csim::vehicle_data(data.vehicle);
+			std::vector<entt::entity> const & aboard = riders[moving.inside.id];
+			std::string const name { csim::zone_name(moving.inside) };
 			ImGui::PushID(name.c_str());
 			if (ImGui::SmallButton(name.c_str())) {
 				app.cameraGoToPlace = csim::ZonePosition {
 					.zone = info.zone,
 					.position = (
-						csim::transit_line_car_position(line, data.cursor, 0u)
+						csim::transit_line_car_position(line, moving.cursor, 0u)
 					),
 				};
 			}
@@ -6436,6 +6449,219 @@ auto impl_app_keys(csim::App & app) -> void
 // -- frame
 // -----------------------------------------------------------------------------
 
+// how far above the feet labels float, in meters
+static constexpr f32 skImplAppPlayHeadLift = 2.0f;
+
+// returns the speech and bubbles floating over characters in the viewport
+static
+auto impl_app_play_labels(
+	csim::App const & app
+) -> std::vector<csim::ViewportLabel>
+{
+	std::vector<csim::ViewportLabel> labels;
+	f32 const head = skImplAppPlayHeadLift;
+	f32 const size = csim::skTileSizeMeters;
+
+	// -- lines still being said
+	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
+	std::vector<entt::entity> said;
+	for (usize index = log.size(); index > 0u; --index) {
+		csim::SpeechAction const & action = log[index - 1u];
+		u64 const age = app.timestamp.tick - action.timestamp.tick;
+		if (age > skImplAppSpeechLongestTicks) { break; }
+		if (age > action.duration.ticks) { continue; }
+		bool const noise = (
+			action.content.kind == csim::CommunicationKind::Greet
+			|| action.content.kind == csim::CommunicationKind::MakeWay
+		);
+		if (noise) { continue; }
+		if (std::ranges::contains(said, action.speaker)) { continue; }
+		said.emplace_back(action.speaker);
+		if (!app.registry.valid(action.speaker)) { continue; }
+		csim::ViewportActor const actor = csim::play_actor_compose(
+			app.registry, action.speaker, app.tickFraction
+		);
+		labels.push_back(
+			csim::ViewportLabel {
+				.position = actor.position,
+				.lift = head,
+				.text = impl_app_speech_line_text(action.content),
+				.radius = 0.0f,
+				.alpha = 1.0f,
+			}
+		);
+	}
+
+	// -- bubbles rising from anyone who had too much to drink
+	f32 const time = (
+		static_cast<f32>(app.timestamp.tick % 1000u) + app.tickFraction
+	) / skImplAppBubbleRise;
+	auto const view = (
+		app.registry.view<csim::CharacterComponentIntoxication const>()
+	);
+	for (auto const [character, intoxication] : view.each()) {
+		u32 const count = intoxication.level / 10u / skImplAppBubbleDrunk;
+		if (count == 0u) { continue; }
+		csim::ViewportActor const actor = csim::play_actor_compose(
+			app.registry, character, app.tickFraction
+		);
+		for (u32 bubble = 0u; bubble < count; ++bubble) {
+			f32 const offset = static_cast<f32>(bubble) / static_cast<f32>(count);
+			f32 const phase = time + offset;
+			f32 const rise = phase - std::floor(phase);
+			f32 const sway = std::sin(phase * 5.0f) * 0.15f;
+			f32 const side = (bubble % 2u == 0u) ? 0.15f : -0.15f;
+			f32v3 position = actor.position;
+			position.x += (side + sway) * size;
+			labels.push_back(
+				csim::ViewportLabel {
+					.position = position,
+					.lift = head + rise * 0.9f * size,
+					.text = {},
+					.radius = (0.06f + 0.08f * rise) * size,
+					.alpha = 1.0f - rise,
+				}
+			);
+		}
+	}
+	return labels;
+}
+
+// the viewport's graphics options
+static
+auto impl_app_panel_graphics(csim::App & app) -> void
+{
+	if (app.viewport == nullptr) { return; }
+	if (!ImGui::Begin("Graphics")) {
+		ImGui::End();
+		return;
+	}
+	bool fog = csim::viewport_fog(*app.viewport);
+	if (ImGui::Checkbox("Fog", &fog)) {
+		csim::viewport_fog_set(*app.viewport, fog);
+	}
+
+	// -- 1 sample is no multisampling, up to what the GPU supports
+	i32 const samples = csim::viewport_samples(*app.viewport);
+	i32 const samplesMax = csim::viewport_samples_max(*app.viewport);
+	std::string const current = (
+		samples > 1 ? std::format("{}x", samples) : std::string("Off")
+	);
+	if (ImGui::BeginCombo("MSAA", current.c_str())) {
+		for (i32 option = 1; option <= samplesMax && option <= 8; option *= 2) {
+			std::string const text = (
+				option > 1 ? std::format("{}x", option) : std::string("Off")
+			);
+			if (ImGui::Selectable(text.c_str(), option == samples)) {
+				csim::viewport_samples_set(*app.viewport, option);
+			}
+		}
+		ImGui::EndCombo();
+	}
+	ImGui::End();
+}
+
+// shows the world in the isometric viewport
+static
+auto impl_app_panel_play(csim::App & app) -> void
+{
+	if (app.viewport == nullptr) { return; }
+
+	// -- the buildings only change along with the zones
+	u64 const version = csim::zones_version();
+	if (version != app.viewportZonesVersion || !app.viewportZonesSet) {
+		std::vector<csim::Zone> const zones = (
+			csim::scenario_zones(app.scenario)
+		);
+		std::vector<csim::ViewportBox> const boxes = (
+			csim::play_boxes_compose({ zones.data(), zones.size() })
+		);
+		csim::viewport_scene_set(
+			*app.viewport, { boxes.data(), boxes.size() }
+		);
+		app.viewportZonesVersion = version;
+		app.viewportZonesSet = true;
+	}
+
+	// -- the selected character is what the camera can follow
+	csim::viewport_level_height_set(*app.viewport, csim::skPlayLevelHeight);
+	u64 const tickOfDay = app.timestamp.tick % csim::skCalendarTicksPerDay;
+	f32 dayFraction = static_cast<f32>(tickOfDay) / static_cast<f32>(
+		csim::skCalendarTicksPerDay
+	);
+
+	// -- debug hooks to render a still image and quit, for checking the look
+	char const * const dumpPath = std::getenv("CSIM_VIEWPORT_DUMP");
+	if (dumpPath != nullptr) {
+		char const * const time = std::getenv("CSIM_VIEWPORT_TIME");
+		if (time != nullptr) { dayFraction = std::strtof(time, nullptr); }
+		char const * const level = std::getenv("CSIM_VIEWPORT_LEVEL");
+		if (level != nullptr) {
+			csim::viewport_level_set(
+				*app.viewport, static_cast<i32>(std::strtol(level, nullptr, 10))
+			);
+		}
+		app.viewportDumpFrames += 1u;
+		if (app.viewportDumpFrames == 60u) {
+			csim::viewport_capture_request(*app.viewport, dumpPath);
+		}
+		if (csim::viewport_capture_done(*app.viewport)) { std::exit(0); }
+	}
+	csim::viewport_time_set(*app.viewport, dayFraction);
+	std::optional<csim::ViewportFocus> focus;
+	if (app.selected && app.registry.valid(*app.selected)) {
+		csim::ViewportActor const actor = csim::play_actor_compose(
+			app.registry, *app.selected, app.tickFraction
+		);
+		focus = csim::ViewportFocus {
+			.position = actor.position,
+			.level = static_cast<i32>(
+				std::floor(
+					(actor.position.y + 0.5f) / csim::skPlayLevelHeight
+				)
+			),
+		};
+	}
+	csim::viewport_focus_set(*app.viewport, focus);
+
+	// -- characters move every frame
+	std::vector<csim::ViewportActor> const actors = (
+		csim::play_actors_compose(app.registry, app.tickFraction)
+	);
+	csim::viewport_actors_set(
+		*app.viewport, { actors.data(), actors.size() }
+	);
+	std::vector<csim::ViewportBody> const bodies = (
+		csim::play_bodies_compose(app.tickFraction)
+	);
+	csim::viewport_bodies_set(
+		*app.viewport, { bodies.data(), bodies.size() }
+	);
+	std::vector<csim::ViewportLabel> const labels = (
+		impl_app_play_labels(app)
+	);
+	csim::viewport_labels_set(
+		*app.viewport, { labels.data(), labels.size() }
+	);
+	csim::viewport_panel(*app.viewport);
+
+	// -- hovering a person says who they are
+	std::optional<u32> const hovered = csim::viewport_hovered(*app.viewport);
+	if (hovered) {
+		entt::entity const entity = static_cast<entt::entity>(*hovered);
+		if (app.registry.valid(entity)) {
+			impl_app_character_tooltip(app, entity);
+		}
+	}
+
+	// -- a right click on a person selects them
+	std::optional<u32> const picked = csim::viewport_picked_take(*app.viewport);
+	if (picked) {
+		entt::entity const entity = static_cast<entt::entity>(*picked);
+		if (app.registry.valid(entity)) { app.selected = entity; }
+	}
+}
+
 auto csim::app_frame(App & app) -> void
 {
 	// -- real time passed since the last frame
@@ -6507,6 +6733,13 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_households(app);
 	impl_app_panel_layers(app);
 	impl_app_panel_workplaces(app);
+	impl_app_panel_play(app);
+	impl_app_panel_graphics(app);
+}
+
+auto csim::app_viewport_set(App & app, Viewport * const viewport) -> void
+{
+	app.viewport = viewport;
 }
 
 auto csim::app_frame_end(App & app) -> void

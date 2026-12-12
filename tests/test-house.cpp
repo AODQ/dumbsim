@@ -32,6 +32,7 @@ auto test_houses(csim::ScenarioKind const kind) -> void
 		CHECK(csim::house_door_near(door.outside, 1)->site == home);
 		CHECK_FALSE(csim::world_site_contains(home, door.outside));
 		CHECK(csim::house_household(home)->id == household.id);
+		CHECK(house->peekThrough.window);
 
 		// -- with the door in view
 		csim::ZonePosition const lookout {

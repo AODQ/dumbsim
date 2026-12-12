@@ -5,9 +5,11 @@
 #include <sim/comms.hpp>
 #include <sim/conversation-space.hpp>
 #include <sim/sampler.hpp>
+#include <sim/traffic.hpp>
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <unordered_map>
 
 // -----------------------------------------------------------------------------
@@ -339,6 +341,9 @@ auto impl_transit_let_on(
 {
 	// -- those waiting here, longest first
 	csim::TransitVehicleData const & data = csim::transit_vehicle_data(vehicle);
+	csim::ZoneRegion const inside = (
+		csim::vehicle_data(data.vehicle).insideRegion
+	);
 	std::vector<entt::entity> boarding {};
 	for (entt::entity const character : waiting) {
 		csim::TransitRide const & ride = (
@@ -370,7 +375,7 @@ auto impl_transit_let_on(
 	for (entt::entity const character : boarding) {
 		std::optional<csim::ZonePosition> const tile = (
 			room > 0u
-			? csim::zone_region_free_tile_pick(data.inside, stream)
+			? csim::zone_region_free_tile_pick(inside, stream)
 			: std::nullopt
 		);
 		if (!tile) {
@@ -384,37 +389,69 @@ auto impl_transit_let_on(
 	}
 }
 
-// returns where everyone waiting and riding wants to get on and off
+// everyone waiting for a vehicle, in id order, and riding one, by vehicle
+struct ImplTransitPeople {
+	std::vector<entt::entity> waiting;
+	std::unordered_map<u64, std::vector<entt::entity>> riders;
+};
+
 static
-auto impl_transit_demand(
-	entt::registry const & registry,
-	std::vector<entt::entity> const & waiting,
-	std::unordered_map<u64, std::vector<entt::entity>> const & riders
-) -> csim::TransitDemand
+auto impl_transit_people(entt::registry const & registry) -> ImplTransitPeople
+{
+	ImplTransitPeople people {};
+	for (
+		entt::entity const character
+		: registry.view<csim::CharacterComponentTransit>()
+	) {
+		auto const & transit = (
+			registry.get<csim::CharacterComponentTransit>(character)
+		);
+		if (transit.waitingSince && !transit.rides.empty()) {
+			people.waiting.emplace_back(character);
+		}
+		std::optional<csim::TransitVehicle> const vehicle = (
+			csim::transit_vehicle_of_zone(
+				registry.get<csim::CharacterComponentPosition>(character)
+					.value.zone
+			)
+		);
+		if (vehicle) { people.riders[vehicle->id].emplace_back(character); }
+	}
+	auto const byId = [](entt::entity const character) {
+		return entt::to_integral(character);
+	};
+	std::ranges::sort(people.waiting, {}, byId);
+	for (auto & [vehicle, inside] : people.riders) {
+		std::ranges::sort(inside, {}, byId);
+	}
+	return people;
+}
+
+auto csim::characters_transit_demand(
+	entt::registry const & registry
+) -> TransitDemand
 {
 	// -- on
-	csim::TransitDemand demand {};
-	for (entt::entity const character : waiting) {
-		csim::TransitRide const & ride = (
-			registry.get<csim::CharacterComponentTransit>(character)
-			.rides.front()
+	ImplTransitPeople const people = impl_transit_people(registry);
+	TransitDemand demand {};
+	for (entt::entity const character : people.waiting) {
+		TransitRide const & ride = (
+			registry.get<CharacterComponentTransit>(character).rides.front()
 		);
 		std::vector<u32> & calls = demand.waiting[ride.line.id];
-		calls.resize(csim::transit_line_info(ride.line).calls.size(), 0u);
+		calls.resize(transit_line_info(ride.line).calls.size(), 0u);
 		calls[ride.boardCall] += 1u;
 	}
 
 	// -- off
-	for (auto const & [vehicle, aboard] : riders) {
-		csim::TransitLine const line = (
-			csim::transit_vehicle_data({ vehicle }).line
-		);
-		csim::TransitAboard & entry = demand.aboard[vehicle];
+	for (auto const & [vehicle, aboard] : people.riders) {
+		TransitLine const line = transit_vehicle_data({ vehicle }).line;
+		TransitAboard & entry = demand.aboard[vehicle];
 		entry.count = static_cast<u32>(aboard.size());
-		entry.alighting.resize(csim::transit_line_info(line).calls.size(), 0u);
+		entry.alighting.resize(transit_line_info(line).calls.size(), 0u);
 		for (entt::entity const character : aboard) {
 			auto const & transit = (
-				registry.get<csim::CharacterComponentTransit>(character)
+				registry.get<CharacterComponentTransit>(character)
 			);
 			bool const here = (
 				!transit.rides.empty() && transit.rides.front().line == line
@@ -426,74 +463,39 @@ auto impl_transit_demand(
 	return demand;
 }
 
-auto csim::characters_transit_ride(
-	CharactersTransitRideInfo const & rideInfo
+auto csim::characters_transit_board(
+	CharactersTransitBoardInfo const & boardInfo
 ) -> void
 {
 	if (transit_lines().empty()) { return; }
-	entt::registry & registry = rideInfo.registry;
-
-	// -- everyone waiting or riding, in id order
-	std::vector<entt::entity> waiting {};
-	std::unordered_map<u64, std::vector<entt::entity>> riders {};
-	for (
-		entt::entity const character
-		: registry.view<CharacterComponentTransit>()
-	) {
-		auto const & transit = registry.get<CharacterComponentTransit>(character);
-		if (transit.waitingSince && !transit.rides.empty()) {
-			waiting.emplace_back(character);
-		}
-		std::optional<TransitVehicle> const vehicle = (
-			transit_vehicle_of_zone(
-				registry.get<CharacterComponentPosition>(character).value.zone
-			)
-		);
-		if (vehicle) { riders[vehicle->id].emplace_back(character); }
-	}
-	auto const byId = [](entt::entity const character) {
-		return entt::to_integral(character);
-	};
-	std::ranges::sort(waiting, {}, byId);
-
-	// -- drive
-	TransitDemand const demand = impl_transit_demand(registry, waiting, riders);
-	transit_vehicles_move(
-		TransitVehiclesMoveInfo {
-			.timestamp = rideInfo.timestamp,
-			.demand = demand,
-			.worker = rideInfo.worker,
-		}
-	);
+	entt::registry & registry = boardInfo.registry;
+	ImplTransitPeople people = impl_transit_people(registry);
 
 	// -- at every stop
 	u64 number = 0u;
 	for (TransitLine const line : transit_lines()) {
 		for (TransitVehicle const vehicle : transit_line_vehicles(line)) {
 			number += 1u;
+			if (!transit_vehicle_doors_open(vehicle)) { continue; }
 			TransitVehicleData const & data = transit_vehicle_data(vehicle);
-
-			// doors stay shut during the tick it pulls in
-			bool const still = data.cursor == data.previousCursor;
-			if (!data.call || !still) { continue; }
 			SampleStream stream = SampleStream::create(
 				SampleStreamCreateInfo {
-					.worldSeed = rideInfo.worldSeed,
-					.time = rideInfo.timestamp.tick,
+					.worldSeed = boardInfo.worldSeed,
+					.time = boardInfo.timestamp.tick,
 					.entity = number,
 					.tag = hash_tag("transit-doors"),
 				}
 			);
-			std::vector<entt::entity> & inside = riders[vehicle.id];
-			std::ranges::sort(inside, {}, byId);
+			std::vector<entt::entity> const & inside = people.riders[vehicle.id];
 			impl_transit_let_off(registry, inside, vehicle, stream);
+			Zone const zone = vehicle_data(data.vehicle).inside;
 			u32 const left = static_cast<u32>(
 				std::ranges::count_if(
 					inside,
 					[&](entt::entity const character) {
 						return (
 							registry.get<CharacterComponentPosition>(character)
-							.value.zone.id == data.zone.id
+							.value.zone.id == zone.id
 						);
 					}
 				)
@@ -504,7 +506,7 @@ auto csim::characters_transit_ride(
 				*data.call + 1u == transit_line_info(line).calls.size()
 			);
 			if (last) { continue; }
-			impl_transit_let_on(registry, waiting, left, vehicle, stream);
+			impl_transit_let_on(registry, people.waiting, left, vehicle, stream);
 		}
 	}
 }
@@ -514,12 +516,61 @@ auto csim::characters_transit_schedule_add(
 	u64 const worldSeed
 ) -> void
 {
-	// -- schedule sections
-	srat::array<ScheduleSection, 13> const sections {{
+	// -- where people want to get on and off, handed to the lines
+	std::shared_ptr<TransitDemand> const demand = (
+		std::make_shared<TransitDemand>()
+	);
+	srat::array<ScheduleSection, 4> const countSections {{
+		schedule_section_read<TransitVehicle>(),
+		schedule_section_read<CharacterComponentTransit>(),
+		schedule_section_read<CharacterComponentPosition>(),
+		schedule_section_write<TransitDemand>(),
+	}};
+	schedule_system_add(
+		schedule,
+		ScheduleSystemCreateInfo {
+			.name = "character-transit-count",
+			.sections = { countSections.ptr(), countSections.size() },
+			.fn = [demand](ScheduleSystemContext const & context) {
+				*demand = characters_transit_demand(context.registry);
+			},
+		}
+	);
+
+	// -- run the lines
+	srat::array<ScheduleSection, 6> const runSections {{
+		schedule_section_read<TransitDemand>(),
 		schedule_section_read<CommsChannel>(),
 		schedule_section_append<CommsMessage>(),
-		schedule_section_read<Tile>(),
 		schedule_section_write<TransitVehicle>(),
+		schedule_section_write<Vehicle>(),
+		schedule_section_write<Occupant>(),
+	}};
+	schedule_system_add(
+		schedule,
+		ScheduleSystemCreateInfo {
+			.name = "transit-lines-run",
+			.sections = { runSections.ptr(), runSections.size() },
+			.fn = [demand](ScheduleSystemContext const & context) {
+				transit_lines_run(
+					TransitLinesRunInfo {
+						.timestamp = context.timestamp,
+						.demand = *demand,
+						.worker = executor_worker_index(context.executor),
+					}
+				);
+			},
+		}
+	);
+
+	// -- move every vehicle on the road
+	traffic_schedule_add(schedule);
+
+	// -- let people off and on
+	srat::array<ScheduleSection, 12> const boardSections {{
+		schedule_section_read<Tile>(),
+		schedule_section_read<TransitVehicle>(),
+		schedule_section_read<Vehicle>(),
 		schedule_section_write<Occupant>(),
 		schedule_section_write<Conversation>(),
 		schedule_section_write<CharacterComponentTransit>(),
@@ -530,20 +581,17 @@ auto csim::characters_transit_schedule_add(
 		schedule_section_write<CharacterComponentIntent>(),
 		schedule_section_write<CharacterComponentConversation>(),
 	}};
-
-	// -- add system to schedule
 	schedule_system_add(
 		schedule,
 		ScheduleSystemCreateInfo {
-			.name = "character-transit-ride",
-			.sections = { sections.ptr(), sections.size() },
+			.name = "character-transit-board",
+			.sections = { boardSections.ptr(), boardSections.size() },
 			.fn = [worldSeed](ScheduleSystemContext const & context) {
-				characters_transit_ride(
-					CharactersTransitRideInfo {
+				characters_transit_board(
+					CharactersTransitBoardInfo {
 						.registry = context.registry,
 						.timestamp = context.timestamp,
 						.worldSeed = worldSeed,
-						.worker = executor_worker_index(context.executor),
 					}
 				);
 			},

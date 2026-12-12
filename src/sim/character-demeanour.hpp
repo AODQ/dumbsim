@@ -19,8 +19,9 @@
 //   CharacterComponentSuspicion, CharacterComponentMemory, MemoryEvent,
 //   CharacterComponentWitness
 // reads
-//   CharacterComponentWatch, CharacterComponentFollow, CharacterComponentBurglar,
-//   CharacterComponentPerception, CharacterComponentPosition
+//   CharacterComponentWatch, CharacterComponentFollow,
+//   CharacterComponentBurglar, CharacterComponentPerception,
+//   CharacterComponentPosition
 
 // -----------------------------------------------------------------------------
 // -- character demeanour

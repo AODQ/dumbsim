@@ -1,0 +1,505 @@
+#include <app/play.hpp>
+
+#include <render/characters.hpp>
+#include <render/transit.hpp>
+#include <sim/character.hpp>
+
+#include <cmath>
+#include <unordered_map>
+
+// -----------------------------------------------------------------------------
+// -- impl
+// -----------------------------------------------------------------------------
+
+// thickness of the slab each floor has, in meters
+static constexpr f32 skImplPlayLevelHeight = csim::skPlayLevelHeight;
+static constexpr f32 skImplPlaySlab = 0.15f;
+// fraction of a level that waist high tiles, sills and glass start and end at
+static constexpr f32 skImplPlayWaist = 0.45f;
+static constexpr f32 skImplPlayHeader = 0.8f;
+// strength of the light a window of the ground floor spills outside
+static constexpr f32 skImplPlayWindowEmit = 0.7f;
+
+// returns the color the material is drawn in
+static
+auto impl_play_color(csim::TileMaterial const material) -> f32v3
+{
+	switch (material) {
+		case csim::TileMaterial::Asphalt: return { 0.24f, 0.24f, 0.26f };
+		case csim::TileMaterial::Concrete: return { 0.58f, 0.58f, 0.57f };
+		case csim::TileMaterial::Wood: return { 0.60f, 0.42f, 0.24f };
+		case csim::TileMaterial::Brick: return { 0.63f, 0.28f, 0.22f };
+		case csim::TileMaterial::Glass: return { 0.55f, 0.75f, 0.86f };
+		case csim::TileMaterial::Grass: return { 0.31f, 0.55f, 0.27f };
+		case csim::TileMaterial::Crosswalk: return { 0.80f, 0.80f, 0.78f };
+	}
+	return { 1.0f, 0.0f, 1.0f };
+}
+
+// returns how tall the solid part of the tile is above its level, in meters,
+//   or zero when it is open or out of the zone
+static
+auto impl_play_solid(
+	csim::Zone const zone,
+	i32v2 const local
+) -> f32
+{
+	if (!csim::zone_contains(zone, local)) { return 0.0f; }
+	csim::Tile const tile = csim::zone_tile(zone, local);
+	switch (tile.kind) {
+		case csim::TileKind::Wall: {
+			bool const waist = tile.height == csim::TileHeight::Waist;
+			return skImplPlayLevelHeight * (waist ? skImplPlayWaist : 1.0f);
+		}
+		case csim::TileKind::Floor: {
+			switch (tile.height) {
+				case csim::TileHeight::Flat: return 0.0f;
+				case csim::TileHeight::Waist:
+					return skImplPlayLevelHeight * skImplPlayWaist;
+				case csim::TileHeight::Full: return skImplPlayLevelHeight;
+			}
+			return 0.0f;
+		}
+		default: return 0.0f;
+	}
+}
+
+// returns true if the tile has nothing to stand on
+static
+auto impl_play_void(
+	csim::Zone const zone,
+	i32v2 const local
+) -> bool
+{
+	if (!csim::zone_contains(zone, local)) { return true; }
+	return csim::zone_tile(zone, local).kind == csim::TileKind::Gap;
+}
+
+// what a tile is to the walls around it
+enum class ImplPlayClass : u8 {
+	Wall,
+	Indoor,
+	Outdoor,
+};
+
+static
+auto impl_play_class(
+	csim::Zone const zone,
+	i32v2 const local
+) -> ImplPlayClass
+{
+	if (!csim::zone_contains(zone, local)) { return ImplPlayClass::Outdoor; }
+	csim::Tile const tile = csim::zone_tile(zone, local);
+	switch (tile.kind) {
+		case csim::TileKind::Wall:
+		case csim::TileKind::Door:
+		case csim::TileKind::Window:
+			return ImplPlayClass::Wall;
+		case csim::TileKind::Floor:
+			return (
+				tile.material == csim::TileMaterial::Wood
+				? ImplPlayClass::Indoor
+				: ImplPlayClass::Outdoor
+			);
+		default: return ImplPlayClass::Outdoor;
+	}
+}
+
+static constexpr i32v2 skImplPlaySides[4] = {
+	{ -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 },
+};
+// faces of the sides in the order of the sides
+static constexpr u8 skImplPlaySideBits[4] = { 0x01, 0x02, 0x10, 0x20 };
+
+// returns the direction a wall faces out of its building, of length one, or
+//   zero when it has a room on both sides or none
+static
+auto impl_play_outward(
+	csim::Zone const zone,
+	i32v2 const local
+) -> f32v2
+{
+	f32v2 sum { 0.0f, 0.0f };
+	for (u32 side = 0u; side < 4u; ++side) {
+		i32v2 const step = skImplPlaySides[side];
+		ImplPlayClass const kind = impl_play_class(
+			zone, { local.x + step.x, local.y + step.y }
+		);
+		f32 const sign = (
+			kind == ImplPlayClass::Outdoor ? 1.0f
+			: kind == ImplPlayClass::Indoor ? -1.0f
+			: 0.0f
+		);
+		sum.x += sign * static_cast<f32>(step.x);
+		sum.y += sign * static_cast<f32>(step.y);
+	}
+	f32 const length = std::hypot(sum.x, sum.y);
+	if (length < 0.001f) { return { 0.0f, 0.0f }; }
+	return { sum.x / length, sum.y / length };
+}
+
+// adds a box over the tile from one height to another, leaving out side faces
+//   that sit against something solid at least as tall. walls are cut away by
+//   the way they face, and faces against a room or glass are lit from inside
+static
+auto impl_play_box(
+	std::vector<csim::ViewportBox> & out,
+	csim::Zone const zone,
+	i32v2 const local,
+	f32 const base,
+	f32 const low,
+	f32 const high,
+	f32v3 const color,
+	bool const top,
+	bool const wall,
+	bool const glass = false
+) -> void
+{
+	// -- sides, in the order of the viewport's faces
+	u8 faces = top ? csim::skViewportFaceTop : 0x00;
+	u8 indoor = (
+		impl_play_class(zone, local) == ImplPlayClass::Indoor
+		? csim::skViewportFaceTop : 0x00
+	);
+	for (u32 side = 0u; side < 4u; ++side) {
+		i32v2 const step = skImplPlaySides[side];
+		i32v2 const across { local.x + step.x, local.y + step.y };
+		f32 const solid = base + impl_play_solid(zone, across);
+		bool const gap = low < 0.0f && impl_play_void(zone, across);
+		if (solid < base + high || gap) { faces |= skImplPlaySideBits[side]; }
+		if (impl_play_class(zone, across) == ImplPlayClass::Indoor) {
+			indoor |= skImplPlaySideBits[side];
+		}
+	}
+	if (glass) { indoor = csim::skViewportFacesAll; }
+	if (faces == 0x00) { return; }
+
+	// -- tile corner in the world
+	i32v2 const origin = csim::zone_world_origin(zone);
+	f32 const size = csim::skTileSizeMeters;
+	f32 const x = static_cast<f32>(origin.x + local.x) * size;
+	f32 const z = static_cast<f32>(origin.y + local.y) * size;
+	out.push_back(
+		csim::ViewportBox {
+			.min = { x, base + low, z },
+			.max = { x + size, base + high, z + size },
+			.color = color,
+			.faces = faces,
+			.wall = wall,
+			.outward = wall ? impl_play_outward(zone, local) : f32v2 {},
+			.indoor = indoor,
+			.building = 0u,
+			.emit = (
+				glass && csim::zone_level(zone) == 0 ? skImplPlayWindowEmit : 0.0f
+			),
+		}
+	);
+}
+
+// returns true if a zone on the level has something to stand on at the tile
+static
+auto impl_play_covered(
+	srat::slice<csim::Zone const> const zones,
+	i32 const level,
+	i32v2 const world
+) -> bool
+{
+	for (usize index = 0u; index < zones.size(); ++index) {
+		csim::Zone const zone = zones[index];
+		if (csim::zone_level(zone) != level) { continue; }
+		i32v2 const local = csim::zone_world_to_local(zone, world);
+		if (!csim::zone_contains(zone, local)) { continue; }
+		if (csim::zone_tile(zone, local).kind != csim::TileKind::Gap) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// adds an opaque roof over each room tile that has no floor above it
+static
+auto impl_play_roofs(
+	std::vector<csim::ViewportBox> & out,
+	srat::slice<csim::Zone const> const zones,
+	csim::Zone const zone
+) -> void
+{
+	i32 const level = csim::zone_level(zone);
+	u32v2 const dim = csim::zone_dim(zone);
+	i32v2 const origin = csim::zone_world_origin(zone);
+	f32 const size = csim::skTileSizeMeters;
+	f32 const base = static_cast<f32>(level + 1) * skImplPlayLevelHeight;
+	f32v3 const color { 0.36f, 0.22f, 0.20f };
+	for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
+		for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
+			i32v2 const local { x, y };
+			if (csim::zone_tile(zone, local).kind == csim::TileKind::Gap) {
+				continue;
+			}
+			bool const room = (
+				impl_play_class(zone, local) != ImplPlayClass::Outdoor
+			);
+			if (!room) { continue; }
+			i32v2 const world { origin.x + x, origin.y + y };
+			if (impl_play_covered(zones, level + 1, world)) { continue; }
+			f32 const px = static_cast<f32>(world.x) * size;
+			f32 const pz = static_cast<f32>(world.y) * size;
+			out.push_back(
+				csim::ViewportBox {
+					.min = { px, base, pz },
+					.max = { px + size, base + skImplPlaySlab, pz + size },
+					.color = color,
+					.faces = csim::skViewportFaceTop,
+					.wall = false,
+					.outward = {},
+					.indoor = 0x00,
+					.building = 0u,
+					.emit = 0.0f,
+				}
+			);
+		}
+	}
+}
+
+// returns the key of a tile of the world
+static
+auto impl_play_key(i32v2 const world) -> u64
+{
+	return (
+		(static_cast<u64>(world.x + 100000) << 32)
+		| static_cast<u64>(world.y + 100000)
+	);
+}
+
+static
+auto impl_play_root(
+	std::unordered_map<u64, u64> & parent,
+	u64 const key
+) -> u64
+{
+	u64 root = key;
+	while (parent[root] != root) { root = parent[root]; }
+	u64 at = key;
+	while (parent[at] != root) {
+		u64 const next = parent[at];
+		parent[at] = root;
+		at = next;
+	}
+	return root;
+}
+
+// returns the building of each tile that is a room or the wall around one,
+//   tiles that touch, on any floor, being the same building. ids start at one
+static
+auto impl_play_buildings(
+	srat::slice<csim::Zone const> const zones
+) -> std::unordered_map<u64, u32>
+{
+	std::unordered_map<u64, u64> parent;
+	for (usize index = 0u; index < zones.size(); ++index) {
+		csim::Zone const zone = zones[index];
+		u32v2 const dim = csim::zone_dim(zone);
+		i32v2 const origin = csim::zone_world_origin(zone);
+		for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
+			for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
+				csim::Tile const tile = csim::zone_tile(zone, { x, y });
+				if (tile.kind == csim::TileKind::Gap) { continue; }
+				if (impl_play_class(zone, { x, y }) == ImplPlayClass::Outdoor) {
+					continue;
+				}
+				bool const fence = (
+					tile.kind == csim::TileKind::Wall
+					&& tile.height == csim::TileHeight::Waist
+				);
+				if (fence) { continue; }
+				u64 const key = impl_play_key({ origin.x + x, origin.y + y });
+				parent.emplace(key, key);
+			}
+		}
+	}
+	std::vector<u64> keys;
+	for (auto const & entry : parent) { keys.push_back(entry.first); }
+	for (u64 const key : keys) {
+		i32v2 const world {
+			static_cast<i32>(key >> 32) - 100000,
+			static_cast<i32>(key & 0xffffffffu) - 100000,
+		};
+		for (u32 side = 0u; side < 4u; ++side) {
+			i32v2 const step = skImplPlaySides[side];
+			u64 const other = impl_play_key(
+				{ world.x + step.x, world.y + step.y }
+			);
+			if (!parent.contains(other)) { continue; }
+			parent[impl_play_root(parent, key)] = impl_play_root(parent, other);
+		}
+	}
+	std::unordered_map<u64, u32> ids;
+	std::unordered_map<u64, u32> result;
+	for (u64 const key : keys) {
+		u64 const root = impl_play_root(parent, key);
+		auto const found = ids.emplace(root, static_cast<u32>(ids.size()) + 1u);
+		result[key] = found.first->second;
+	}
+	return result;
+}
+
+// -----------------------------------------------------------------------------
+// -- public
+// -----------------------------------------------------------------------------
+
+auto csim::play_boxes_compose(
+	srat::slice<Zone const> const zones
+) -> std::vector<ViewportBox>
+{
+	std::vector<ViewportBox> boxes;
+	for (usize index = 0u; index < zones.size(); ++index) {
+		Zone const zone = zones[index];
+		u32v2 const dim = zone_dim(zone);
+		f32 const base = static_cast<f32>(zone_level(zone)) * (
+			skImplPlayLevelHeight
+		);
+		f32 const height = skImplPlayLevelHeight;
+		for (i32 y = 0; y < static_cast<i32>(dim.y); ++y) {
+			for (i32 x = 0; x < static_cast<i32>(dim.x); ++x) {
+				i32v2 const local { x, y };
+				Tile const tile = zone_tile(zone, local);
+				f32v3 const color = impl_play_color(tile.material);
+				f32 const solid = impl_play_solid(zone, local);
+				if (tile.kind == TileKind::Gap) { continue; }
+
+				// -- floor, a slab below the level's surface, or the solid
+				impl_play_box(
+					boxes, zone, local, base, -skImplPlaySlab, solid, color,
+					true, tile.kind == TileKind::Wall
+				);
+
+				// -- openings in a wall of a door or window
+				if (tile.kind == TileKind::Door) {
+					impl_play_box(
+						boxes, zone, local, base, height * skImplPlayHeader,
+						height, impl_play_color(TileMaterial::Wood), true, true
+					);
+				}
+				if (tile.kind == TileKind::Window) {
+					f32v3 const frame = impl_play_color(TileMaterial::Brick);
+					impl_play_box(
+						boxes, zone, local, base, 0.0f,
+						height * skImplPlayWaist, frame, true, true
+					);
+					impl_play_box(
+						boxes, zone, local, base, height * skImplPlayWaist,
+						height * skImplPlayHeader, color, false, true, true
+					);
+					impl_play_box(
+						boxes, zone, local, base, height * skImplPlayHeader,
+						height, frame, true, true
+					);
+				}
+			}
+		}
+		impl_play_roofs(boxes, zones, zone);
+	}
+
+	// -- the building of each box is the one over its tile
+	std::unordered_map<u64, u32> const buildings = (
+		impl_play_buildings(zones)
+	);
+	for (ViewportBox & box : boxes) {
+		i32v2 const world {
+			static_cast<i32>(std::floor(
+				(box.min.x + 0.01f) / skTileSizeMeters
+			)),
+			static_cast<i32>(std::floor(
+				(box.min.z + 0.01f) / skTileSizeMeters
+			)),
+		};
+		auto const found = buildings.find(impl_play_key(world));
+		if (found != buildings.end()) { box.building = found->second; }
+	}
+	return boxes;
+}
+
+auto csim::play_actor_compose(
+	entt::registry const & registry,
+	entt::entity const character,
+	f32 const tickFraction
+) -> ViewportActor
+{
+	RenderCharacterPlace const place = render_character_place(
+		registry, character, tickFraction
+	);
+	ColorRgba8 const color = render_character_color(character);
+	f32 const size = skTileSizeMeters;
+	return ViewportActor {
+		.position = {
+			(place.world.x + 0.5f) * size,
+			static_cast<f32>(zone_level(place.zone)) * skPlayLevelHeight,
+			(place.world.y + 0.5f) * size,
+		},
+		.facing = render_character_facing(registry, character, tickFraction),
+		.color = {
+			static_cast<f32>(color.r) / 255.0f,
+			static_cast<f32>(color.g) / 255.0f,
+			static_cast<f32>(color.b) / 255.0f,
+		},
+		.id = static_cast<u32>(entt::to_integral(character)),
+	};
+}
+
+auto csim::play_actors_compose(
+	entt::registry const & registry,
+	f32 const tickFraction
+) -> std::vector<ViewportActor>
+{
+	std::vector<ViewportActor> actors;
+	auto const view = registry.view<CharacterComponentMovement>();
+	for (entt::entity const character : view) {
+		actors.push_back(play_actor_compose(registry, character, tickFraction));
+	}
+	return actors;
+}
+
+auto csim::play_bodies_compose(
+	f32 const tickFraction
+) -> std::vector<ViewportBody>
+{
+	std::vector<ViewportBody> bodies;
+	srat::array<f32v3, 4> const colors {{
+		{ 0.85f, 0.38f, 0.30f }, { 0.30f, 0.55f, 0.85f },
+		{ 0.40f, 0.72f, 0.35f }, { 0.85f, 0.70f, 0.25f },
+	}};
+	u32 lineIndex = 0u;
+	for (TransitLine const line : transit_lines()) {
+		TransitLineCreateInfo const & info = transit_line_info(line);
+		f32 const base = static_cast<f32>(zone_level(info.zone)) * (
+			skPlayLevelHeight
+		);
+		f32 const size = static_cast<f32>(skTransitCarSize) * (
+			skTileSizeMeters
+		);
+		f32v3 const color = colors[lineIndex % colors.size()];
+		lineIndex += 1u;
+		for (TransitVehicle const vehicle : transit_line_vehicles(line)) {
+			if (transit_vehicle_data(vehicle).parked) { continue; }
+			for (u32 car = 0u; car < info.cars; ++car) {
+				RenderTransitCar const place = render_transit_car(
+					vehicle, car, tickFraction
+				);
+				if (place.hidden) { continue; }
+				bodies.push_back(
+					ViewportBody {
+						.position = {
+							place.middle.x * skTileSizeMeters,
+							base,
+							place.middle.y * skTileSizeMeters,
+						},
+						.heading = place.heading,
+						.size = { size, skPlayLevelHeight * 0.9f, size * 0.8f },
+						.color = color,
+					}
+				);
+			}
+		}
+	}
+	return bodies;
+}

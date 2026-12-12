@@ -44,6 +44,10 @@ namespace csim
 		f32 const tickFraction
 	) -> f32v2;
 
+	// returns a bright color unique to the character, the same every frame
+	[[nodiscard]]
+	auto render_character_color(entt::entity const character) -> ColorRgba8;
+
 	// returns the angle turned part of the way to another, the short way
 	//   round, in radians
 	[[nodiscard]]
