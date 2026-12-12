@@ -606,6 +606,8 @@ struct csim::Viewport {
 	std::vector<csim::ViewportLabel> labels;
 	std::vector<csim::ViewportLabel> labelsFirst;
 	bool firstActive;
+	std::unordered_map<u32, u8> highlights;
+	std::string status;
 	// set once the camera has been centered on a scene
 	bool hasScene;
 
@@ -2001,6 +2003,14 @@ auto impl_viewport_labels_draw(
 		drawList->AddRectFilled(
 			min, min + extent + padding * 2.0f, IM_COL32(0, 0, 0, 200), 3.0f
 		);
+		if (label.tint != 0u) {
+			drawList->AddRect(
+				min, min + extent + padding * 2.0f,
+				label.tint == 1u
+				? IM_COL32(80, 205, 255, alpha) : IM_COL32(255, 100, 215, alpha),
+				3.0f, 0, 2.0f
+			);
+		}
 		drawList->AddText(
 			font,
 			skImplViewportTextSize,
@@ -2562,6 +2572,13 @@ auto impl_viewport_outlines_set(
 	f32 const headHalf = skImplViewportActorHead * 0.5f + grow;
 	for (csim::ViewportActor const & actor : actors) {
 		f32v3 color = { 0.04f, 0.04f, 0.05f };
+		auto const tinted = viewport.highlights.find(actor.id);
+		if (tinted != viewport.highlights.end()) {
+			color = (
+				tinted->second == 1u
+				? f32v3 { 0.3f, 0.8f, 1.0f } : f32v3 { 1.0f, 0.4f, 0.85f }
+			);
+		}
 		if (viewport.hoverActor && *viewport.hoverActor == actor.id) {
 			color = { 1.0f, 0.85f, 0.2f };
 		}
@@ -2722,6 +2739,25 @@ auto csim::viewport_labels_first_set(
 ) -> void
 {
 	viewport.labelsFirst.assign(labels.begin(), labels.end());
+}
+
+auto csim::viewport_highlights_set(
+	Viewport & viewport,
+	srat::slice<ViewportHighlight const> const highlights
+) -> void
+{
+	viewport.highlights.clear();
+	for (ViewportHighlight const & highlight : highlights) {
+		viewport.highlights[highlight.actor] = highlight.tint;
+	}
+}
+
+auto csim::viewport_status_set(
+	Viewport & viewport,
+	std::string const & status
+) -> void
+{
+	viewport.status = status;
 }
 
 auto csim::viewport_first_active(Viewport const & viewport) -> bool
@@ -3160,5 +3196,18 @@ auto csim::viewport_panel_firstperson(Viewport & viewport) -> void
 		origin + imageSize * 0.5f, origin, imageSize
 	);
 	impl_viewport_first_controls(viewport, origin);
+	if (!viewport.status.empty()) {
+		ImDrawList * const drawList = ImGui::GetWindowDrawList();
+		ImVec2 const extent = ImGui::CalcTextSize(viewport.status.c_str());
+		ImVec2 const min = ImVec2(
+			origin.x + (imageSize.x - extent.x) * 0.5f,
+			origin.y + imageSize.y - extent.y - 14.0f
+		);
+		drawList->AddRectFilled(
+			min - ImVec2(8.0f, 4.0f), min + extent + ImVec2(8.0f, 4.0f),
+			IM_COL32(0, 0, 0, 170), 4.0f
+		);
+		drawList->AddText(min, IM_COL32(255, 255, 255, 235), viewport.status.c_str());
+	}
 	ImGui::End();
 }

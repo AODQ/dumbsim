@@ -6797,6 +6797,60 @@ auto impl_app_keys(csim::App & app) -> void
 // how far above the feet labels float, in meters
 static constexpr f32 skImplAppPlayHeadLift = 2.0f;
 
+// returns who the viewer is talking to, with tint 1, and who they are watching
+//   or following, with tint 2
+static
+auto impl_app_viewer_focus(
+	csim::App const & app,
+	entt::entity const viewer
+) -> std::vector<std::pair<entt::entity, u8>>
+{
+	std::vector<std::pair<entt::entity, u8>> focus;
+	auto const add = [&](entt::entity const other, u8 const tint) -> void {
+		if (other == entt::null || other == viewer) { return; }
+		if (!app.registry.valid(other)) { return; }
+		for (auto const & entry : focus) {
+			if (entry.first == other) { return; }
+		}
+		focus.emplace_back(other, tint);
+	};
+	auto const * const conversation = (
+		app.registry.try_get<csim::CharacterComponentConversation>(viewer)
+	);
+	if (conversation != nullptr && conversation->conversation.id != 0u) {
+		for (
+			entt::entity const other
+			: csim::conversation_participants(conversation->conversation)
+		) {
+			add(other, 1u);
+		}
+	}
+	auto const * const watch = (
+		app.registry.try_get<csim::CharacterComponentWatch>(viewer)
+	);
+	if (watch != nullptr) { add(watch->subject, 2u); }
+	auto const * const follow = (
+		app.registry.try_get<csim::CharacterComponentFollow>(viewer)
+	);
+	if (follow != nullptr) { add(follow->target, 2u); }
+	return focus;
+}
+
+// returns what the viewer is doing, and meaning to do
+static
+auto impl_app_viewer_status(
+	csim::App const & app,
+	entt::entity const viewer
+) -> std::string
+{
+	std::string_view const doing = csim::render_character_text(
+		app.registry, viewer
+	);
+	std::string const plan = impl_app_action_summary(app, viewer);
+	if (doing.empty()) { return plan; }
+	return std::format("{}  |  {}", doing, plan);
+}
+
 // returns the speech and bubbles floating over characters in the viewport
 static
 auto impl_app_play_labels(
@@ -6823,6 +6877,16 @@ auto impl_app_play_labels(
 	};
 	f32 const head = skImplAppPlayHeadLift;
 	f32 const size = csim::skTileSizeMeters;
+	std::vector<std::pair<entt::entity, u8>> const focus = (
+		viewer ? impl_app_viewer_focus(app, *viewer)
+		: std::vector<std::pair<entt::entity, u8>> {}
+	);
+	auto const tintOf = [&](entt::entity const character) -> u8 {
+		for (auto const & entry : focus) {
+			if (entry.first == character) { return entry.second; }
+		}
+		return 0u;
+	};
 
 	// -- lines still being said
 	srat::slice<csim::SpeechAction const> const log = csim::speech_log();
@@ -6863,6 +6927,7 @@ auto impl_app_play_labels(
 				.text = std::move(text),
 				.radius = 0.0f,
 				.alpha = 1.0f,
+				.tint = tintOf(action.speaker),
 			}
 		);
 	}
@@ -6888,6 +6953,7 @@ auto impl_app_play_labels(
 				.radius = 0.0f,
 				.alpha = 1.0f,
 				.below = true,
+				.tint = tintOf(character),
 			}
 		);
 	}
@@ -7103,6 +7169,25 @@ auto impl_app_panel_play(csim::App & app) -> void
 	}
 	csim::viewport_time_set(*app.viewport, dayFraction);
 
+	bool const watching = (
+		app.cameraLock && app.registry.valid(*app.cameraLock)
+		&& csim::viewport_first_active(*app.viewport)
+	);
+	std::vector<csim::ViewportHighlight> highlights;
+	std::string status;
+	if (watching) {
+		for (auto const & entry : impl_app_viewer_focus(app, *app.cameraLock)) {
+			highlights.push_back({
+				static_cast<u32>(entry.first), entry.second
+			});
+		}
+		status = impl_app_viewer_status(app, *app.cameraLock);
+	}
+	csim::viewport_highlights_set(
+		*app.viewport, { highlights.data(), highlights.size() }
+	);
+	csim::viewport_status_set(*app.viewport, status);
+
 	// -- characters move every frame
 	std::vector<csim::ViewportActor> const actors = (
 		csim::play_actors_compose(app.registry, app.tickFraction)
@@ -7123,10 +7208,6 @@ auto impl_app_panel_play(csim::App & app) -> void
 		*app.viewport, { labels.data(), labels.size() }
 	);
 	std::vector<csim::ViewportLabel> labelsFirst;
-	bool const watching = (
-		app.cameraLock && app.registry.valid(*app.cameraLock)
-		&& csim::viewport_first_active(*app.viewport)
-	);
 	if (watching) { labelsFirst = impl_app_play_labels(app, app.cameraLock); }
 	csim::viewport_labels_first_set(
 		*app.viewport, { labelsFirst.data(), labelsFirst.size() }

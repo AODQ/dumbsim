@@ -81,6 +81,15 @@ namespace csim
 		f32 alpha;
 		// text is plain under the point, instead of in a box above it
 		bool below { false };
+		// 0 for none, 1 for someone talking to the viewer, 2 for someone
+		// they are watching
+		u8 tint { 0 };
+	};
+
+	// an actor picked out by an outline colour, of the same tints
+	struct ViewportHighlight {
+		u32 actor;
+		u8 tint;
 	};
 
 	enum class ViewportViewKind : u8 {
@@ -193,6 +202,17 @@ namespace csim
 	auto viewport_wet_set(Viewport & viewport, f32 const wet) -> void;
 	[[nodiscard]]
 	auto viewport_wet(Viewport const & viewport) -> f32;
+
+	auto viewport_highlights_set(
+		Viewport & viewport,
+		srat::slice<ViewportHighlight const> const highlights
+	) -> void;
+
+	// a line along the bottom of the first person view
+	auto viewport_status_set(
+		Viewport & viewport,
+		std::string const & status
+	) -> void;
 
 	// the feet of the selected person, drawn standing in a glow, or none
 	auto viewport_selected_set(
