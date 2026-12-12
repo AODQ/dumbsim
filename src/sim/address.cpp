@@ -19,7 +19,10 @@ auto impl_addresses() -> std::unordered_map<u64, std::string> &
 // -- address
 // -----------------------------------------------------------------------------
 
-auto csim::address_set(WorldSite const site, std::string_view const text) -> void
+auto csim::address_set(
+	WorldSite const site,
+	std::string_view const text
+) -> void
 {
 	impl_addresses()[site.id] = std::string { text };
 }

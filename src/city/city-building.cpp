@@ -11,12 +11,13 @@ auto impl_city_place_tile(
 	i32v2 const local
 ) -> i32v2
 {
-	i32bbox2 const box = lot.bounds;
+	i32v2 const min = lot.bounds.min;
+	i32v2 const max = lot.bounds.max;
 	switch (lot.front) {
-		case csim::CitySide::Up: return { box.min.x + local.x, box.min.y + local.y };
-		case csim::CitySide::Down: return { box.min.x + local.x, box.max.y - local.y };
-		case csim::CitySide::Left: return { box.min.x + local.y, box.min.y + local.x };
-		case csim::CitySide::Right: return { box.max.x - local.y, box.min.y + local.x };
+		case csim::CitySide::Up: return { min.x + local.x, min.y + local.y };
+		case csim::CitySide::Down: return { min.x + local.x, max.y - local.y };
+		case csim::CitySide::Left: return { min.x + local.y, min.y + local.x };
+		case csim::CitySide::Right: return { max.x - local.y, min.y + local.x };
 	}
 	return local;
 }
@@ -73,8 +74,9 @@ auto csim::city_building_place(
 			);
 		}
 	}
-	auto const cornerOf = [&](i32 const floor) {
-		return floor == skCityFloorGround ? i32v2 { 0, 0 } : corners[static_cast<usize>(floor)];
+	auto const cornerOf = [&](i32 const floor) -> i32v2 {
+		if (floor == skCityFloorGround) { return { 0, 0 }; }
+		return corners[static_cast<usize>(floor)];
 	};
 
 	// -- areas and stairs, on whichever floor they are on

@@ -78,7 +78,10 @@ auto impl_city_street_suffix(
 	if (road.roadClass == csim::CityRoadClass::Avenue) { return "avenue"; }
 	i32 const along = (road.laidFrom + road.laidTo) / 2;
 	i32 const across = road.band + road.width / 2;
-	i32v2 const middle = road.vertical ? i32v2 { across, along } : i32v2 { along, across };
+	i32v2 const middle = road.vertical ? i32v2 {
+		across,
+		along
+	} : i32v2 { along, across };
 	csim::CityZone const zone = (
 		csim::city_zone_of_density(csim::city_fields_density_at(fields, middle))
 	);
@@ -106,12 +109,17 @@ auto impl_city_streets_name(ImplCityPlanData & data) -> void
 		// -- a picked name, or the next one free
 		u64 const pick = csim::hash_u64_combine(data.info.seed ^ 0x57ee7u, index);
 		std::string name {};
-		for (usize step = 0u; step < skImplCityStreetNames.size() * 4u; ++step) {
-			usize const word = (pick + step) % skImplCityStreetNames.size();
-			std::string const tried = (
-				step < skImplCityStreetNames.size()
-				? std::format("{} {}", skImplCityStreetNames[word], suffix)
-				: std::format("{} {} {}", step / skImplCityStreetNames.size() == 1u ? "upper" : step / skImplCityStreetNames.size() == 2u ? "lower" : "old", skImplCityStreetNames[word], suffix)
+		usize const words = skImplCityStreetNames.size();
+		srat::array<char const *, 4> const prefixes {{
+			"", "upper ", "lower ", "old ",
+		}};
+		for (usize step = 0u; step < words * prefixes.size(); ++step) {
+			char const * const word = skImplCityStreetNames[(pick + step) % words];
+			std::string const tried = std::format(
+				"{}{} {}",
+				prefixes[step / words],
+				word,
+				suffix
 			);
 			if (!used.contains(tried)) {
 				name = tried;
@@ -132,12 +140,15 @@ auto impl_city_addresses_number(ImplCityPlanData & data) -> void
 	std::vector<Entry> entries {};
 	for (usize index = 0u; index < data.lots.size(); ++index) {
 		csim::CityLot const & lot = data.lots[index];
-		bool const across = lot.front == csim::CitySide::Up || lot.front == csim::CitySide::Down;
+		bool const across = csim::city_side_across(lot.front);
 		entries.emplace_back(
 			Entry {
 				.lot = index,
 				.road = lot.road,
-				.odd = lot.front == csim::CitySide::Down || lot.front == csim::CitySide::Right,
+				.odd = (
+					lot.front == csim::CitySide::Down
+					|| lot.front == csim::CitySide::Right
+				),
 				.along = across ? lot.bounds.min.x : lot.bounds.min.y,
 			}
 		);
@@ -206,7 +217,10 @@ auto impl_city_stations(
 	for (i32 along = 24; along + 24 < road.to; along += 2) {
 		// -- busy enough, and far enough from the last
 		i32 const across = road.band + road.width / 2;
-		i32v2 const tile = road.vertical ? i32v2 { across, along } : i32v2 { along, across };
+		i32v2 const tile = road.vertical ? i32v2 {
+			across,
+			along
+		} : i32v2 { along, across };
 		csim::CityZone const zone = csim::city_zone_of_density(
 			csim::city_fields_density_at(data.fields, tile)
 		);
@@ -216,14 +230,12 @@ auto impl_city_stations(
 		// -- clear of crossing roads and other stations
 		bool clear = true;
 		for (csim::CityRoad const & other : data.roads.roads) {
-			if (!other.laid || other.vertical == road.vertical) { continue; }
 			i32 const low = other.band - skImplCityStationClear;
 			i32 const high = other.band + other.width + skImplCityStationClear;
-			bool const touches = (
-				(road.vertical ? other.paving.min.x : other.paving.min.y) <= road.band + road.width
-				&& (road.vertical ? other.paving.max.x : other.paving.max.y) >= road.band - 1
+			bool const near = (
+				along + skImplCityStationStairs > low && along < high
 			);
-			if (touches && along + skImplCityStationStairs > low && along < high) {
+			if (near && csim::city_road_meets(road, other)) {
 				clear = false;
 				break;
 			}
@@ -250,13 +262,21 @@ auto impl_city_transit_plan(ImplCityPlanData & data) -> void
 		std::string const & street = data.streets[index].name;
 
 		// -- rails above it, stairs down to both sidewalks
-		std::vector<i32> const above = impl_city_stations(data, index, csim::CityZone::Residential, {});
+		std::vector<i32> const above = impl_city_stations(
+			data,
+			index,
+			csim::CityZone::Residential,
+			{}
+		);
 		data.transit.emplace_back(
 			csim::CityTransitLine {
 				.name = street + " rail",
 				.kind = csim::CityTransitKind::Suspended,
 				.road = index,
-				.origin = road.vertical ? i32v2 { road.band, 0 } : i32v2 { 0, road.band },
+				.origin = road.vertical ? i32v2 {
+					road.band,
+					0
+				} : i32v2 { 0, road.band },
 				.length = length,
 				.down = road.vertical,
 				.stations = above,
@@ -264,14 +284,22 @@ auto impl_city_transit_plan(ImplCityPlanData & data) -> void
 		);
 
 		// -- a tunnel below the middle of town, stairs up to one sidewalk
-		std::vector<i32> const below = impl_city_stations(data, index, csim::CityZone::Urban, above);
+		std::vector<i32> const below = impl_city_stations(
+			data,
+			index,
+			csim::CityZone::Urban,
+			above
+		);
 		if (below.size() < 2u) { continue; }
 		data.transit.emplace_back(
 			csim::CityTransitLine {
 				.name = street + " underground",
 				.kind = csim::CityTransitKind::Underground,
 				.road = index,
-				.origin = road.vertical ? i32v2 { road.band - 6, 0 } : i32v2 { 0, road.band - 6 },
+				.origin = road.vertical ? i32v2 {
+					road.band - 6,
+					0
+				} : i32v2 { 0, road.band - 6 },
 				.length = length,
 				.down = road.vertical,
 				.stations = below,
@@ -321,7 +349,8 @@ auto impl_city_homes_empty(ImplCityPlanData & data) -> void
 	// -- emptied until few enough are left
 	for (Home const & home : homes) {
 		if (people <= data.info.peopleMax) { break; }
-		u32 & residents = data.buildings[home.building].sites[home.site].residents;
+		csim::CityBuilding & building = data.buildings[home.building];
+		u32 & residents = building.sites[home.site].residents;
 		people -= residents;
 		residents = 0u;
 	}
@@ -341,7 +370,9 @@ auto impl_city_trees_clear(ImplCityPlanData & data) -> void
 				csim::CityRoad const & road = data.roads.roads[line.road];
 				i32 const across = road.vertical ? tree.x : tree.y;
 				i32 const along = road.vertical ? tree.y : tree.x;
-				bool const on = across >= road.band && across < road.band + road.width;
+				bool const on = (
+					across >= road.band && across < road.band + road.width
+				);
 				if (!on) { continue; }
 				for (i32 const station : line.stations) {
 					bool const near = (
@@ -415,7 +446,11 @@ auto csim::city_plan_create(
 		CityRoad const & road = data.roads.roads[lot.road];
 		std::string const name = (
 			placement.use == CityUse::House
-			? std::format("{} {}", data.addresses[index].number, data.streets[lot.road].name)
+			? std::format(
+				"{} {}",
+				data.addresses[index].number,
+				data.streets[lot.road].name
+			)
 			: placement.name
 		);
 		CityBuilding building = city_template_build(
@@ -489,7 +524,9 @@ auto csim::city_plan_buildings(
 	return impl_city_slice(impl_city_plan_data(plan).buildings);
 }
 
-auto csim::city_plan_streets(CityPlan const plan) -> srat::slice<CityStreet const>
+auto csim::city_plan_streets(
+	CityPlan const plan
+) -> srat::slice<CityStreet const>
 {
 	return impl_city_slice(impl_city_plan_data(plan).streets);
 }

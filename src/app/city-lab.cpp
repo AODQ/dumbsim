@@ -52,9 +52,13 @@ auto impl_city_lab_zone_color(csim::CityZone const zone) -> ImU32
 static
 auto impl_city_lab_heat(u32 const value) -> ImU32
 {
-	f32 const t = static_cast<f32>(value) / static_cast<f32>(csim::skCityFieldMax);
+	f32 const t = static_cast<f32>(value) / static_cast<f32>(
+		csim::skCityFieldMax
+	);
 	u8 const r = static_cast<u8>(40.0f + 215.0f * t);
-	u8 const g = static_cast<u8>(60.0f + 120.0f * (1.0f - std::abs(t - 0.5f) * 2.0f));
+	u8 const g = static_cast<u8>(
+		60.0f + 120.0f * (1.0f - std::abs(t - 0.5f) * 2.0f)
+	);
 	u8 const b = static_cast<u8>(200.0f * (1.0f - t) + 30.0f);
 	return IM_COL32(r, g, b, 255);
 }
@@ -107,7 +111,9 @@ auto impl_city_lab_lot_tooltip(
 ) -> void
 {
 	csim::CityLot const & lot = csim::city_plan_lots(plan)[index];
-	csim::CityPlacement const & placement = csim::city_plan_placements(plan)[index];
+	csim::CityPlacement const & placement = (
+		csim::city_plan_placements(plan)[index]
+	);
 	csim::CityBuilding const & building = csim::city_plan_buildings(plan)[index];
 	std::string const address = csim::city_plan_address_text(plan, index);
 	std::string const use { csim::enum_name(placement.use) };
@@ -159,7 +165,11 @@ auto impl_city_lab_map(csim::CityPlan const plan) -> std::optional<i32v2>
 			origin.y + static_cast<f32>(tile.y) * scale,
 		};
 	};
-	auto const box = [&](i32bbox2 const bounds, ImU32 const color, bool const filled) {
+	auto const box = [&](
+		i32bbox2 const bounds,
+		ImU32 const color,
+		bool const filled
+	) {
 		ImVec2 const min = at(bounds.min);
 		ImVec2 const max = at(bounds.max + i32v2 { 1, 1 });
 		if (filled) {
@@ -178,9 +188,15 @@ auto impl_city_lab_map(csim::CityPlan const plan) -> std::optional<i32v2>
 				ImU32 const color = [&]() {
 					switch (state.layer) {
 						case ImplCityLabLayer::Zones:
-							return impl_city_lab_zone_color(csim::city_zone_of_density(density));
-						case ImplCityLabLayer::Density: return impl_city_lab_heat(density);
-						case ImplCityLabLayer::Wealth: return impl_city_lab_heat(fields.wealth[index]);
+							return impl_city_lab_zone_color(
+								csim::city_zone_of_density(density)
+							);
+						case ImplCityLabLayer::Density: return impl_city_lab_heat(
+							density
+						);
+						case ImplCityLabLayer::Wealth: return impl_city_lab_heat(
+							fields.wealth[index]
+						);
 						case ImplCityLabLayer::Uses: break;
 					}
 					return IM_COL32(0, 0, 0, 255);
@@ -190,7 +206,13 @@ auto impl_city_lab_map(csim::CityPlan const plan) -> std::optional<i32v2>
 					static_cast<i32>(y) * csim::skCityFieldCell,
 				};
 				box(
-					{ corner, corner + i32v2 { csim::skCityFieldCell - 1, csim::skCityFieldCell - 1 } },
+					{
+						corner,
+						corner + i32v2 {
+							csim::skCityFieldCell - 1,
+							csim::skCityFieldCell - 1
+						}
+					},
 					color,
 					true
 				);
@@ -199,9 +221,15 @@ auto impl_city_lab_map(csim::CityPlan const plan) -> std::optional<i32v2>
 	} else {
 		draw->AddRectFilled(origin, origin + size, IM_COL32(50, 80, 45, 255));
 		srat::slice<csim::CityLot const> const lots = csim::city_plan_lots(plan);
-		srat::slice<csim::CityPlacement const> const placements = csim::city_plan_placements(plan);
+		srat::slice<csim::CityPlacement const> const placements = (
+			csim::city_plan_placements(plan)
+		);
 		for (usize index = 0u; index < lots.size(); ++index) {
-			box(lots[index].bounds, impl_city_lab_use_color(placements[index].use), true);
+			box(
+				lots[index].bounds,
+				impl_city_lab_use_color(placements[index].use),
+				true
+			);
 		}
 	}
 
@@ -215,7 +243,12 @@ auto impl_city_lab_map(csim::CityPlan const plan) -> std::optional<i32v2>
 	if (state.transit) {
 		for (csim::CityTransitLine const & line : csim::city_plan_transit(plan)) {
 			bool const above = line.kind == csim::CityTransitKind::Suspended;
-			ImU32 const color = above ? IM_COL32(80, 200, 255, 255) : IM_COL32(255, 120, 200, 255);
+			ImU32 const color = above ? IM_COL32(80, 200, 255, 255) : IM_COL32(
+				255,
+				120,
+				200,
+				255
+			);
 			for (i32 const station : line.stations) {
 				i32v2 const tile = (
 					line.down
@@ -228,7 +261,10 @@ auto impl_city_lab_map(csim::CityPlan const plan) -> std::optional<i32v2>
 	}
 
 	// -- hover a lot to see it, click to go there
-	ImGui::InvisibleButton("city-lab-map", ImVec2 { std::max(size.x, 1.0f), std::max(size.y, 1.0f) });
+	ImGui::InvisibleButton(
+		"city-lab-map",
+		ImVec2 { std::max(size.x, 1.0f), std::max(size.y, 1.0f) }
+	);
 	if (!ImGui::IsItemHovered()) { return std::nullopt; }
 	ImVec2 const mouse = ImGui::GetMousePos();
 	i32v2 const tile {
@@ -298,7 +334,11 @@ auto csim::app_city_lab_panel(Scenario const scenario) -> std::optional<i32v2>
 
 	// -- counts of each use, folded away
 	if (ImGui::CollapsingHeader("buildings")) {
-		for (usize index = 0u; index <= static_cast<usize>(CityUse::ConstructionSite); ++index) {
+		for (
+			usize index = 0u; index <= static_cast<usize>(
+				CityUse::ConstructionSite
+			); ++index
+		) {
 			if (uses[index] == 0u) { continue; }
 			std::string const name { enum_name(static_cast<CityUse>(index)) };
 			ImGui::Text("%-18s %u", name.c_str(), uses[index]);
@@ -306,7 +346,11 @@ auto csim::app_city_lab_panel(Scenario const scenario) -> std::optional<i32v2>
 	}
 	if (ImGui::CollapsingHeader("transit")) {
 		for (CityTransitLine const & line : city_plan_transit(*plan)) {
-			ImGui::Text("%s, %zu stations", line.name.c_str(), line.stations.size());
+			ImGui::Text(
+				"%s, %zu stations",
+				line.name.c_str(),
+				line.stations.size()
+			);
 		}
 	}
 

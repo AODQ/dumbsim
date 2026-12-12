@@ -36,6 +36,10 @@ namespace csim
 	static constexpr i32 skCityAvenueWidth = 12;
 	static constexpr i32 skCityAvenueSidewalk = 4;
 
+	// returns true if the side runs across the map rather than down it
+	[[nodiscard]]
+	auto city_side_across(CitySide const side) -> bool;
+
 	// a road that ends at no other road or edge
 	static constexpr u32 skCityRoadSentinel = UINT32_MAX;
 
@@ -61,6 +65,11 @@ namespace csim
 		i32bbox2 paving;
 		i32bbox2 asphalt;
 	};
+
+	// returns true if the other road is built and crosses the road, or ends
+	//   at it
+	[[nodiscard]]
+	auto city_road_meets(CityRoad const & road, CityRoad const & other) -> bool;
 
 	// where people cross a road
 	struct CityCrosswalk {

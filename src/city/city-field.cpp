@@ -39,8 +39,14 @@ auto impl_city_lattice(
 ) -> i32
 {
 	u64 const a = csim::hash_u64_combine(seed, tag);
-	u64 const b = csim::hash_u64_combine(a, static_cast<u64>(static_cast<u32>(x)));
-	u64 const c = csim::hash_u64_combine(b, static_cast<u64>(static_cast<u32>(y)));
+	u64 const b = csim::hash_u64_combine(
+		a,
+		static_cast<u64>(static_cast<u32>(x))
+	);
+	u64 const c = csim::hash_u64_combine(
+		b,
+		static_cast<u64>(static_cast<u32>(y))
+	);
 	return static_cast<i32>(c % (csim::skCityFieldMax + 1u));
 }
 
@@ -127,7 +133,10 @@ auto impl_city_field_at(
 
 	// -- blend
 	auto const value = [&](i32 const x, i32 const y) -> i32 {
-		return values[static_cast<usize>(y) * fields.cells.x + static_cast<u32>(x)];
+		usize const index = (
+			static_cast<usize>(y) * fields.cells.x + static_cast<u32>(x)
+		);
+		return values[index];
 	};
 	i32 const top = impl_city_lerp(value(x0, y0), value(x1, y0), tx);
 	i32 const bottom = impl_city_lerp(value(x0, y1), value(x1, y1), tx);

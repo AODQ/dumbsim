@@ -4697,7 +4697,10 @@ auto impl_scenario_city_plan_info(
 			.tag = csim::hash_tag("scenario-city-layout"),
 		}
 	);
-	i32v2 const middle { static_cast<i32>(dim.x) / 2, static_cast<i32>(dim.y) / 2 };
+	i32v2 const middle {
+		static_cast<i32>(dim.x) / 2,
+		static_cast<i32>(dim.y) / 2,
+	};
 	i32v2 const center {
 		middle.x + static_cast<i32>(stream.nextU32Range(0u, 61u)) - 30,
 		middle.y + static_cast<i32>(stream.nextU32Range(0u, 41u)) - 20,
@@ -4705,7 +4708,9 @@ auto impl_scenario_city_plan_info(
 
 	// -- villages out along the avenues, on a few of their sides
 	std::vector<csim::CityVillage> villages {};
-	srat::array<i32v2, 4> const sides {{ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }};
+	srat::array<i32v2, 4> const sides {{
+		{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+	}};
 	u32 const first = stream.nextU32Range(0u, 4u);
 	u32 const count = metropolis ? 4u : 2u;
 	for (u32 index = 0u; index < count; ++index) {

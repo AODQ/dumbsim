@@ -49,9 +49,14 @@ auto impl_city_name(
 	u64 const seed
 ) -> std::string
 {
-	u64 const pick = csim::hash_u64_combine(seed, static_cast<u64>(use) * 1000u + nth);
+	u64 const pick = csim::hash_u64_combine(
+		seed,
+		static_cast<u64>(use) * 1000u + nth
+	);
 	auto const word = [&](auto const & list, u64 const salt) {
-		return std::string { list[csim::hash_u64_combine(pick, salt) % list.size()] };
+		return std::string {
+			list[csim::hash_u64_combine(pick, salt) % list.size()]
+		};
 	};
 	switch (use) {
 		case csim::CityUse::Tavern:
@@ -59,24 +64,63 @@ auto impl_city_name(
 				skImplCityTavernNames[(pick + nth) % skImplCityTavernNames.size()]
 			};
 		case csim::CityUse::Cafe: return word(skImplCityWords, 1u) + " cafe";
-		case csim::CityUse::Restaurant: return word(skImplCityWords, 2u) + " kitchen";
-		case csim::CityUse::GamesHall: return word(skImplCityWords, 3u) + " games hall";
+		case csim::CityUse::Restaurant: return word(
+			skImplCityWords,
+			2u
+		) + " kitchen";
+		case csim::CityUse::GamesHall: return word(
+			skImplCityWords,
+			3u
+		) + " games hall";
 		case csim::CityUse::Park: return word(skImplCityWords, 4u) + " park";
-		case csim::CityUse::SportsField: return word(skImplCityWords, 5u) + " field";
+		case csim::CityUse::SportsField: return word(
+			skImplCityWords,
+			5u
+		) + " field";
 		case csim::CityUse::Square:
-			return nth == 0u ? std::string { "market square" } : word(skImplCityWords, 6u) + " square";
-		case csim::CityUse::Supermarket: return word(skImplCitySurnames, 7u) + " market";
+			return nth == 0u ? std::string { "market square" } : word(
+				skImplCityWords,
+				6u
+			) + " square";
+		case csim::CityUse::Supermarket: return word(
+			skImplCitySurnames,
+			7u
+		) + " market";
 		case csim::CityUse::StripMall: return word(skImplCityWords, 8u) + " row";
 		case csim::CityUse::Mall: return word(skImplCitySurnames, 9u) + " arcade";
-		case csim::CityUse::Hotel: return "hotel " + word(skImplCitySurnames, 10u);
-		case csim::CityUse::CornerStore: return word(skImplCitySurnames, 11u) + " corner store";
-		case csim::CityUse::ParcelDepot: return std::format("parcel depot {}", nth + 1u);
-		case csim::CityUse::Warehouse: return word(skImplCitySurnames, 12u) + " warehouse";
+		case csim::CityUse::Hotel: return "hotel " + word(
+			skImplCitySurnames,
+			10u
+		);
+		case csim::CityUse::CornerStore: return word(
+			skImplCitySurnames,
+			11u
+		) + " corner store";
+		case csim::CityUse::ParcelDepot: return std::format(
+			"parcel depot {}",
+			nth + 1u
+		);
+		case csim::CityUse::Warehouse: return word(
+			skImplCitySurnames,
+			12u
+		) + " warehouse";
 		case csim::CityUse::Office:
-			return word(skImplCitySurnames, 13u) + " " + word(skImplCityTrades, 14u);
-		case csim::CityUse::OfficeTower: return word(skImplCitySurnames, 15u) + " tower";
-		case csim::CityUse::ResidentialTower: return word(skImplCityWords, 16u) + " heights";
-		case csim::CityUse::Apartments: return word(skImplCityWords, 17u) + " court";
+			return word(
+				skImplCitySurnames,
+				13u
+			) + " " + word(skImplCityTrades, 14u);
+		case csim::CityUse::OfficeTower: return word(
+			skImplCitySurnames,
+			15u
+		) + " tower";
+		case csim::CityUse::ResidentialTower: return word(
+			skImplCityWords,
+			16u
+		) + " heights";
+		case csim::CityUse::Apartments: return word(
+			skImplCityWords,
+			17u
+		) + " court";
 		case csim::CityUse::Farm: return word(skImplCitySurnames, 18u) + " farm";
 		case csim::CityUse::ParkingLot: return "parking";
 		case csim::CityUse::Vacant: return "empty lot";
@@ -143,7 +187,7 @@ auto impl_city_lot_next(
 ) -> bool
 {
 	if (lot.block != next.block || lot.front != next.front) { return false; }
-	bool const across = lot.front == csim::CitySide::Up || lot.front == csim::CitySide::Down;
+	bool const across = csim::city_side_across(lot.front);
 	if (across) {
 		return (
 			next.bounds.min.x == lot.bounds.max.x + 1
@@ -195,10 +239,22 @@ auto impl_city_lot_join(
 {
 	std::vector<csim::CityLot> & lots = *program.lots;
 	for (usize other = index + 1u; other < index + count; ++other) {
-		lots[index].bounds.min.x = i32_min(lots[index].bounds.min.x, lots[other].bounds.min.x);
-		lots[index].bounds.min.y = i32_min(lots[index].bounds.min.y, lots[other].bounds.min.y);
-		lots[index].bounds.max.x = i32_max(lots[index].bounds.max.x, lots[other].bounds.max.x);
-		lots[index].bounds.max.y = i32_max(lots[index].bounds.max.y, lots[other].bounds.max.y);
+		lots[index].bounds.min.x = i32_min(
+			lots[index].bounds.min.x,
+			lots[other].bounds.min.x
+		);
+		lots[index].bounds.min.y = i32_min(
+			lots[index].bounds.min.y,
+			lots[other].bounds.min.y
+		);
+		lots[index].bounds.max.x = i32_max(
+			lots[index].bounds.max.x,
+			lots[other].bounds.max.x
+		);
+		lots[index].bounds.max.y = i32_max(
+			lots[index].bounds.max.y,
+			lots[other].bounds.max.y
+		);
 		lots[index].corner = lots[index].corner || lots[other].corner;
 		program.removed[other] = true;
 	}
@@ -319,14 +375,21 @@ auto impl_city_want_place(
 			);
 			if (!fits) { continue; }
 		} else {
-			std::optional<usize> const fits = impl_city_lot_span(program, index, need);
+			std::optional<usize> const fits = impl_city_lot_span(
+				program,
+				index,
+				need
+			);
 			if (!fits) { continue; }
 			span = *fits;
 		}
 
 		// -- where it would rather be
 		i32v2 const middle = csim::city_box_middle(lot.bounds);
-		i64 score = static_cast<i64>(want.towardsCenter) * csim::city_distance(middle, program.info->center) * -1;
+		i64 score = static_cast<i64>(want.towardsCenter) * csim::city_distance(
+			middle,
+			program.info->center
+		) * -1;
 		if (want.cornerBonus && lot.corner) { score += 200; }
 		bool const avenue = (
 			lot.road != csim::skCityRoadSentinel
@@ -334,10 +397,17 @@ auto impl_city_want_place(
 		);
 		if (want.avenueBonus && avenue) { score += 300; }
 		score -= static_cast<i64>(span) * 20;
-		score += static_cast<i64>(csim::hash_u64_combine(program.info->seed, index) % 50u);
+		score += static_cast<i64>(
+			csim::hash_u64_combine(program.info->seed, index) % 50u
+		);
 		Best const candidate { index, score, span };
 		if (!any || score > any->score) { any = candidate; }
-		bool const apart = impl_city_lot_spaced(program, index, want.use, want.spacing);
+		bool const apart = impl_city_lot_spaced(
+			program,
+			index,
+			want.use,
+			want.spacing
+		);
 		if (apart && (!spaced || score > spaced->score)) { spaced = candidate; }
 	}
 	std::optional<Best> const best = spaced ? spaced : any;
@@ -346,7 +416,10 @@ auto impl_city_want_place(
 	// -- take it
 	usize index = best->index;
 	if (want.block) {
-		std::optional<usize> const taken = impl_city_block_take(program, lots[index].block);
+		std::optional<usize> const taken = impl_city_block_take(
+			program,
+			lots[index].block
+		);
 		if (!taken) { return std::nullopt; }
 		index = *taken;
 	} else {
@@ -401,7 +474,10 @@ auto impl_city_default_use(
 	using csim::CityUse;
 	csim::CityLot const & lot = (*program.lots)[index];
 	i32v2 const frame = csim::city_lot_frame(lot);
-	u64 const roll = csim::hash_u64_combine(program.info->seed ^ 0x5eedu, index) % 100u;
+	u64 const roll = csim::hash_u64_combine(
+		program.info->seed ^ 0x5eedu,
+		index
+	) % 100u;
 	auto const fits = [&](CityUse const use) {
 		i32v2 const need = csim::city_template_frame_min(use);
 		return frame.x >= need.x && frame.y >= need.y;
@@ -419,11 +495,17 @@ auto impl_city_default_use(
 			if (roll < 50u) { return pick(CityUse::Office, CityUse::ParkingLot); }
 			if (roll < 62u) { return pick(CityUse::ParkingLot, CityUse::Vacant); }
 			if (roll < 74u) { return pick(CityUse::Warehouse, CityUse::Office); }
-			if (roll < 80u) { return pick(CityUse::ConstructionSite, CityUse::Vacant); }
+			if (roll < 80u) {
+				return pick(CityUse::ConstructionSite, CityUse::Vacant);
+			}
 			return pick(CityUse::Apartments, CityUse::Office);
 		case csim::CityZone::Residential:
-			if (roll < 2u && !lot.corner) { return pick(CityUse::Vacant, CityUse::Vacant); }
-			if (roll < 3u && !lot.corner) { return pick(CityUse::ConstructionSite, CityUse::House); }
+			if (roll < 2u && !lot.corner) {
+				return pick(CityUse::Vacant, CityUse::Vacant);
+			}
+			if (roll < 3u && !lot.corner) {
+				return pick(CityUse::ConstructionSite, CityUse::House);
+			}
 			return pick(CityUse::House, CityUse::Vacant);
 		case csim::CityZone::Rural:
 			return pick(CityUse::Farm, CityUse::House);
@@ -477,7 +559,10 @@ auto csim::city_program_assign(
 		.removed = std::vector<bool>(lots.size(), false),
 		.named = {},
 	};
-	u32 const people = std::min(city_program_people_estimate(lots), info.peopleMax);
+	u32 const people = std::min(
+		city_program_people_estimate(lots),
+		info.peopleMax
+	);
 	u32 const core = impl_city_zone_bit(CityZone::Core);
 	u32 const urban = impl_city_zone_bit(CityZone::Urban);
 	u32 const commercial = impl_city_zone_bit(CityZone::Commercial);
@@ -486,19 +571,43 @@ auto csim::city_program_assign(
 	// -- the square, in the middle of town
 	impl_city_want_many(
 		program,
-		{ CityUse::Square, core | urban | commercial, 300, false, 10, false, false },
+		{
+			CityUse::Square,
+			core | urban | commercial,
+			300,
+			false,
+			10,
+			false,
+			false
+		},
 		1u + people / 5000u
 	);
 
 	// -- whole blocks of green, spread over town
 	impl_city_want_many(
 		program,
-		{ CityUse::Park, urban | commercial | residential, 220, true, 0, false, false },
+		{
+			CityUse::Park,
+			urban | commercial | residential,
+			220,
+			true,
+			0,
+			false,
+			false
+		},
 		std::max(1u, people / 900u)
 	);
 	impl_city_want_many(
 		program,
-		{ CityUse::SportsField, commercial | residential, 220, true, -1, false, false },
+		{
+			CityUse::SportsField,
+			commercial | residential,
+			220,
+			true,
+			-1,
+			false,
+			false
+		},
 		std::max(1u, people / 800u)
 	);
 	if (people >= 2500u) {
@@ -520,7 +629,15 @@ auto csim::city_program_assign(
 			placement.faith = faith;
 			(void)impl_city_want_place(
 				program,
-				{ CityUse::Church, urban | commercial | residential, 160, false, 1, true, false },
+				{
+					CityUse::Church,
+					urban | commercial | residential,
+					160,
+					false,
+					1,
+					true,
+					false
+				},
 				placement
 			);
 		}
@@ -545,7 +662,15 @@ auto csim::city_program_assign(
 	if (people >= 600u) {
 		impl_city_want_many(
 			program,
-			{ CityUse::ParcelDepot, commercial | urban, 260, false, -1, false, true },
+			{
+				CityUse::ParcelDepot,
+				commercial | urban,
+				260,
+				false,
+				-1,
+				false,
+				true
+			},
 			std::max(1u, people / 1800u)
 		);
 	}
@@ -581,7 +706,10 @@ auto csim::city_program_assign(
 	for (usize index = 0u; index < lots.size(); ++index) {
 		if (program.removed[index] || program.placed[index]) { continue; }
 		CityUse const use = impl_city_default_use(program, index);
-		program.placed[index] = impl_city_placement(use, impl_city_name_next(program, use));
+		program.placed[index] = impl_city_placement(
+			use,
+			impl_city_name_next(program, use)
+		);
 	}
 
 	// -- shops and bars below some of the flats, newsstands before offices

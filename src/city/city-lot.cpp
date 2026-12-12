@@ -41,8 +41,9 @@ auto impl_city_side_span(
 	csim::CitySide const side
 ) -> i32v2
 {
-	bool const across = side == csim::CitySide::Up || side == csim::CitySide::Down;
-	return across ? i32v2 { land.min.x, land.max.x } : i32v2 { land.min.y, land.max.y };
+	bool const across = csim::city_side_across(side);
+	if (across) { return { land.min.x, land.max.x }; }
+	return { land.min.y, land.max.y };
 }
 
 // returns the lot box for the stretch along the side, reaching the depth into
@@ -75,7 +76,7 @@ auto impl_city_side_ends(
 	csim::CitySide const side
 ) -> srat::array<csim::CitySide, 2>
 {
-	bool const across = side == csim::CitySide::Up || side == csim::CitySide::Down;
+	bool const across = csim::city_side_across(side);
 	if (across) { return {{ csim::CitySide::Left, csim::CitySide::Right }}; }
 	return {{ csim::CitySide::Up, csim::CitySide::Down }};
 }
@@ -304,6 +305,6 @@ auto csim::city_lots_create(
 auto csim::city_lot_frame(CityLot const & lot) -> i32v2
 {
 	i32v2 const size = lot.bounds.max - lot.bounds.min + i32v2 { 1, 1 };
-	bool const across = lot.front == CitySide::Up || lot.front == CitySide::Down;
+	bool const across = city_side_across(lot.front);
 	return across ? size : i32v2 { size.y, size.x };
 }

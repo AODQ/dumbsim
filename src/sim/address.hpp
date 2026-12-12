@@ -17,7 +17,9 @@ namespace csim
 
 	// returns the site's address, if it has one
 	[[nodiscard]]
-	auto address_of_site(WorldSite const site) -> std::optional<std::string_view>;
+	auto address_of_site(
+		WorldSite const site
+	) -> std::optional<std::string_view>;
 
 	// forgets every address
 	auto addresses_clear() -> void;

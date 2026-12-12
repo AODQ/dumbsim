@@ -7,7 +7,12 @@
 // -- drawing
 // -----------------------------------------------------------------------------
 
-auto impl_city_box(i32 const x, i32 const y, i32 const w, i32 const h) -> i32bbox2
+auto impl_city_box(
+	i32 const x,
+	i32 const y,
+	i32 const w,
+	i32 const h
+) -> i32bbox2
 {
 	return { { x, y }, { x + w - 1, y + h - 1 } };
 }
@@ -177,7 +182,11 @@ auto impl_city_stream(
 	);
 }
 
-auto impl_city_pick(csim::SampleStream & stream, i32 const low, i32 const high) -> i32
+auto impl_city_pick(
+	csim::SampleStream & stream,
+	i32 const low,
+	i32 const high
+) -> i32
 {
 	if (high <= low) { return low; }
 	return static_cast<i32>(
@@ -206,7 +215,12 @@ auto impl_city_parking(
 ) -> void
 {
 	// -- asphalt, with wheel stops at the back of each stall
-	impl_city_paint(building, csim::skCityFloorGround, bounds, skImplCityParking);
+	impl_city_paint(
+		building,
+		csim::skCityFloorGround,
+		bounds,
+		skImplCityParking
+	);
 	i32 const stall = 3;
 	for (i32 x = bounds.min.x + 1; x + stall - 1 < bounds.max.x; x += stall) {
 		impl_city_dot(
@@ -394,7 +408,10 @@ auto impl_city_house(
 	impl_city_paint(
 		building,
 		ground,
-		{ min + i32v2 { width / 2, depth / 2 }, min + i32v2 { width / 2 + 1, depth / 2 } },
+		{
+			min + i32v2 { width / 2, depth / 2 },
+			min + i32v2 { width / 2 + 1, depth / 2 }
+		},
 		skImplCityFurniture
 	);
 	i32 const floor = impl_city_floor(
@@ -420,7 +437,13 @@ auto impl_city_house(
 		skImplCityWall
 	);
 	for (i32 const y : { stairsY, stairsY + 1 }) {
-		impl_city_stairs(building, ground, { min.x + 1, y }, floor, { min.x + 1, y });
+		impl_city_stairs(
+			building,
+			ground,
+			{ min.x + 1, y },
+			floor,
+			{ min.x + 1, y }
+		);
 	}
 	impl_city_area(
 		building,
@@ -448,7 +471,10 @@ auto impl_city_template_house(
 	csim::CityBuilding building {};
 	i32 const ground = csim::skCityFloorGround;
 	i32v2 const frame = csim::city_lot_frame(*info.lot);
-	csim::SampleStream stream = impl_city_stream(info, csim::hash_tag("city-house"));
+	csim::SampleStream stream = impl_city_stream(
+		info,
+		csim::hash_tag("city-house")
+	);
 	u32 const residents = stream.nextU32Range(1u, 9u);
 
 	// -- at the back of the lot, a front yard before it
@@ -457,7 +483,12 @@ auto impl_city_template_house(
 	i32 const depth = i32_min(frame.y - 4, residents > 4u ? 12 : 10);
 	i32 const left = (frame.x - width) / 2;
 	i32 const yard = frame.y - depth;
-	impl_city_paint(building, ground, impl_city_box(0, 0, frame.x, frame.y), skImplCityLawn);
+	impl_city_paint(
+		building,
+		ground,
+		impl_city_box(0, 0, frame.x, frame.y),
+		skImplCityLawn
+	);
 	impl_city_house(
 		building,
 		info,
@@ -477,7 +508,12 @@ auto impl_city_template_house(
 	// -- fenced along the street and from the neighbours, leaving a gate
 	csim::Tile const fence = impl_city_fence(info.lot->wealth);
 	impl_city_paint(building, ground, { { 0, 0 }, { doorX - 1, 0 } }, fence);
-	impl_city_paint(building, ground, { { doorX + 1, 0 }, { frame.x - 1, 0 } }, fence);
+	impl_city_paint(
+		building,
+		ground,
+		{ { doorX + 1, 0 }, { frame.x - 1, 0 } },
+		fence
+	);
 	impl_city_paint(building, ground, { { 0, 1 }, { 0, yard - 1 } }, fence);
 	if (info.lot->corner) {
 		impl_city_paint(
@@ -503,14 +539,27 @@ auto impl_city_template_farm(
 	csim::CityBuilding building {};
 	i32 const ground = csim::skCityFloorGround;
 	i32v2 const frame = csim::city_lot_frame(*info.lot);
-	csim::SampleStream stream = impl_city_stream(info, csim::hash_tag("city-farm"));
+	csim::SampleStream stream = impl_city_stream(
+		info,
+		csim::hash_tag("city-farm")
+	);
 	u32 const residents = stream.nextU32Range(2u, 7u);
 
 	// -- a farmyard by the road
-	impl_city_paint(building, ground, impl_city_box(0, 0, frame.x, frame.y), skImplCityGrass);
+	impl_city_paint(
+		building,
+		ground,
+		impl_city_box(0, 0, frame.x, frame.y),
+		skImplCityGrass
+	);
 	i32 const yard = i32_min(22, frame.y);
 	impl_city_house(building, info, impl_city_box(3, 6, 12, 10), residents);
-	impl_city_paint(building, ground, { { 9, 0 }, { 9, 5 } }, skImplCityConcrete);
+	impl_city_paint(
+		building,
+		ground,
+		{ { 9, 0 }, { 9, 5 } },
+		skImplCityConcrete
+	);
 
 	// -- the barn, where the household works
 	i32 const barnLeft = frame.x - 18;
@@ -530,10 +579,20 @@ auto impl_city_template_farm(
 	// -- rows of crops behind, fenced in
 	if (frame.y - yard >= 8) {
 		i32bbox2 const field { { 1, yard + 1 }, { frame.x - 2, frame.y - 2 } };
-		impl_city_paint(building, ground, { field.min - i32v2 { 1, 1 }, field.max + i32v2 { 1, 1 } }, skImplCityPicket);
+		impl_city_paint(
+			building,
+			ground,
+			{ field.min - i32v2 { 1, 1 }, field.max + i32v2 { 1, 1 } },
+			skImplCityPicket
+		);
 		impl_city_paint(building, ground, field, skImplCityGrass);
 		for (i32 y = field.min.y; y <= field.max.y; y += 2) {
-			impl_city_paint(building, ground, { { field.min.x, y }, { field.max.x, y } }, skImplCitySoil);
+			impl_city_paint(
+				building,
+				ground,
+				{ { field.min.x, y }, { field.max.x, y } },
+				skImplCitySoil
+			);
 		}
 		impl_city_dot(building, ground, { frame.x / 2, yard }, skImplCityGrass);
 	}
@@ -552,9 +611,17 @@ auto impl_city_slab(
 	bool const down = slab.down;
 	i32v2 const corner = slab.bounds.min;
 	auto const at = [&](i32 const along, i32 const across) {
-		return down ? corner + i32v2 { across, along } : corner + i32v2 { along, across };
+		return down ? corner + i32v2 {
+			across,
+			along
+		} : corner + i32v2 { along, across };
 	};
-	auto const box = [&](i32 const a0, i32 const b0, i32 const a1, i32 const b1) {
+	auto const box = [&](
+		i32 const a0,
+		i32 const b0,
+		i32 const a1,
+		i32 const b1
+	) {
 		i32v2 const p = at(a0, b0);
 		i32v2 const q = at(a1, b1);
 		return i32bbox2 {
@@ -575,7 +642,12 @@ auto impl_city_slab(
 		at(lobbyDoor, 0), at(lobbyDoor + 1, 0),
 		at(lobbyDoor, back), at(lobbyDoor + 1, back),
 	}};
-	impl_city_walls(building, ground, box(0, 0, last, back), { doors.ptr(), doors.size() });
+	impl_city_walls(
+		building,
+		ground,
+		box(0, 0, last, back),
+		{ doors.ptr(), doors.size() }
+	);
 	for (i32 along = 4; along < last - 1; along += 4) {
 		bool const nearDoor = along >= lobbyDoor - 1 && along <= lobbyDoor + 2;
 		if (nearDoor) { continue; }
@@ -584,7 +656,12 @@ auto impl_city_slab(
 	}
 	if (slab.groundSite) {
 		// -- its own room, with doors onto the street
-		impl_city_paint(building, ground, box(lobbyEnd + 1, 1, lobbyEnd + 1, back - 1), skImplCityWall);
+		impl_city_paint(
+			building,
+			ground,
+			box(lobbyEnd + 1, 1, lobbyEnd + 1, back - 1),
+			skImplCityWall
+		);
 		i32 const shopDoor = (lobbyEnd + 2 + last - 1) / 2;
 		impl_city_dot(building, ground, at(shopDoor, 0), skImplCityDoor);
 		impl_city_dot(building, ground, at(shopDoor + 1, 0), skImplCityDoor);
@@ -603,7 +680,12 @@ auto impl_city_slab(
 		);
 		for (i32 along = lobbyEnd + 4; along < last - 2; along += 4) {
 			for (i32 row = 4; row < back - 2; row += 4) {
-				impl_city_dot(building, ground, at(along, row), skImplCityFurniture);
+				impl_city_dot(
+					building,
+					ground,
+					at(along, row),
+					skImplCityFurniture
+				);
 			}
 		}
 	}
@@ -617,7 +699,11 @@ auto impl_city_slab(
 	i32 const columns = (last - roomsFrom) / pitch;
 	i32 below = ground;
 	for (u32 level = 1u; level <= slab.floors; ++level) {
-		std::string const floorName = std::format("{} floor {}", slab.name, level);
+		std::string const floorName = std::format(
+			"{} floor {}",
+			slab.name,
+			level
+		);
 		i32 const floor = impl_city_floor(
 			building,
 			static_cast<i32>(level),
@@ -638,15 +724,30 @@ auto impl_city_slab(
 		}
 
 		// -- rooms both sides of the corridor
-		impl_city_paint(building, floor, box(roomsFrom, wallLow, last, wallLow), skImplCityWall);
-		impl_city_paint(building, floor, box(roomsFrom, wallHigh, last, wallHigh), skImplCityWall);
+		impl_city_paint(
+			building,
+			floor,
+			box(roomsFrom, wallLow, last, wallLow),
+			skImplCityWall
+		);
+		impl_city_paint(
+			building,
+			floor,
+			box(roomsFrom, wallHigh, last, wallHigh),
+			skImplCityWall
+		);
 		for (bool const near : { true, false }) {
 			i32 const top = near ? 1 : wallHigh + 1;
 			i32 const bottom = near ? wallLow - 1 : back - 1;
 			i32 const wall = near ? wallLow : wallHigh;
 			for (i32 column = 0; column < columns; ++column) {
 				i32 const left = roomsFrom + column * pitch;
-				impl_city_paint(building, floor, box(left, top, left, bottom), skImplCityWall);
+				impl_city_paint(
+					building,
+					floor,
+					box(left, top, left, bottom),
+					skImplCityWall
+				);
 				impl_city_dot(building, floor, at(left + 2, wall), skImplCityDoor);
 				i32bbox2 const room = box(left + 1, top, left + pitch - 1, bottom);
 				i32 const unit = column * 2 + (near ? 1 : 2);
@@ -656,14 +757,27 @@ auto impl_city_slab(
 					: std::format("flat {}{:02}, {}", level, unit, info.address)
 				);
 				if (slab.roomsOf) {
-					impl_city_area(building, floor, room, name, csim::WorldSiteAreaRole::Bedroom, *slab.roomsOf);
+					impl_city_area(
+						building,
+						floor,
+						room,
+						name,
+						csim::WorldSiteAreaRole::Bedroom,
+						*slab.roomsOf
+					);
 					continue;
 				}
 				csim::SampleStream stream = csim::SampleStream::create(
 					csim::SampleStreamCreateInfo {
 						.worldSeed = info.seed,
 						.time = level,
-						.entity = static_cast<u64>(info.lotIndex) * 4096u + static_cast<u64>(column * 2 + (near ? 1 : 2)) + static_cast<u64>(corner.x) * 7u + static_cast<u64>(corner.y) * 13u,
+						.entity = static_cast<u64>(
+							info.lotIndex
+						) * 4096u + static_cast<u64>(
+							column * 2 + (near ? 1 : 2)
+						) + static_cast<u64>(
+							corner.x
+						) * 7u + static_cast<u64>(corner.y) * 13u,
 						.tag = csim::hash_tag("city-flat-residents"),
 					}
 				);
@@ -679,7 +793,14 @@ auto impl_city_slab(
 						.faith = csim::Faith::None,
 					}
 				);
-				impl_city_area(building, floor, room, name, csim::WorldSiteAreaRole::General, site);
+				impl_city_area(
+					building,
+					floor,
+					room,
+					name,
+					csim::WorldSiteAreaRole::General,
+					site
+				);
 			}
 		}
 		below = floor;
@@ -695,11 +816,23 @@ auto impl_city_ground_site(
 	if (!info.groundUse) { return std::nullopt; }
 	switch (*info.groundUse) {
 		case csim::CityUse::Tavern:
-			return impl_city_site_venue(info.groundName, csim::VenueKind::Tavern, info.venueSize);
+			return impl_city_site_venue(
+				info.groundName,
+				csim::VenueKind::Tavern,
+				info.venueSize
+			);
 		case csim::CityUse::Cafe:
-			return impl_city_site_venue(info.groundName, csim::VenueKind::Cafe, info.venueSize);
+			return impl_city_site_venue(
+				info.groundName,
+				csim::VenueKind::Cafe,
+				info.venueSize
+			);
 		case csim::CityUse::Restaurant:
-			return impl_city_site_venue(info.groundName, csim::VenueKind::Restaurant, info.venueSize);
+			return impl_city_site_venue(
+				info.groundName,
+				csim::VenueKind::Restaurant,
+				info.venueSize
+			);
 		case csim::CityUse::CornerStore:
 			return impl_city_site_place(
 				info.groundName,
@@ -720,11 +853,23 @@ auto impl_city_template_apartments(
 	csim::CityBuilding building {};
 	i32 const ground = csim::skCityFloorGround;
 	i32v2 const frame = csim::city_lot_frame(*info.lot);
-	csim::SampleStream stream = impl_city_stream(info, csim::hash_tag("city-apartments"));
-	u32 const floors = static_cast<u32>(
-		info.lot->density >= 700u ? impl_city_pick(stream, 5, 7) : impl_city_pick(stream, 3, 5)
+	csim::SampleStream stream = impl_city_stream(
+		info,
+		csim::hash_tag("city-apartments")
 	);
-	impl_city_paint(building, ground, impl_city_box(0, 0, frame.x, frame.y), skImplCityConcrete);
+	u32 const floors = static_cast<u32>(
+		info.lot->density >= 700u ? impl_city_pick(
+			stream,
+			5,
+			7
+		) : impl_city_pick(stream, 3, 5)
+	);
+	impl_city_paint(
+		building,
+		ground,
+		impl_city_box(0, 0, frame.x, frame.y),
+		skImplCityConcrete
+	);
 	i32 const slab = skImplCitySlabDepth;
 	std::optional<csim::CitySite> const shop = impl_city_ground_site(info);
 
@@ -781,7 +926,12 @@ auto impl_city_template_apartments(
 				building,
 				info,
 				ImplCitySlabInfo {
-					.bounds = impl_city_box(west ? 0 : frame.x - slab, slab, slab, sideLength),
+					.bounds = impl_city_box(
+						west ? 0 : frame.x - slab,
+						slab,
+						slab,
+						sideLength
+					),
 					.down = true,
 					.floors = floors,
 					.name = info.name + (west ? " west" : " east"),
@@ -792,8 +942,18 @@ auto impl_city_template_apartments(
 		}
 	} else {
 		// -- garden walls closing it off
-		impl_city_paint(building, ground, { { 0, slab }, { 0, frame.y - slab - 1 } }, skImplCityWall);
-		impl_city_paint(building, ground, { { frame.x - 1, slab }, { frame.x - 1, frame.y - slab - 1 } }, skImplCityWall);
+		impl_city_paint(
+			building,
+			ground,
+			{ { 0, slab }, { 0, frame.y - slab - 1 } },
+			skImplCityWall
+		);
+		impl_city_paint(
+			building,
+			ground,
+			{ { frame.x - 1, slab }, { frame.x - 1, frame.y - slab - 1 } },
+			skImplCityWall
+		);
 	}
 
 	// -- the courtyard, only reached through the buildings
@@ -804,11 +964,26 @@ auto impl_city_template_apartments(
 	};
 	impl_city_paint(building, ground, yard, skImplCityGrass);
 	impl_city_dot(building, ground, yard.min + i32v2 { 1, 1 }, skImplCityHedge);
-	impl_city_dot(building, ground, { yard.max.x - 1, yard.min.y + 1 }, skImplCityHedge);
-	impl_city_dot(building, ground, { yard.min.x + 1, yard.max.y - 1 }, skImplCityHedge);
+	impl_city_dot(
+		building,
+		ground,
+		{ yard.max.x - 1, yard.min.y + 1 },
+		skImplCityHedge
+	);
+	impl_city_dot(
+		building,
+		ground,
+		{ yard.min.x + 1, yard.max.y - 1 },
+		skImplCityHedge
+	);
 	impl_city_dot(building, ground, yard.max - i32v2 { 1, 1 }, skImplCityHedge);
 	i32v2 const middle = csim::city_box_middle(yard);
-	impl_city_paint(building, ground, { middle - i32v2 { 1, 0 }, middle + i32v2 { 1, 0 } }, skImplCityFurniture);
+	impl_city_paint(
+		building,
+		ground,
+		{ middle - i32v2 { 1, 0 }, middle + i32v2 { 1, 0 } },
+		skImplCityFurniture
+	);
 	building.regions.emplace_back(
 		csim::CityRegion {
 			.bounds = { middle + i32v2 { -1, 1 }, middle + i32v2 { 1, 2 } },
@@ -826,11 +1001,19 @@ auto impl_city_template_residential_tower(
 	csim::CityBuilding building {};
 	i32 const ground = csim::skCityFloorGround;
 	i32v2 const frame = csim::city_lot_frame(*info.lot);
-	csim::SampleStream stream = impl_city_stream(info, csim::hash_tag("city-tower"));
+	csim::SampleStream stream = impl_city_stream(
+		info,
+		csim::hash_tag("city-tower")
+	);
 	u32 const floors = static_cast<u32>(impl_city_pick(stream, 9, 13));
 
 	// -- a forecourt with planters before it
-	impl_city_paint(building, ground, impl_city_box(0, 0, frame.x, frame.y), skImplCityConcrete);
+	impl_city_paint(
+		building,
+		ground,
+		impl_city_box(0, 0, frame.x, frame.y),
+		skImplCityConcrete
+	);
 	i32 const depth = i32_min(skImplCitySlabDepth, frame.y - 2);
 	i32 const width = i32_min(frame.x - 2, 40);
 	i32 const left = (frame.x - width) / 2;
@@ -848,7 +1031,12 @@ auto impl_city_template_residential_tower(
 		}
 	);
 	impl_city_paint(building, ground, { { 1, 1 }, { 2, 2 } }, skImplCityHedge);
-	impl_city_paint(building, ground, { { frame.x - 3, 1 }, { frame.x - 2, 2 } }, skImplCityHedge);
+	impl_city_paint(
+		building,
+		ground,
+		{ { frame.x - 3, 1 }, { frame.x - 2, 2 } },
+		skImplCityHedge
+	);
 	return building;
 }
 
@@ -862,15 +1050,20 @@ auto csim::city_template_build(CityTemplateInfo const & info) -> CityBuilding
 		switch (info.use) {
 			case CityUse::House: return impl_city_template_house(info);
 			case CityUse::Apartments: return impl_city_template_apartments(info);
-			case CityUse::ResidentialTower: return impl_city_template_residential_tower(info);
+			case CityUse::ResidentialTower:
+				return impl_city_template_residential_tower(info);
 			case CityUse::Farm: return impl_city_template_farm(info);
 			case CityUse::Office:
 			case CityUse::OfficeTower:
 				return impl_city_template_office(info);
-			case CityUse::ParcelDepot: return impl_city_template_parcel_depot(info);
+			case CityUse::ParcelDepot: return impl_city_template_parcel_depot(
+				info
+			);
 			case CityUse::Warehouse: return impl_city_template_warehouse(info);
 			case CityUse::Hotel: return impl_city_template_hotel(info);
-			case CityUse::CornerStore: return impl_city_template_corner_store(info);
+			case CityUse::CornerStore: return impl_city_template_corner_store(
+				info
+			);
 			case CityUse::Supermarket: return impl_city_template_supermarket(info);
 			case CityUse::StripMall: return impl_city_template_strip_mall(info);
 			case CityUse::Mall: return impl_city_template_mall(info);
@@ -881,11 +1074,15 @@ auto csim::city_template_build(CityTemplateInfo const & info) -> CityBuilding
 				return impl_city_template_venue(info);
 			case CityUse::Church: return impl_city_template_church(info);
 			case CityUse::Park: return impl_city_template_park(info);
-			case CityUse::SportsField: return impl_city_template_sports_field(info);
+			case CityUse::SportsField: return impl_city_template_sports_field(
+				info
+			);
 			case CityUse::Square: return impl_city_template_square(info);
 			case CityUse::ParkingLot: return impl_city_template_parking_lot(info);
 			case CityUse::Vacant: return impl_city_template_vacant(info);
-			case CityUse::ConstructionSite: return impl_city_template_construction(info);
+			case CityUse::ConstructionSite: return impl_city_template_construction(
+				info
+			);
 		}
 		return {};
 	};

@@ -94,7 +94,12 @@ static constexpr csim::Tile skImplCityWater {
 
 // returns the box from its corner and size
 [[nodiscard]]
-auto impl_city_box(i32 const x, i32 const y, i32 const w, i32 const h) -> i32bbox2;
+auto impl_city_box(
+	i32 const x,
+	i32 const y,
+	i32 const w,
+	i32 const h
+) -> i32bbox2;
 
 // lays the tile over the box, on the ground or on a floor
 auto impl_city_paint(
@@ -179,7 +184,11 @@ auto impl_city_stream(
 
 // returns a number from low to high, both included
 [[nodiscard]]
-auto impl_city_pick(csim::SampleStream & stream, i32 const low, i32 const high) -> i32;
+auto impl_city_pick(
+	csim::SampleStream & stream,
+	i32 const low,
+	i32 const high
+) -> i32;
 
 // paves the sidewalk in front of the stretch of the lot, for vehicles to turn
 //   in over
@@ -216,26 +225,66 @@ auto impl_city_hall(
 ) -> u32;
 
 // -- templates, by what they are for
-auto impl_city_template_house(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_farm(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_apartments(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_residential_tower(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_office(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_hotel(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_parcel_depot(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_warehouse(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_corner_store(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_supermarket(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_strip_mall(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_mall(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_venue(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_church(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_park(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_sports_field(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_square(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_parking_lot(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_vacant(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
-auto impl_city_template_construction(csim::CityTemplateInfo const & info) -> csim::CityBuilding;
+auto impl_city_template_house(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_farm(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_apartments(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_residential_tower(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_office(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_hotel(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_parcel_depot(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_warehouse(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_corner_store(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_supermarket(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_strip_mall(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_mall(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_venue(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_church(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_park(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_sports_field(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_square(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_parking_lot(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_vacant(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
+auto impl_city_template_construction(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
 
 // lays flats in a slab along the box, rooms both sides of a corridor on every
 //   floor above the ground, the stairs at its low end

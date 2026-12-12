@@ -69,7 +69,10 @@ auto impl_city_road_density(
 	i32 const before = road.band - skImplCityRoadSampleSide;
 	i32 const after = road.band + road.width + skImplCityRoadSampleSide;
 	auto const at = [&](i32 const across) {
-		i32v2 const tile = road.vertical ? i32v2 { across, along } : i32v2 { along, across };
+		i32v2 const tile = road.vertical ? i32v2 {
+			across,
+			along
+		} : i32v2 { along, across };
 		return csim::city_fields_density_at(fields, tile);
 	};
 	return std::max(at(before), at(after));
@@ -144,7 +147,9 @@ auto impl_city_road_lay(
 	// -- the developed stretch
 	std::optional<i32> low {};
 	i32 high = road.from;
-	for (i32 along = road.from; along <= road.to; along += skImplCityRoadSampleStep) {
+	for (
+		i32 along = road.from; along <= road.to; along += skImplCityRoadSampleStep
+	) {
 		u32 const density = impl_city_road_density(fields, road, along);
 		if (csim::city_zone_of_density(density) == csim::CityZone::Rural) {
 			continue;
@@ -214,7 +219,10 @@ auto impl_city_roads_join(std::vector<csim::CityRoad> & roads) -> void
 		// -- the roads it reaches, built where it meets them
 		i32 const low = road.band;
 		i32 const high = road.band + road.width - 1;
-		if (road.laidFrom == road.from && road.roadFrom != csim::skCityRoadSentinel) {
+		if (
+			road.laidFrom == road.from
+			&& road.roadFrom != csim::skCityRoadSentinel
+		) {
 			impl_city_road_cover(roads[road.roadFrom], low, high);
 		}
 		if (road.laidTo == road.to && road.roadTo != csim::skCityRoadSentinel) {
@@ -351,20 +359,11 @@ auto impl_city_near_junction(
 	csim::CityRoad const & road = roads[index];
 	i32 const margin = skImplCityCrosswalkSpacing / 4;
 	for (csim::CityRoad const & other : roads) {
-		if (!other.laid || other.vertical == road.vertical) { continue; }
-		bool const meets = (
+		bool const near = (
 			other.band - margin <= along
 			&& along <= other.band + other.width + margin
 		);
-		if (!meets) { continue; }
-		// -- crossing this road or ending at it
-		i32bbox2 const paving = other.paving;
-		i32 const reachLow = road.vertical ? paving.min.x : paving.min.y;
-		i32 const reachHigh = road.vertical ? paving.max.x : paving.max.y;
-		bool const touches = (
-			reachLow <= road.band + road.width && reachHigh >= road.band - 1
-		);
-		if (touches) { return true; }
+		if (near && csim::city_road_meets(road, other)) { return true; }
 	}
 	return false;
 }
@@ -486,25 +485,27 @@ auto impl_city_trees_plant(
 	for (usize index = 0u; index < roads.size(); ++index) {
 		csim::CityRoad const & road = roads[index];
 		if (road.roadClass != csim::CityRoadClass::Avenue) { continue; }
-		for (i32 along = road.from + 4; along <= road.to - 4; along += skImplCityTreeSpacing) {
+		i32 const first = road.from + 4;
+		i32 const last = road.to - 4;
+		for (i32 along = first; along <= last; along += skImplCityTreeSpacing) {
 			// -- away from crossings
 			bool clear = true;
 			for (csim::CityRoad const & other : roads) {
-				if (!other.laid || other.vertical == road.vertical) { continue; }
 				bool const near = (
 					along >= other.band - skImplCityTreeClear
 					&& along <= other.band + other.width + skImplCityTreeClear
 				);
-				i32 const reachLow = road.vertical ? other.paving.min.x : other.paving.min.y;
-				i32 const reachHigh = road.vertical ? other.paving.max.x : other.paving.max.y;
-				bool const touches = reachLow <= road.band + road.width && reachHigh >= road.band - 1;
-				if (near && touches) { clear = false; }
+				if (near && csim::city_road_meets(road, other)) { clear = false; }
 			}
 			if (!clear) { continue; }
 
 			// -- a row in from the outer edge of both sidewalks
-			for (i32 const across : { road.band + 1, road.band + road.width - 2 }) {
-				trees.emplace_back(road.vertical ? i32v2 { across, along } : i32v2 { along, across });
+			for (
+				i32 const across : { road.band + 1, road.band + road.width - 2 }
+			) {
+				trees.emplace_back(
+					road.vertical ? i32v2 { across, along } : i32v2 { along, across }
+				);
 			}
 		}
 	}
@@ -566,7 +567,10 @@ auto impl_city_rect_split(
 	i32 const low = vertical ? rect.land.min.x : rect.land.min.y;
 	i32 const length = vertical ? width : height;
 	i32 const street = csim::skCityStreetWidth;
-	i32 const first = i32_max(low + length * size.splitLow / 100, low + size.childMin);
+	i32 const first = i32_max(
+		low + length * size.splitLow / 100,
+		low + size.childMin
+	);
 	i32 const last = i32_min(
 		low + length * size.splitHigh / 100 - street,
 		low + length - size.childMin - street
@@ -703,6 +707,23 @@ auto csim::city_roads_create(
 	return result;
 }
 
+auto csim::city_road_meets(
+	CityRoad const & road,
+	CityRoad const & other
+) -> bool
+{
+	if (!other.laid || other.vertical == road.vertical) { return false; }
+	i32bbox2 const paving = other.paving;
+	i32 const low = road.vertical ? paving.min.x : paving.min.y;
+	i32 const high = road.vertical ? paving.max.x : paving.max.y;
+	return low <= road.band + road.width && high >= road.band - 1;
+}
+
+auto csim::city_side_across(CitySide const side) -> bool
+{
+	return side == CitySide::Up || side == CitySide::Down;
+}
+
 auto csim::city_block_frontage(
 	CityRoads const & roads,
 	CityBlock const & block,
@@ -716,7 +737,7 @@ auto csim::city_block_frontage(
 	if (!road.laid) { return std::nullopt; }
 
 	// -- where it runs past the block
-	bool const across = side == CitySide::Up || side == CitySide::Down;
+	bool const across = city_side_across(side);
 	i32 const low = across ? block.land.min.x : block.land.min.y;
 	i32 const high = across ? block.land.max.x : block.land.max.y;
 	i32 const from = i32_max(low, road.laidFrom);

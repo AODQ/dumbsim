@@ -152,10 +152,15 @@ auto impl_scenario_city_building_create(
 
 	// -- sites, and the areas of each
 	std::vector<csim::WorldSite> sites {};
-	std::vector<std::optional<csim::ZoneRegion>> firstAreas(building.sites.size());
+	std::vector<std::optional<csim::ZoneRegion>> firstAreas(
+		building.sites.size()
+	);
 	for (csim::CitySite const & site : building.sites) {
 		csim::WorldSite const created = csim::world_site_create(
-			csim::WorldSiteCreateInfo { .name = site.name.c_str(), .kind = site.kind }
+			csim::WorldSiteCreateInfo {
+				.name = site.name.c_str(),
+				.kind = site.kind,
+			}
 		);
 		csim::address_set(created, address);
 		data.sites.emplace_back(created);
@@ -170,7 +175,10 @@ auto impl_scenario_city_building_create(
 			}
 		);
 		data.regions.emplace_back(region);
-		csim::world_site_area_add(sites[area.site], { .region = region, .role = area.role });
+		csim::world_site_area_add(
+			sites[area.site],
+			{ .region = region, .role = area.role }
+		);
 		if (!firstAreas[area.site]) { firstAreas[area.site] = region; }
 	}
 
@@ -195,7 +203,9 @@ auto impl_scenario_city_building_create(
 		}
 	}
 	if (pitch && stands) {
-		csim::match_field_add(csim::MatchField { .pitch = *pitch, .stands = *stands });
+		csim::match_field_add(
+			csim::MatchField { .pitch = *pitch, .stands = *stands }
+		);
 	}
 
 	// -- what each site is for
@@ -211,14 +221,22 @@ auto impl_scenario_city_building_create(
 				break;
 			case csim::CitySitePurpose::Office: {
 				csim::Workplace const workplace = csim::workplace_create(
-					csim::WorkplaceCreateInfo { .name = site.name.c_str(), .site = sites[index] }
+					csim::WorkplaceCreateInfo {
+						.name = site.name.c_str(),
+						.site = sites[index],
+					}
 				);
 				data.workplaces.emplace_back(workplace);
 				if (building.use == csim::CityUse::Farm) { farm = workplace; }
 				break;
 			}
 			case csim::CitySitePurpose::Venue:
-				impl_scenario_venue_create(data, site.venue, *region, site.venueSize);
+				impl_scenario_venue_create(
+					data,
+					site.venue,
+					*region,
+					site.venueSize
+				);
 				break;
 			case csim::CitySitePurpose::Church:
 				csim::faith_church_add(site.faith, sites[index]);
@@ -254,7 +272,10 @@ auto impl_scenario_city_building_create(
 		};
 		residents.emplace_back(
 			ImplScenarioCityResidents {
-				.home = csim::zone_local_to_world(csim::zone_region_zone(home), middle),
+				.home = csim::zone_local_to_world(
+					csim::zone_region_zone(home),
+					middle
+				),
 				.first = first,
 				.end = data.characters.size(),
 				.farm = farm,
@@ -270,7 +291,9 @@ auto impl_scenario_city_transit_create(
 	csim::CityPlan const plan
 ) -> void
 {
-	srat::slice<csim::CityTransitLine const> const lines = csim::city_plan_transit(plan);
+	srat::slice<csim::CityTransitLine const> const lines = (
+		csim::city_plan_transit(plan)
+	);
 	if (lines.empty()) { return; }
 	csim::CommsChannel const channel = csim::comms_channel_create(
 		csim::CommsChannelCreateInfo { .name = "trams" }
@@ -321,7 +344,10 @@ auto impl_scenario_city_people_settle(
 	for (csim::MatchField const & field : fields) {
 		i32bbox2 const bounds = csim::zone_region_bounds(field.pitch);
 		pitches.emplace_back(
-			i32v2 { (bounds.min.x + bounds.max.x) / 2, (bounds.min.y + bounds.max.y) / 2 }
+			i32v2 {
+				(bounds.min.x + bounds.max.x) / 2,
+				(bounds.min.y + bounds.max.y) / 2
+			}
 		);
 	}
 	for (ImplScenarioCityResidents const & home : residents) {
@@ -341,7 +367,9 @@ auto impl_scenario_city_people_settle(
 	}
 	for (usize index = 0u; index < fields.size(); ++index) {
 		u32 const teams = 2u * (
-			1u + static_cast<u32>(locals[index].size()) / skImplScenarioPeoplePerTeams
+			1u + static_cast<u32>(
+				locals[index].size()
+			) / skImplScenarioPeoplePerTeams
 		);
 		if (locals[index].size() < teams * csim::skTeamPlayers * 2u) { continue; }
 		impl_scenario_teams_create(
@@ -357,18 +385,27 @@ auto impl_scenario_city_people_settle(
 	// -- work, for everyone without it
 	std::vector<i32v2> places {};
 	for (csim::Workplace const workplace : offices) {
-		csim::WorldSiteArea const & area = csim::world_site_areas(csim::workplace_site(workplace))[0];
+		csim::WorldSiteArea const & area = csim::world_site_areas(
+			csim::workplace_site(workplace)
+		)[0];
 		i32bbox2 const bounds = csim::zone_region_bounds(area.region);
 		i32v2 const middle {
 			(bounds.min.x + bounds.max.x) / 2,
 			(bounds.min.y + bounds.max.y) / 2,
 		};
-		places.emplace_back(csim::zone_local_to_world(csim::zone_region_zone(area.region), middle));
+		places.emplace_back(
+			csim::zone_local_to_world(csim::zone_region_zone(area.region), middle)
+		);
 	}
 	for (ImplScenarioCityResidents const & home : residents) {
 		std::vector<csim::Workplace> nearby {};
 		for (usize index = 0u; index < offices.size(); ++index) {
-			if (csim::city_distance(home.home, places[index]) <= skImplScenarioCityCommute) {
+			if (
+				csim::city_distance(
+					home.home,
+					places[index]
+				) <= skImplScenarioCityCommute
+			) {
 				nearby.emplace_back(offices[index]);
 			}
 		}
@@ -384,7 +421,9 @@ auto impl_scenario_city_people_settle(
 			);
 			bool const commutes = stream.nextChance(skImplScenarioCommuteChance);
 			std::vector<csim::Workplace> const farmWork = (
-				home.farm ? std::vector<csim::Workplace> { *home.farm } : std::vector<csim::Workplace> {}
+				home.farm ? std::vector<csim::Workplace> {
+					*home.farm
+				} : std::vector<csim::Workplace> {}
 			);
 			std::vector<csim::Workplace> const & choice = (
 				home.farm ? farmWork : commutes ? offices : nearby
