@@ -239,16 +239,30 @@ auto csim::path_scratch_destroy(PathScratch const scratch) -> void
 auto csim::path_scratch_worker(u32 const worker) -> PathScratch
 {
 	SRAT_ASSERT(worker < skPathScratchWorkerMax);
-	// -- create every worker's path scratch
-	using Scratches = srat::array<PathScratch, skPathScratchWorkerMax>;
-	static Scratches const sScratches = InlineExpr {
-		Scratches scratches {};
-		for (PathScratch & scratch : scratches) {
-			scratch = path_scratch_create();
+	// -- every worker's path scratch, made once and freed at exit, before the
+	//   pool they come from, which was made first
+	struct Scratches {
+		srat::array<PathScratch, skPathScratchWorkerMax> scratches {};
+
+		Scratches()
+		{
+			for (PathScratch & scratch : scratches) {
+				scratch = path_scratch_create();
+			}
 		}
-		return scratches;
+
+		~Scratches()
+		{
+			for (PathScratch const scratch : scratches) {
+				path_scratch_destroy(scratch);
+			}
+		}
+
+		Scratches(Scratches const &) = delete;
+		auto operator=(Scratches const &) -> Scratches & = delete;
 	};
-	return sScratches[worker];
+	static Scratches const sScratches {};
+	return sScratches.scratches[worker];
 }
 
 // -----------------------------------------------------------------------------

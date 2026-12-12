@@ -78,6 +78,12 @@ target_compile_options(
 	PUBLIC
 	-mavx2 -mfma
 )
+# srat's own checks, SRAT_ASSERT among them, only in debug builds
+target_compile_definitions(
+	srat
+	PUBLIC
+	SRAT_DEBUG_IMPL=$<IF:$<CONFIG:Debug>,1,0>
+)
 
 # ------------------------------------------------------------------------------
 # -- crime-sim logic, decisions made only through the interface in logic/api

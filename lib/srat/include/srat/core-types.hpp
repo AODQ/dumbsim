@@ -63,8 +63,8 @@ struct ColorRgba8 {
 		std::abort(); \
 	} \
 }
-// #if SRAT_DEBUG()
+#if SRAT_DEBUG()
 #define SRAT_ASSERT(expr) SRAT_ASSERT_ALWAYS(expr)
-// #else
-// #define SRAT_ASSERT(expr)
-// #endif
+#else
+#define SRAT_ASSERT(expr)
+#endif

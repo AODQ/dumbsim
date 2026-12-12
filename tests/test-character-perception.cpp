@@ -57,11 +57,16 @@ auto test_spawn(
 static
 auto test_perceive(entt::registry & registry) -> void
 {
-	static csim::Executor const sExecutor = (
-		csim::executor_create(
+	// made once, and destroyed at exit before the pool it comes from
+	struct Owned {
+		csim::Executor executor = csim::executor_create(
 			csim::ExecutorCreateInfo { .workerCount = 4u, .minChunkSize = 1u }
-		)
-	);
+		);
+
+		~Owned() { csim::executor_destroy(executor); }
+	};
+	static Owned const sOwned {};
+	csim::Executor const sExecutor = sOwned.executor;
 	csim::characters_perceive(
 		csim::CharactersPerceiveInfo {
 			.registry = registry,

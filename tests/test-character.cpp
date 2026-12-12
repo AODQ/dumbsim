@@ -76,11 +76,16 @@ auto test_character_walk_x(
 static
 auto test_tick(entt::registry & registry) -> void
 {
-	static csim::Executor const sExecutor = (
-		csim::executor_create(
+	// made once, and destroyed at exit before the pool it comes from
+	struct Owned {
+		csim::Executor executor = csim::executor_create(
 			csim::ExecutorCreateInfo { .workerCount = 1u, .minChunkSize = 1u }
-		)
-	);
+		);
+
+		~Owned() { csim::executor_destroy(executor); }
+	};
+	static Owned const sOwned {};
+	csim::Executor const sExecutor = sOwned.executor;
 	csim::characters_move_intent(registry, sExecutor);
 	csim::characters_move_resolve(
 		csim::CharactersMoveResolveInfo {
