@@ -127,6 +127,7 @@ auto impl_city_name(
 		case csim::CityUse::ConstructionSite: return "building site";
 		case csim::CityUse::House: return "house";
 		case csim::CityUse::Church: return "church";
+		case csim::CityUse::PoliceStation: return "police station";
 	}
 	return "lot";
 }
@@ -617,6 +618,21 @@ auto csim::city_program_assign(
 			1u
 		);
 	}
+
+	// -- the one police station, close to the middle on a main road
+	impl_city_want_many(
+		program,
+		ImplCityWant {
+			.use = CityUse::PoliceStation,
+			.zones = core | urban | commercial,
+			.spacing = 0,
+			.block = false,
+			.towardsCenter = 3,
+			.cornerBonus = false,
+			.avenueBonus = true,
+		},
+		1u
+	);
 
 	// -- a church of every faith in every part of town
 	u32 const parishes = std::max(1u, people / 1800u);

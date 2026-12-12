@@ -90,6 +90,7 @@ auto impl_city_lab_use_color(csim::CityUse const use) -> ImU32
 		case CityUse::Restaurant:
 		case CityUse::GamesHall:
 			return IM_COL32(240, 120, 40, 255);
+		case CityUse::PoliceStation: return IM_COL32(40, 90, 255, 255);
 		case CityUse::Church: return IM_COL32(250, 250, 210, 255);
 		case CityUse::Park:
 		case CityUse::SportsField:

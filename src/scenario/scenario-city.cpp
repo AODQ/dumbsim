@@ -185,6 +185,8 @@ auto impl_scenario_city_building_create(
 	// -- open ground for matches and strolls
 	std::optional<csim::ZoneRegion> pitch {};
 	std::optional<csim::ZoneRegion> stands {};
+	std::optional<csim::ZoneRegion> cell {};
+	std::optional<csim::ZoneRegion> release {};
 	for (csim::CityRegion const & planned : building.regions) {
 		csim::ZoneRegion const region = csim::zone_region_create(
 			csim::ZoneRegionCreateInfo {
@@ -197,6 +199,8 @@ auto impl_scenario_city_building_create(
 		switch (planned.purpose) {
 			case csim::CityRegionPurpose::Pitch: pitch = region; break;
 			case csim::CityRegionPurpose::Stands: stands = region; break;
+			case csim::CityRegionPurpose::Cell: cell = region; break;
+			case csim::CityRegionPurpose::Release: release = region; break;
 			case csim::CityRegionPurpose::Stroll:
 				data.strollSpots.emplace_back(region);
 				break;
@@ -246,6 +250,16 @@ auto impl_scenario_city_building_create(
 				break;
 			case csim::CitySitePurpose::ParcelDepot:
 				data.parcelDepots.emplace_back(sites[index]);
+				break;
+			case csim::CitySitePurpose::Police:
+				// -- staffed with the town's other services
+				if (data.police || !cell || !release) { break; }
+				data.police = ImplScenarioPolice {
+					.site = sites[index],
+					.desks = *region,
+					.cell = *cell,
+					.release = *release,
+				};
 				break;
 			case csim::CitySitePurpose::Store:
 			case csim::CitySitePurpose::Place:

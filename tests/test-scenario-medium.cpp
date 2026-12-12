@@ -7,6 +7,7 @@
 #include <sim/path.hpp>
 #include <sim/transit.hpp>
 #include <sim/match.hpp>
+#include <sim/police.hpp>
 #include <sim/venue.hpp>
 #include <sim/workplace.hpp>
 #include <sim/world-site.hpp>
@@ -200,6 +201,42 @@ auto test_flood(
 		}
 	}
 	return reached;
+}
+
+TEST_CASE(
+	"scenario city [a police station with officers, its steps walkable]"
+) {
+	// arrange
+	TestMedium town;
+	test_medium_create(town, csim::ScenarioKind::City);
+
+	// check
+	csim::PoliceStationCreateInfo const * const station = csim::police_station();
+	REQUIRE(station);
+	CHECK(csim::police_pairs().size() == 4u);
+	std::unordered_map<u64, std::vector<bool>> const reached = test_flood(
+		test_free_tile(station->release)
+	);
+	csim::Zone const zone = csim::zone_region_zone(station->desks);
+	REQUIRE(reached.contains(zone.id));
+	i32bbox2 const desks = csim::zone_region_bounds(station->desks);
+	i32bbox2 const cell = csim::zone_region_bounds(station->cell);
+	u32v2 const dim = csim::zone_dim(zone);
+	auto const walked = [&](i32v2 const at) {
+		usize const index = (
+			static_cast<usize>(at.y) * dim.x + static_cast<usize>(at.x)
+		);
+		return reached.at(zone.id)[index];
+	};
+	CHECK(walked(test_free_tile(station->desks).position));
+	CHECK_FALSE(walked(cell.min));
+	bool const apart = (
+		desks.max.x < cell.min.x || cell.max.x < desks.min.x
+		|| desks.max.y < cell.min.y || cell.max.y < desks.min.y
+	);
+	CHECK(apart);
+
+	test_medium_destroy(town);
 }
 
 TEST_CASE(

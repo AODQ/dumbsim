@@ -118,6 +118,96 @@ auto impl_city_template_venue(
 }
 
 // -----------------------------------------------------------------------------
+// -- police
+// -----------------------------------------------------------------------------
+
+auto impl_city_template_police_station(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding
+{
+	csim::CityBuilding building {};
+	i32 const ground = csim::skCityFloorGround;
+	i32v2 const frame = csim::city_lot_frame(*info.lot);
+
+	// -- paved, the station set back behind its steps
+	impl_city_paint(
+		building,
+		ground,
+		impl_city_box(0, 0, frame.x, frame.y),
+		skImplCityConcrete
+	);
+	i32 const width = i32_min(frame.x - 2, 18);
+	i32 const depth = i32_min(frame.y - 4, 14);
+	i32 const left = (frame.x - width) / 2;
+	i32 const top = 3;
+	i32bbox2 const hall = impl_city_box(left, top, width, depth);
+	i32 const doorX = (hall.min.x + hall.max.x) / 2;
+	srat::array<i32v2, 2> const doors {{
+		{ doorX, hall.min.y },
+		{ doorX + 1, hall.min.y },
+	}};
+	impl_city_walls(building, ground, hall, { doors.ptr(), doors.size() });
+	for (i32 const side : { -3, 4 }) {
+		impl_city_dot(
+			building,
+			ground,
+			{ doorX + side, hall.min.y },
+			skImplCityWindow
+		);
+	}
+
+	// -- a cell walled off in the far corner, with no way in
+	i32bbox2 const cell {
+		{ hall.max.x - 4, hall.max.y - 4 },
+		hall.max,
+	};
+	impl_city_walls(building, ground, cell, {});
+	building.regions.emplace_back(
+		csim::CityRegion {
+			.bounds = { cell.min + i32v2 { 1, 1 }, cell.max - i32v2 { 1, 1 } },
+			.name = info.name + " cell",
+			.purpose = csim::CityRegionPurpose::Cell,
+		}
+	);
+
+	// -- the steps out front, where anyone let go is put
+	building.regions.emplace_back(
+		csim::CityRegion {
+			.bounds = { { doorX, top - 2 }, { doorX + 1, top - 1 } },
+			.name = info.name + " steps",
+			.purpose = csim::CityRegionPurpose::Release,
+		}
+	);
+
+	// -- the desks, away from the cell
+	u32 const site = impl_city_site(
+		building,
+		impl_city_site_place(
+			info.name,
+			csim::WorldSiteKind::Workplace,
+			csim::CitySitePurpose::Police
+		)
+	);
+	impl_city_area(
+		building,
+		ground,
+		{ hall.min + i32v2 { 1, 1 }, { hall.max.x - 5, hall.max.y - 1 } },
+		info.name + " desks",
+		csim::WorldSiteAreaRole::Desks,
+		site
+	);
+	for (i32 y = hall.min.y + 3; y < hall.max.y - 1; y += 3) {
+		impl_city_paint(
+			building,
+			ground,
+			{ { hall.min.x + 2, y }, { hall.min.x + 3, y } },
+			skImplCityFurniture
+		);
+	}
+	return building;
+}
+
+// -----------------------------------------------------------------------------
 // -- churches
 // -----------------------------------------------------------------------------
 

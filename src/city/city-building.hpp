@@ -50,6 +50,7 @@ namespace csim
 		GamesHall,
 
 		// -- everyone's
+		PoliceStation,
 		Church,
 		Park,
 		SportsField,
@@ -97,6 +98,8 @@ namespace csim
 		Venue,
 		Church,
 		ParcelDepot,
+		// where officers work from, opened once the town is staffed
+		Police,
 		// somewhere to be, with nothing else to it
 		Place,
 	};
@@ -138,6 +141,10 @@ namespace csim
 		Stands,
 		// a nice spot to stroll to
 		Stroll,
+		// a locked room at the police station nobody walks in or out of
+		Cell,
+		// where anyone let out of a cell is put, outside
+		Release,
 	};
 
 	struct CityRegion {

@@ -1072,6 +1072,8 @@ auto csim::city_template_build(CityTemplateInfo const & info) -> CityBuilding
 			case CityUse::Restaurant:
 			case CityUse::GamesHall:
 				return impl_city_template_venue(info);
+			case CityUse::PoliceStation:
+				return impl_city_template_police_station(info);
 			case CityUse::Church: return impl_city_template_church(info);
 			case CityUse::Park: return impl_city_template_park(info);
 			case CityUse::SportsField: return impl_city_template_sports_field(
@@ -1113,6 +1115,7 @@ auto csim::city_template_frame_min(CityUse const use) -> i32v2
 		case CityUse::Cafe: return { 12, 14 };
 		case CityUse::Restaurant: return { 16, 16 };
 		case CityUse::GamesHall: return { 22, 18 };
+		case CityUse::PoliceStation: return { 20, 18 };
 		case CityUse::Church: return { 22, 18 };
 		case CityUse::Park: return { 24, 20 };
 		case CityUse::SportsField: return { 40, 34 };
