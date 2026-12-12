@@ -1,6 +1,7 @@
 #pragma once
 
 #include <sim/calendar.hpp>
+#include <sim/comms.hpp>
 #include <sim/path.hpp>
 #include <sim/vehicle.hpp>
 #include <sim/workplace.hpp>
@@ -83,6 +84,8 @@ namespace csim
 		// where vans come out onto the street, and go back in
 		DeliveryStop garage;
 		u32 vans;
+		// where orders are posted to it, a zero id for none
+		CommsChannel orders {};
 	};
 
 	// creates it with every van inside
@@ -177,6 +180,9 @@ namespace csim
 		DeliveryDepot const depot,
 		DeliveryOrder const & order
 	) -> void;
+
+	// places every order posted to the depot's channel since it last looked
+	auto delivery_orders_receive(DeliveryDepot const depot) -> void;
 
 	// puts orders taken out back, to go out first next time
 	auto delivery_orders_return(

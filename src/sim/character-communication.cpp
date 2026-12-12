@@ -11,6 +11,7 @@
 #include <sim/character-personality.hpp>
 #include <sim/character.hpp>
 #include <sim/sampler.hpp>
+#include <sim/speech.hpp>
 #include <sim/venue.hpp>
 
 #include <srat/core-array.hpp>
@@ -137,25 +138,26 @@ auto impl_communication_react_make_way(
 	}
 }
 
-// accepts an invitation that fits the agenda, declines otherwise
+// accepts an invitation that fits the agenda, declines otherwise, and returns
+//   the answer to write back
 static
 auto impl_communication_react_invitation(
 	csim::CharacterCommunicationReactInfo const & reactInfo
-) -> void
+) -> std::optional<csim::CharacterCommunicationReply>
 {
 	// -- only someone else's plan that hasn't started yet
 	if (reactInfo.medium != csim::CharacterCommunicationMedium::Channel) {
-		return;
+		return std::nullopt;
 	}
-	if (reactInfo.sender == reactInfo.character) { return; }
+	if (reactInfo.sender == reactInfo.character) { return std::nullopt; }
 	csim::CommunicationPlan const plan = reactInfo.content.plan;
-	if (plan.start <= reactInfo.timestamp) { return; }
+	if (plan.start <= reactInfo.timestamp) { return std::nullopt; }
 	auto * const agenda = (
 		reactInfo.registry.try_get<csim::CharacterComponentAgenda>(
 			reactInfo.character
 		)
 	);
-	if (!agenda) { return; }
+	if (!agenda) { return std::nullopt; }
 
 	// -- decide
 	csim::SampleStream stream = csim::SampleStream::create(
@@ -196,25 +198,17 @@ auto impl_communication_react_invitation(
 	}
 
 	// -- reply in the same channel
-	csim::comms_post(
-		csim::CommsPostInfo {
-			.channel = reactInfo.channel,
-			.message = csim::CommsMessage {
-				.content = {
-					.kind = (
-						accept
-						? csim::CommunicationKind::Accept
-						: csim::CommunicationKind::Decline
-					),
-					.plan = plan,
-				},
-				.sender = reactInfo.character,
-				.timestamp = reactInfo.timestamp,
-				.replyTo = reactInfo.message,
-			},
-			.worker = reactInfo.worker,
-		}
-	);
+	return csim::CharacterCommunicationReply {
+		.content = {
+			.kind = (
+				accept
+				? csim::CommunicationKind::Accept
+				: csim::CommunicationKind::Decline
+			),
+			.plan = plan,
+		},
+		.replyTo = reactInfo.message,
+	};
 }
 
 // takes note of the hours a building posted, in place of older ones
@@ -242,37 +236,68 @@ auto impl_communication_react_hours(
 // how much a message from a contact counts as talking with them
 static constexpr i32 skImplCommunicationDirectBanter = 2;
 
-// takes a message from a contact as some time spent with them
+// chance of texting back a contact's message, and a message that was itself
+//   texting back, which keeps a back and forth from going on for ever
+static constexpr f32 skImplCommunicationTextBackChance = 0.5f;
+static constexpr f32 skImplCommunicationTextBackReplyChance = 0.25f;
+
+// takes a message from a contact as some time spent with them, and now and
+//   then texts back
 static
 auto impl_communication_react_direct(
 	csim::CharacterCommunicationReactInfo const & reactInfo
-) -> void
+) -> std::optional<csim::CharacterCommunicationReply>
 {
 	if (reactInfo.medium != csim::CharacterCommunicationMedium::Channel) {
-		return;
+		return std::nullopt;
 	}
 	bool const direct = csim::character_contacts_direct(
 		reactInfo.registry,
 		reactInfo.character,
 		reactInfo.channel
 	);
-	if (!direct) { return; }
+	if (!direct) { return std::nullopt; }
 	auto * const memory = (
 		reactInfo.registry.try_get<csim::CharacterComponentMemory>(
 			reactInfo.character
 		)
 	);
-	if (!memory) { return; }
+	if (!memory) { return std::nullopt; }
 	std::optional<csim::MemoryPersona> const persona = (
 		memory->personas().believedPersona(reactInfo.sender)
 	);
-	if (!persona) { return; }
+	if (!persona) { return std::nullopt; }
 	memory->recordExchange(*persona, reactInfo.timestamp);
 	memory->banter(
 		*persona,
 		skImplCommunicationDirectBanter,
 		reactInfo.timestamp
 	);
+
+	// -- text back, less readily to an answer
+	csim::CommsMessage const & message = (
+		csim::comms_channel_messages(reactInfo.channel)[reactInfo.message]
+	);
+	bool const answer = message.replyTo != csim::skCommsMessageSentinel;
+	csim::SampleStream stream = csim::SampleStream::create(
+		csim::SampleStreamCreateInfo {
+			.worldSeed = reactInfo.worldSeed,
+			.time = reactInfo.timestamp.tick,
+			.entity = entt::to_integral(reactInfo.character),
+			// a roll of its own for each message
+			.tag = csim::hash_tag("text-back") + reactInfo.message,
+		}
+	);
+	f32 const chance = (
+		answer
+		? skImplCommunicationTextBackReplyChance
+		: skImplCommunicationTextBackChance
+	);
+	if (!stream.nextChance(chance)) { return std::nullopt; }
+	return csim::CharacterCommunicationReply {
+		.content = { .kind = csim::CommunicationKind::SmallTalk, .plan = {} },
+		.replyTo = reactInfo.message,
+	};
 }
 
 // -----------------------------------------------------------------------------
@@ -281,21 +306,19 @@ auto impl_communication_react_direct(
 
 auto csim::character_communication_react(
 	CharacterCommunicationReactInfo const & reactInfo
-) -> void
+) -> std::optional<CharacterCommunicationReply>
 {
 	switch (reactInfo.content.kind) {
 		case CommunicationKind::MakeWay:
 			impl_communication_react_make_way(reactInfo);
-			return;
+			return std::nullopt;
 		case CommunicationKind::Invitation:
-			impl_communication_react_invitation(reactInfo);
-			return;
+			return impl_communication_react_invitation(reactInfo);
 		case CommunicationKind::Hours:
 			impl_communication_react_hours(reactInfo);
-			return;
+			return std::nullopt;
 		case CommunicationKind::SmallTalk:
-			impl_communication_react_direct(reactInfo);
-			return;
+			return impl_communication_react_direct(reactInfo);
 		// -- no reaction yet
 		case CommunicationKind::Greet:
 		case CommunicationKind::Gossip:
@@ -327,11 +350,13 @@ auto csim::character_communication_react(
 		case CommunicationKind::Accept:
 		case CommunicationKind::Decline:
 		case CommunicationKind::Offer:
+		case CommunicationKind::Order:
 		case CommunicationKind::Announcement:
 		case CommunicationKind::Response:
 		case CommunicationKind::TransitLap:
-			return;
+			return std::nullopt;
 	}
+	return std::nullopt;
 }
 
 // -----------------------------------------------------------------------------
@@ -350,26 +375,137 @@ static constexpr u32 skImplCommsCheckIntervalMax = (
 	)
 );
 
-// reads and reacts to every unread message in the character's channels
+// how many times more seldom someone at work checks its channels
+static constexpr u32 skImplCommsWorkingScale = 3u;
+
+// how much being interrupted on the phone puts someone out, in percent of
+//   happiness, and how irritated it gets with whoever did it
+static constexpr i32 skImplPhoneInterruptMood = -5;
+static constexpr i32 skImplPhoneInterruptIrritation = 15;
+
+// how long someone who interrupted has to become known to be held against
+static constexpr csim::CalendarDuration skImplPhoneInterrupterTime { 4u };
+
+// returns how long the step takes
 static
-auto impl_comms_read_channels(
-	csim::CharactersCommsReadInfo const & readInfo,
+auto impl_phone_step_time(
+	csim::CharacterPhoneStep const & step
+) -> csim::CalendarDuration
+{
+	return (
+		step.kind == csim::CharacterPhoneStepKind::Read
+		? csim::skCharacterPhoneReadTime
+		: csim::skCharacterPhoneWriteTime
+	);
+}
+
+// returns true if the character is asleep or passed out
+static
+auto impl_phone_unconscious(
+	entt::registry const & registry,
+	entt::entity const character
+) -> bool
+{
+	auto const * const activity = (
+		registry.try_get<csim::CharacterComponentActivity>(character)
+	);
+	return activity && csim::character_activity_unconscious(activity->kind);
+}
+
+// returns true if the character is taking part in a conversation
+static
+auto impl_phone_talking(
+	entt::registry const & registry,
+	entt::entity const character
+) -> bool
+{
+	auto const * const conversation = (
+		registry.try_get<csim::CharacterComponentConversation>(character)
+	);
+	return conversation && conversation->conversation.id != 0u;
+}
+
+// returns whoever greeted the character last tick, or null
+static
+auto impl_phone_greeter(
 	entt::entity const character,
-	u32 const worker
+	csim::CalendarTimestamp const timestamp
+) -> entt::entity
+{
+	if (timestamp.tick == 0u) { return entt::null; }
+	csim::CalendarTimestamp const previous = (
+		timestamp - csim::CalendarDuration { 1u }
+	);
+	for (csim::SpeechAction const & action : csim::speech_log_at(previous)) {
+		bool const greets = (
+			action.content.kind == csim::CommunicationKind::Greet
+			&& action.addressee == character
+			&& action.speaker != character
+		);
+		if (greets) { return action.speaker; }
+	}
+	return entt::null;
+}
+
+// queues a read of every channel holding something unread from someone else,
+//   that isn't queued yet
+static
+auto impl_phone_queue_reads(
+	csim::CharacterComponentComms & comms,
+	entt::entity const character
 ) -> void
 {
 	for (csim::CommsChannel const channel : csim::comms_channels()) {
 		if (!csim::comms_channel_member_contains(channel, character)) {
 			continue;
 		}
-		csim::CommsMessage const * const base = (
-			csim::comms_channel_messages(channel).ptr()
+		bool const queued = std::ranges::any_of(
+			comms.steps,
+			[channel](csim::CharacterPhoneStep const & step) {
+				return (
+					step.kind == csim::CharacterPhoneStepKind::Read
+					&& step.channel.id == channel.id
+				);
+			}
 		);
-		srat::slice<csim::CommsMessage const> const unread = (
-			csim::comms_channel_read(channel, character)
+		if (queued) { continue; }
+		bool const unread = std::ranges::any_of(
+			csim::comms_channel_unread(channel, character),
+			[character](csim::CommsMessage const & message) {
+				return message.sender != character;
+			}
 		);
-		for (csim::CommsMessage const & message : unread) {
-			if (message.sender == character) { continue; }
+		if (!unread) { continue; }
+		comms.steps.emplace_back(
+			csim::CharacterPhoneStep {
+				.kind = csim::CharacterPhoneStepKind::Read,
+				.channel = channel,
+				.content = {},
+				.replyTo = csim::skCommsMessageSentinel,
+			}
+		);
+	}
+}
+
+// reads and reacts to every unread message in the channel, queuing replies
+static
+auto impl_phone_read(
+	csim::CharactersCommsReadInfo const & readInfo,
+	entt::entity const character,
+	csim::CharacterComponentComms & comms,
+	csim::CommsChannel const channel,
+	u32 const worker
+) -> void
+{
+	csim::CommsMessage const * const base = (
+		csim::comms_channel_messages(channel).ptr()
+	);
+	srat::slice<csim::CommsMessage const> const unread = (
+		csim::comms_channel_read(channel, character)
+	);
+	for (csim::CommsMessage const & message : unread) {
+		if (message.sender == character) { continue; }
+		std::optional<csim::CharacterCommunicationReply> const reply = (
 			csim::character_communication_react(
 				csim::CharacterCommunicationReactInfo {
 					.registry = readInfo.registry,
@@ -379,14 +515,388 @@ auto impl_comms_read_channels(
 					.medium = csim::CharacterCommunicationMedium::Channel,
 					.senderPosition = {},
 					.channel = channel,
-					.message = static_cast<csim::CommsMessageIndex>(&message - base),
+					.message = (
+						static_cast<csim::CommsMessageIndex>(&message - base)
+					),
 					.timestamp = readInfo.timestamp,
 					.worldSeed = readInfo.worldSeed,
 					.worker = worker,
 				}
-			);
-		}
+			)
+		);
+		if (!reply) { continue; }
+		comms.steps.emplace_back(
+			csim::CharacterPhoneStep {
+				.kind = csim::CharacterPhoneStepKind::Write,
+				.channel = channel,
+				.content = reply->content,
+				.replyTo = reply->replyTo,
+			}
+		);
 	}
+}
+
+// moves the step under way on by a tick, and returns how it turned out
+static
+auto impl_phone_step_advance(
+	csim::CharactersCommsReadInfo const & readInfo,
+	entt::entity const character,
+	csim::CharacterComponentComms & comms,
+	u32 const worker
+) -> csim::CharacterPhoneOutcome
+{
+	entt::registry & registry = readInfo.registry;
+	csim::CalendarTimestamp const now = readInfo.timestamp;
+
+	// -- whatever ends the session
+	if (impl_phone_unconscious(registry, character)) {
+		return csim::CharacterPhoneOutcome::Unconscious;
+	}
+	bool const interrupted = (
+		impl_phone_talking(registry, character)
+		|| impl_phone_greeter(character, now) != entt::null
+	);
+	if (interrupted) { return csim::CharacterPhoneOutcome::Interrupted; }
+	if (now >= comms.sessionEnd) {
+		return csim::CharacterPhoneOutcome::TimedOut;
+	}
+
+	// -- the step under way, once it is done
+	if (now < comms.stepDone) { return csim::CharacterPhoneOutcome::Pending; }
+	csim::CharacterPhoneStep const step = comms.steps.front();
+	if (!csim::comms_channel_valid(step.channel)) {
+		return csim::CharacterPhoneOutcome::ChannelGone;
+	}
+	// -- anyone may write to an open channel
+	bool const allowed = (
+		csim::comms_channel_member_contains(step.channel, character)
+		|| (
+			step.kind == csim::CharacterPhoneStepKind::Write
+			&& csim::comms_channel_open(step.channel)
+		)
+	);
+	if (!allowed) { return csim::CharacterPhoneOutcome::NotMember; }
+	switch (step.kind) {
+		case csim::CharacterPhoneStepKind::Read:
+			impl_phone_read(readInfo, character, comms, step.channel, worker);
+			break;
+		case csim::CharacterPhoneStepKind::Write:
+			csim::comms_post(
+				csim::CommsPostInfo {
+					.channel = step.channel,
+					.message = csim::CommsMessage {
+						.content = step.content,
+						.sender = character,
+						.timestamp = now,
+						.replyTo = step.replyTo,
+					},
+					.worker = worker,
+				}
+			);
+			break;
+	}
+	return csim::CharacterPhoneOutcome::Done;
+}
+
+// puts the character out with whoever interrupted it, once it knows them
+static
+auto impl_phone_hold_interrupter(
+	csim::CharactersCommsReadInfo const & readInfo,
+	entt::entity const character,
+	csim::CharacterComponentComms & comms
+) -> void
+{
+	if (comms.interrupter == entt::null) { return; }
+	auto * const memory = (
+		readInfo.registry.try_get<csim::CharacterComponentMemory>(character)
+	);
+	std::optional<csim::MemoryPersona> const persona = (
+		memory
+		? memory->personas().believedPersona(comms.interrupter)
+		: std::nullopt
+	);
+	if (persona) {
+		memory->irritate(
+			*persona,
+			skImplPhoneInterruptIrritation,
+			csim::MemoryAction::Interruption,
+			readInfo.timestamp
+		);
+		comms.interrupter = entt::null;
+		return;
+	}
+
+	// -- or forget about it
+	bool const late = (
+		readInfo.timestamp >= comms.interruptedAt + skImplPhoneInterrupterTime
+	);
+	if (late) { comms.interrupter = entt::null; }
+}
+
+// schedules the next check of the character's channels
+static
+auto impl_phone_next_check(
+	csim::CharactersCommsReadInfo const & readInfo,
+	entt::entity const character,
+	csim::CharacterComponentComms & comms
+) -> void
+{
+	csim::SampleStream stream = csim::SampleStream::create(
+		csim::SampleStreamCreateInfo {
+			.worldSeed = readInfo.worldSeed,
+			.time = readInfo.timestamp.tick,
+			.entity = entt::to_integral(character),
+			.tag = csim::hash_tag("comms-check"),
+		}
+	);
+	u32 const interval = (
+		stream.nextU32Range(
+			skImplCommsCheckIntervalMin,
+			skImplCommsCheckIntervalMax + 1u
+		)
+	);
+
+	// -- much less often at work
+	auto const * const activity = (
+		readInfo.registry.try_get<csim::CharacterComponentActivity>(character)
+	);
+	bool const working = (
+		activity && activity->kind == csim::CharacterActivityKind::Working
+	);
+	u32 const scale = working ? skImplCommsWorkingScale : 1u;
+	comms.nextCheck = (
+		readInfo.timestamp + csim::CalendarDuration { interval * scale }
+	);
+}
+
+// moves the messages other systems asked for onto the phone
+static
+auto impl_phone_take_outbox(csim::CharacterComponentComms & comms) -> void
+{
+	comms.steps.insert(
+		comms.steps.end(),
+		comms.outbox.begin(),
+		comms.outbox.end()
+	);
+	comms.outbox.clear();
+}
+
+// takes the phone out to read what is unread and write what it wants to, if
+//   there is any of either
+static
+auto impl_phone_start(
+	csim::CharactersCommsReadInfo const & readInfo,
+	entt::entity const character,
+	csim::CharacterComponentComms & comms
+) -> void
+{
+	entt::registry & registry = readInfo.registry;
+	csim::CalendarTimestamp const now = readInfo.timestamp;
+
+	// -- not while asleep, talking or robbing
+	if (impl_phone_unconscious(registry, character)) { return; }
+	if (impl_phone_talking(registry, character)) { return; }
+	auto const * const activity = (
+		registry.try_get<csim::CharacterComponentActivity>(character)
+	);
+	bool const robbing = (
+		activity && activity->kind == csim::CharacterActivityKind::Robbing
+	);
+	if (robbing) { return; }
+
+	// -- write what it was asked to first, then read anything unread
+	impl_phone_take_outbox(comms);
+	impl_phone_queue_reads(comms, character);
+
+	// -- and message a contact now and then, or invite one out
+	std::optional<csim::CharacterContact> const contact = (
+		csim::character_contact_chat_pick(
+			registry,
+			character,
+			now,
+			readInfo.worldSeed
+		)
+	);
+	std::optional<csim::CharacterContactInvite> const invite = (
+		contact
+		? std::nullopt
+		: csim::character_contact_invite_pick(
+			registry,
+			character,
+			now,
+			readInfo.worldSeed
+		)
+	);
+	if (invite) {
+		comms.steps.emplace_back(
+			csim::CharacterPhoneStep {
+				.kind = csim::CharacterPhoneStepKind::Write,
+				.channel = invite->contact.channel,
+				.content = {
+					.kind = csim::CommunicationKind::Invitation,
+					.plan = invite->plan,
+				},
+				.replyTo = csim::skCommsMessageSentinel,
+			}
+		);
+	}
+	if (contact) {
+		comms.steps.emplace_back(
+			csim::CharacterPhoneStep {
+				.kind = csim::CharacterPhoneStepKind::Write,
+				.channel = contact->channel,
+				.content = {
+					.kind = csim::CommunicationKind::SmallTalk,
+					.plan = {},
+				},
+				.replyTo = csim::skCommsMessageSentinel,
+			}
+		);
+	}
+
+	// -- nothing to do on it
+	if (comms.steps.empty()) {
+		impl_phone_next_check(readInfo, character, comms);
+		return;
+	}
+	comms.sessionEnd = now + csim::skCharacterPhoneSessionMax;
+	comms.stepDone = now + impl_phone_step_time(comms.steps.front());
+	comms.tally.sessions += 1u;
+}
+
+// moves the character's session on by a tick, putting the phone away once
+//   there is nothing left to do
+static
+auto impl_phone_session(
+	csim::CharactersCommsReadInfo const & readInfo,
+	entt::entity const character,
+	csim::CharacterComponentComms & comms,
+	u32 const worker
+) -> void
+{
+	comms.tally.ticks += 1u;
+	impl_phone_take_outbox(comms);
+	csim::CharacterPhoneOutcome const outcome = (
+		impl_phone_step_advance(readInfo, character, comms, worker)
+	);
+	if (outcome == csim::CharacterPhoneOutcome::Pending) { return; }
+	comms.outcome = outcome;
+
+	// -- tally, and drop what can't be done anymore
+	csim::CharacterPhoneTally & tally = comms.tally;
+	bool ended = false;
+	switch (outcome) {
+		case csim::CharacterPhoneOutcome::Pending:
+			return;
+		case csim::CharacterPhoneOutcome::Done: {
+			bool const read = (
+				comms.steps.front().kind == csim::CharacterPhoneStepKind::Read
+			);
+			tally.reads += read ? 1u : 0u;
+			tally.writes += read ? 0u : 1u;
+			comms.steps.erase(comms.steps.begin());
+			break;
+		}
+		case csim::CharacterPhoneOutcome::ChannelGone:
+		case csim::CharacterPhoneOutcome::NotMember:
+			tally.failures += 1u;
+			comms.steps.erase(comms.steps.begin());
+			break;
+		case csim::CharacterPhoneOutcome::Interrupted: {
+			tally.interruptions += 1u;
+			entt::entity const greeter = (
+				impl_phone_greeter(character, readInfo.timestamp)
+			);
+			if (greeter != entt::null) {
+				csim::character_mood_shift(
+					readInfo.registry,
+					character,
+					skImplPhoneInterruptMood
+				);
+				comms.interrupter = greeter;
+				comms.interruptedAt = readInfo.timestamp;
+			}
+			ended = true;
+			break;
+		}
+		case csim::CharacterPhoneOutcome::Unconscious:
+			ended = true;
+			break;
+		case csim::CharacterPhoneOutcome::TimedOut:
+			tally.timeouts += 1u;
+			ended = true;
+			break;
+	}
+	if (ended) { comms.steps.clear(); }
+
+	// -- read whatever came in meanwhile
+	if (!ended && comms.steps.empty()) {
+		impl_phone_queue_reads(comms, character);
+	}
+
+	// -- on to the next step, or put the phone away
+	if (!comms.steps.empty()) {
+		comms.stepDone = (
+			readInfo.timestamp + impl_phone_step_time(comms.steps.front())
+		);
+		return;
+	}
+	impl_phone_next_check(readInfo, character, comms);
+}
+
+auto csim::character_phone_send(
+	entt::registry & registry,
+	entt::entity const character,
+	CommsChannel const channel,
+	CommunicationContent const & content
+) -> bool
+{
+	auto * const comms = registry.try_get<CharacterComponentComms>(character);
+	if (!comms) { return false; }
+	comms->outbox.emplace_back(
+		CharacterPhoneStep {
+			.kind = CharacterPhoneStepKind::Write,
+			.channel = channel,
+			.content = content,
+			.replyTo = skCommsMessageSentinel,
+		}
+	);
+	return true;
+}
+
+auto csim::character_phone_busy(
+	entt::registry const & registry,
+	entt::entity const character
+) -> bool
+{
+	auto const * const comms = (
+		registry.try_get<CharacterComponentComms>(character)
+	);
+	return comms && !comms->steps.empty();
+}
+
+auto csim::character_phone_sight_percent(
+	entt::registry const & registry,
+	entt::entity const character
+) -> i32
+{
+	return (
+		character_phone_busy(registry, character)
+		? skCharacterPhoneSightPercent
+		: 100
+	);
+}
+
+auto csim::character_phone_hearing_percent(
+	entt::registry const & registry,
+	entt::entity const character
+) -> i32
+{
+	return (
+		character_phone_busy(registry, character)
+		? skCharacterPhoneHearingPercent
+		: 100
+	);
 }
 
 auto csim::characters_comms_read(
@@ -402,94 +912,22 @@ auto csim::characters_comms_read(
 		static_cast<u32>(comms.size()),
 		[&](u32 const begin, u32 const end, u32 const worker) {
 			for (u32 index = begin; index < end; ++index) {
-				// -- read channels when due
 				// a character only writes its own state and read cursors
 				entt::entity const character = characters[index];
 				CharacterComponentComms & component = comms.get(character);
-				if (readInfo.timestamp < component.nextCheck) { continue; }
-				auto const * const activity = (
-					registry.try_get<CharacterComponentActivity>(character)
-				);
-				bool const asleep = (
-					activity
-					&& character_activity_unconscious(activity->kind)
-				);
-				if (asleep) { continue; }
-				impl_comms_read_channels(readInfo, character, worker);
+				impl_phone_hold_interrupter(readInfo, character, component);
 
-				// -- and messages a contact now and then
-				std::optional<CharacterContact> const contact = (
-					character_contact_chat_pick(
-						registry,
-						character,
-						readInfo.timestamp,
-						readInfo.worldSeed
-					)
-				);
-				// -- or invites one out
-				std::optional<CharacterContactInvite> const invite = (
-					contact
-					? std::nullopt
-					: character_contact_invite_pick(
-						registry,
-						character,
-						readInfo.timestamp,
-						readInfo.worldSeed
-					)
-				);
-				if (invite) {
-					comms_post(
-						CommsPostInfo {
-							.channel = invite->contact.channel,
-							.message = CommsMessage {
-								.content = {
-									.kind = CommunicationKind::Invitation,
-									.plan = invite->plan,
-								},
-								.sender = character,
-								.timestamp = readInfo.timestamp,
-								.replyTo = skCommsMessageSentinel,
-							},
-							.worker = worker,
-						}
-					);
+				// -- on the phone, or taking it out when due
+				if (!component.steps.empty()) {
+					impl_phone_session(readInfo, character, component, worker);
+					continue;
 				}
-				if (contact) {
-					comms_post(
-						CommsPostInfo {
-							.channel = contact->channel,
-							.message = CommsMessage {
-								.content = {
-									.kind = CommunicationKind::SmallTalk,
-									.plan = {},
-								},
-								.sender = character,
-								.timestamp = readInfo.timestamp,
-								.replyTo = skCommsMessageSentinel,
-							},
-							.worker = worker,
-						}
-					);
-				}
-
-				// -- schedule the next check
-				SampleStream stream = SampleStream::create(
-					SampleStreamCreateInfo {
-						.worldSeed = readInfo.worldSeed,
-						.time = readInfo.timestamp.tick,
-						.entity = entt::to_integral(character),
-						.tag = hash_tag("comms-check"),
-					}
+				bool const due = (
+					readInfo.timestamp >= component.nextCheck
+					|| !component.outbox.empty()
 				);
-				u32 const interval = (
-					stream.nextU32Range(
-						skImplCommsCheckIntervalMin,
-						skImplCommsCheckIntervalMax + 1u
-					)
-				);
-				component.nextCheck = (
-					readInfo.timestamp + CalendarDuration { interval }
-				);
+				if (!due) { continue; }
+				impl_phone_start(readInfo, character, component);
 			}
 		}
 	);
@@ -502,7 +940,10 @@ auto csim::characters_comms_schedule_add(
 {
 	// -- schedule sections
 	// channel read cursors live with the comms messages
-	srat::array<ScheduleSection, 14> const sections {{
+	// being interrupted on the phone is found from conversations and greetings
+	srat::array<ScheduleSection, 16> const sections {{
+		schedule_section_read<CharacterComponentConversation>(),
+		schedule_section_read<SpeechAction>(),
 		schedule_section_read<Venue>(),
 		schedule_section_read<CharacterComponentPosition>(),
 		schedule_section_read<CharacterComponentMovement>(),
@@ -511,7 +952,7 @@ auto csim::characters_comms_schedule_add(
 		schedule_section_read<CharacterComponentActivity>(),
 		schedule_section_read<CharacterComponentContacts>(),
 		schedule_section_read<CharacterComponentPersonality>(),
-		schedule_section_read<CharacterComponentMood>(),
+		schedule_section_write<CharacterComponentMood>(),
 		schedule_section_write<CharacterComponentMemory>(),
 		schedule_section_write<CharacterComponentComms>(),
 		schedule_section_write<CharacterComponentAgenda>(),

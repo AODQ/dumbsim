@@ -43,6 +43,8 @@ struct ImplDeliveryDepot {
 	csim::DeliveryDepotCreateInfo info;
 	std::vector<csim::Vehicle> vans;
 	std::vector<csim::DeliveryOrder> orders;
+	// the first message in the order channel not yet looked at
+	csim::CommsMessageIndex ordersRead { 0u };
 };
 
 struct ImplDeliveryVan {
@@ -357,7 +359,12 @@ auto csim::delivery_depot_create(
 	DeliveryDepot const depot { depots.depots.size() + 1u };
 	depots.depots.emplace_back(depot);
 	ImplDeliveryDepot & data = depots.data.emplace_back(
-		ImplDeliveryDepot { .info = createInfo, .vans = {}, .orders = {} }
+		ImplDeliveryDepot {
+			.info = createInfo,
+			.vans = {},
+			.orders = {},
+			.ordersRead = 0u,
+		}
 	);
 	for (u32 number = 1u; number <= createInfo.vans; ++number) {
 		Vehicle const van = vehicle_create(
@@ -592,6 +599,28 @@ auto csim::delivery_order_place(
 {
 	impl_delivery_depot(depot).orders.emplace_back(order);
 	impl_delivery_depots().stats.ordered += 1u;
+}
+
+auto csim::delivery_orders_receive(DeliveryDepot const depot) -> void
+{
+	ImplDeliveryDepot & data = impl_delivery_depot(depot);
+	CommsChannel const channel = data.info.orders;
+	if (channel.id == 0u || !comms_channel_valid(channel)) { return; }
+	srat::slice<CommsMessage const> const messages = (
+		comms_channel_messages(channel)
+	);
+	for (usize index = data.ordersRead; index < messages.size(); ++index) {
+		CommsMessage const & message = messages[index];
+		if (message.content.kind != CommunicationKind::Order) { continue; }
+		delivery_order_place(
+			depot,
+			DeliveryOrder {
+				.to = message.content.site,
+				.placed = message.timestamp,
+			}
+		);
+	}
+	data.ordersRead = static_cast<CommsMessageIndex>(messages.size());
 }
 
 auto csim::delivery_orders_return(

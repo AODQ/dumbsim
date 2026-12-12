@@ -2020,32 +2020,40 @@ auto impl_viewport_labels_draw(
 			continue;
 		}
 
-		// -- plain text, centered under the point
+		// -- plain text, each line centered under the point
 		if (label.below) {
-			ImVec2 const line = font->CalcTextSizeA(
-				skImplViewportTextSize,
-				FLT_MAX,
-				0.0f,
-				label.text.data(),
-				label.text.data() + label.text.size()
-			);
-			ImVec2 const top = point - ImVec2(line.x * 0.5f, 0.0f);
-			drawList->AddText(
-				font,
-				skImplViewportTextSize,
-				top + ImVec2(1.0f, 1.0f),
-				IM_COL32(0, 0, 0, alpha),
-				label.text.data(),
-				label.text.data() + label.text.size()
-			);
-			drawList->AddText(
-				font,
-				skImplViewportTextSize,
-				top,
-				IM_COL32(255, 210, 120, alpha),
-				label.text.data(),
-				label.text.data() + label.text.size()
-			);
+			f32 lineTop = point.y;
+			std::string_view rest = label.text;
+			while (!rest.empty()) {
+				usize const end = std::min(rest.find('\n'), rest.size());
+				std::string_view const text = rest.substr(0u, end);
+				rest = rest.substr(std::min(end + 1u, rest.size()));
+				ImVec2 const line = font->CalcTextSizeA(
+					skImplViewportTextSize,
+					FLT_MAX,
+					0.0f,
+					text.data(),
+					text.data() + text.size()
+				);
+				ImVec2 const top { point.x - line.x * 0.5f, lineTop };
+				drawList->AddText(
+					font,
+					skImplViewportTextSize,
+					top + ImVec2(1.0f, 1.0f),
+					IM_COL32(0, 0, 0, alpha),
+					text.data(),
+					text.data() + text.size()
+				);
+				drawList->AddText(
+					font,
+					skImplViewportTextSize,
+					top,
+					IM_COL32(255, 210, 120, alpha),
+					text.data(),
+					text.data() + text.size()
+				);
+				lineTop += line.y;
+			}
 			continue;
 		}
 

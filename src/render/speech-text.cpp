@@ -40,6 +40,7 @@ auto csim::render_speech_text(CommunicationKind const kind) -> std::string_view
 		// -- no line yet
 		case CommunicationKind::Request:
 		case CommunicationKind::Offer:
+		case CommunicationKind::Order:
 		case CommunicationKind::Response:
 		case CommunicationKind::TransitLap:
 		case CommunicationKind::Hours:

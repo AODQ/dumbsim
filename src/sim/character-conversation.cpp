@@ -9,6 +9,7 @@
 #include <sim/character-cult.hpp>
 
 #include <sim/character-activity.hpp>
+#include <sim/character-communication.hpp>
 #include <sim/character-agenda.hpp>
 #include <sim/character-perception.hpp>
 #include <sim/character-gossip.hpp>
@@ -45,6 +46,9 @@ static constexpr f32 skImplConversationHouseholdScale = 4.0f;
 
 // and how much likelier someone it is trying to win over
 static constexpr f32 skImplConversationTargetScale = 8.0f;
+
+// how much less readily anyone greets someone busy on the phone
+static constexpr f32 skImplConversationPhoneScale = 0.25f;
 
 // time after an exchange before the same person is greeted again
 static constexpr csim::CalendarDuration skImplConversationGreetCooldown {
@@ -114,6 +118,7 @@ auto impl_conversation_line_duration(
 		case csim::CommunicationKind::Accept:
 		case csim::CommunicationKind::Decline:
 		case csim::CommunicationKind::Offer:
+		case csim::CommunicationKind::Order:
 		case csim::CommunicationKind::Announcement:
 		case csim::CommunicationKind::Response:
 		case csim::CommunicationKind::TransitLap:
@@ -385,6 +390,8 @@ auto csim::characters_conversation_start(
 				if (!impl_conversation_character_free(registry, character)) {
 					continue;
 				}
+				// nor while on the phone
+				if (character_phone_busy(registry, character)) { continue; }
 				auto const & perception = (
 					registry.get<CharacterComponentPerception>(character)
 				);
@@ -524,6 +531,11 @@ auto csim::characters_conversation_start(
 						* (
 							character_cult_after(registry, character, other)
 							? skImplConversationTargetScale
+							: 1.0f
+						)
+						* (
+							character_phone_busy(registry, other)
+							? skImplConversationPhoneScale
 							: 1.0f
 						)
 					);
@@ -1576,7 +1588,8 @@ auto csim::characters_conversation_schedule_add(
 ) -> void
 {
 	// -- start
-	srat::array<ScheduleSection, 15> const startSections {{
+	srat::array<ScheduleSection, 16> const startSections {{
+		schedule_section_read<CharacterComponentComms>(),
 		schedule_section_read<CharacterComponentBurglar>(),
 		schedule_section_read<CharacterComponentFollow>(),
 		schedule_section_read<CharacterComponentTransit>(),

@@ -32,6 +32,8 @@
 #include <sim/workplace.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-facing.hpp>
+#include <sim/character-communication.hpp>
+#include <sim/delivery.hpp>
 #include <sim/character-perception.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/conversation-space.hpp>
@@ -1430,7 +1432,9 @@ auto impl_app_world_senses_draw(
 	);
 	ImVec2 const center = origin + (*eye + ImVec2(0.5f, 0.5f)) * cellSize;
 	f32 const radius = (
-		static_cast<f32>(csim::skCharacterSightRadius) * cellSize
+		static_cast<f32>(
+			csim::character_perception_sight_radius(app.registry, character)
+		) * cellSize
 	);
 	bool const turned = facing.x != 0 || facing.y != 0;
 	f32 const angle = std::atan2(
@@ -2609,7 +2613,7 @@ auto impl_app_world_activity_draw(
 		app.registry.view<csim::CharacterComponentActivity const>()
 	);
 	for (auto const [character, activity] : view.each()) {
-		std::string_view const text = csim::render_character_text(
+		std::string const text = csim::render_character_actions_text(
 			app.registry, character
 		);
 		if (text.empty()) { continue; }
@@ -2618,27 +2622,34 @@ auto impl_app_world_activity_draw(
 		);
 		if (!cell) { continue; }
 
-		// -- centred under the character's tile
-		ImVec2 const size = (
-			font->CalcTextSizeA(
-				textSize,
-				FLT_MAX,
-				0.0f,
-				text.data(),
-				text.data() + text.size()
-			)
-		);
-		ImVec2 const anchor = (
+		// -- each line centred under the character's tile, the main one first
+		ImVec2 anchor = (
 			origin + ImVec2(cell->x + 0.5f, cell->y + 1.0f) * cellSize
 		);
-		drawList->AddText(
-			font,
-			textSize,
-			anchor - ImVec2(size.x * 0.5f, 0.0f),
-			IM_COL32(255, 210, 120, 255),
-			text.data(),
-			text.data() + text.size()
-		);
+		std::string_view rest = text;
+		while (!rest.empty()) {
+			usize const end = std::min(rest.find('\n'), rest.size());
+			std::string_view const line = rest.substr(0u, end);
+			rest = rest.substr(std::min(end + 1u, rest.size()));
+			ImVec2 const size = (
+				font->CalcTextSizeA(
+					textSize,
+					FLT_MAX,
+					0.0f,
+					line.data(),
+					line.data() + line.size()
+				)
+			);
+			drawList->AddText(
+				font,
+				textSize,
+				anchor - ImVec2(size.x * 0.5f, 0.0f),
+				IM_COL32(255, 210, 120, 255),
+				line.data(),
+				line.data() + line.size()
+			);
+			anchor.y += size.y;
+		}
 	}
 }
 
@@ -5704,6 +5715,15 @@ auto impl_app_comms_message_text(
 		);
 	}
 
+	// -- order
+	if (content.kind == csim::CommunicationKind::Order) {
+		if (content.site.id == 0u) { return "order"; }
+		return std::format(
+			"order, to {}",
+			csim::world_site_name(content.site)
+		);
+	}
+
 	// -- plan
 	std::string text { csim::render_speech_text(content.kind) };
 	csim::CommunicationPlan const & plan = content.plan;
@@ -5750,6 +5770,105 @@ auto impl_app_comms_message(
 	ImGui::Spacing();
 }
 
+// shows how much everyone uses their phones, and what the selected character
+//   is doing on its own
+static
+auto impl_app_comms_phones(csim::App & app) -> void
+{
+	if (!ImGui::CollapsingHeader("phones", ImGuiTreeNodeFlags_DefaultOpen)) {
+		return;
+	}
+
+	// -- everyone
+	csim::CharacterPhoneTally total {};
+	u32 people = 0u;
+	u32 busy = 0u;
+	auto const view = app.registry.view<csim::CharacterComponentComms const>();
+	for (auto const [character, comms] : view.each()) {
+		people += 1u;
+		busy += comms.steps.empty() ? 0u : 1u;
+		total.sessions += comms.tally.sessions;
+		total.reads += comms.tally.reads;
+		total.writes += comms.tally.writes;
+		total.failures += comms.tally.failures;
+		total.interruptions += comms.tally.interruptions;
+		total.timeouts += comms.tally.timeouts;
+		total.ticks += comms.tally.ticks;
+	}
+	f64 const hours = (
+		static_cast<f64>(app.timestamp.tick)
+		/ static_cast<f64>(csim::skCalendarTicksPerHour)
+	);
+	f64 const perHour = hours > 0.0 ? 1.0 / hours : 0.0;
+	f64 const sessions = std::max<f64>(total.sessions, 1.0);
+	ImGui::Text("on the phone now: %u of %u", busy, people);
+	ImGui::Text(
+		"time on the phone: %.1f%%",
+		(
+			people > 0u && app.timestamp.tick > 0u
+			? 100.0 * static_cast<f64>(total.ticks)
+				/ (static_cast<f64>(people) * static_cast<f64>(app.timestamp.tick))
+			: 0.0
+		)
+	);
+	ImGui::Text(
+		"sessions: %u (%.1f an hour), %.1f ticks each",
+		total.sessions,
+		total.sessions * perHour,
+		static_cast<f64>(total.ticks) / sessions
+	);
+	ImGui::Text(
+		"reads: %u (%.1f an hour), writes: %u (%.1f an hour)",
+		total.reads,
+		total.reads * perHour,
+		total.writes,
+		total.writes * perHour
+	);
+	ImGui::Text(
+		"interrupted: %u, timed out: %u, failed steps: %u",
+		total.interruptions,
+		total.timeouts,
+		total.failures
+	);
+
+	// -- the selected character
+	if (!app.selected || !app.registry.valid(*app.selected)) { return; }
+	auto const * const comms = (
+		app.registry.try_get<csim::CharacterComponentComms>(*app.selected)
+	);
+	if (!comms) { return; }
+	ImGui::SeparatorText("selected");
+	std::string const outcome { csim::enum_name(comms->outcome) };
+	ImGui::Text(
+		"next check at tick %llu, last step: %s",
+		static_cast<unsigned long long>(comms->nextCheck.tick),
+		outcome.c_str()
+	);
+	if (comms->steps.empty()) {
+		ImGui::TextDisabled("phone away");
+		return;
+	}
+	ImGui::Text(
+		"step done at tick %llu, phone away by tick %llu",
+		static_cast<unsigned long long>(comms->stepDone.tick),
+		static_cast<unsigned long long>(comms->sessionEnd.tick)
+	);
+	for (csim::CharacterPhoneStep const & step : comms->steps) {
+		bool const read = step.kind == csim::CharacterPhoneStepKind::Read;
+		std::string const channel {
+			csim::comms_channel_valid(step.channel)
+			? csim::comms_channel_name(step.channel)
+			: std::string_view { "(gone)" }
+		};
+		std::string const kind { csim::enum_name(step.content.kind) };
+		if (read) {
+			ImGui::BulletText("read %s", channel.c_str());
+		} else {
+			ImGui::BulletText("write %s to %s", kind.c_str(), channel.c_str());
+		}
+	}
+}
+
 static
 auto impl_app_panel_comms(csim::App & app) -> void
 {
@@ -5757,6 +5876,7 @@ auto impl_app_panel_comms(csim::App & app) -> void
 		ImGui::End();
 		return;
 	}
+	impl_app_comms_phones(app);
 
 	// -- channel filters
 	ImGui::Checkbox("Homes", &app.commsShowHomes);
@@ -5815,6 +5935,29 @@ auto impl_app_panel_comms(csim::App & app) -> void
 			impl_app_entity_button(app, members[index], select);
 		}
 		ImGui::PopID();
+	}
+
+	// -- orders a depot taking orders on it has yet to send out
+	for (csim::DeliveryDepot const depot : csim::delivery_depots()) {
+		if (csim::delivery_depot_info(depot).orders.id != channel.id) {
+			continue;
+		}
+		srat::slice<csim::DeliveryOrder const> const waiting = (
+			csim::delivery_orders(depot)
+		);
+		std::string const heading = (
+			std::format("waiting at the depot ({})", waiting.size())
+		);
+		ImGui::SeparatorText(heading.c_str());
+		if (waiting.empty()) { ImGui::TextDisabled("nothing waiting"); }
+		for (csim::DeliveryOrder const & order : waiting) {
+			std::string const when = impl_app_time_text(order.placed);
+			ImGui::BulletText(
+				"%s, ordered %s",
+				std::string { csim::world_site_name(order.to) }.c_str(),
+				when.c_str()
+			);
+		}
 	}
 
 	// -- messages, newest first
@@ -7887,9 +8030,11 @@ auto impl_app_viewer_status(
 	entt::entity const viewer
 ) -> std::string
 {
-	std::string_view const doing = csim::render_character_text(
+	// every action on the one line, the main one first
+	std::string doing = csim::render_character_actions_text(
 		app.registry, viewer
 	);
+	std::ranges::replace(doing, '\n', ' ');
 	std::string const plan = impl_app_action_summary(app, viewer);
 	if (doing.empty()) { return plan; }
 	return std::format("{}  |  {}", doing, plan);
@@ -8015,7 +8160,7 @@ auto impl_app_play_labels(
 	);
 	for (auto const [character, activity] : activities.each()) {
 		if (unseen(character)) { continue; }
-		std::string_view const text = csim::render_character_text(
+		std::string text = csim::render_character_actions_text(
 			app.registry, character
 		);
 		if (text.empty()) { continue; }
@@ -8026,7 +8171,7 @@ auto impl_app_play_labels(
 			csim::ViewportLabel {
 				.position = actor.position,
 				.lift = 0.0f,
-				.text = std::string(text),
+				.text = std::move(text),
 				.radius = 0.0f,
 				.alpha = 1.0f,
 				.below = true,

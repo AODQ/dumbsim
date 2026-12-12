@@ -1,6 +1,7 @@
 #include <sim/character-perception.hpp>
 
 #include <sim/character-activity.hpp>
+#include <sim/character-communication.hpp>
 #include <sim/character-facing.hpp>
 #include <sim/character.hpp>
 #include <sim/sampler.hpp>
@@ -141,9 +142,10 @@ auto csim::characters_perceive(
 					registry.try_get<CharacterComponentFacing>(perceiver)
 				);
 				i32v2 const ahead = facing ? facing->direction : i32v2 { 0, 0 };
-				i32 const radiusSq = (
-					skCharacterSightRadius * skCharacterSightRadius
+				i32 const radius = (
+					character_perception_sight_radius(registry, perceiver)
 				);
+				i32 const radiusSq = radius * radius;
 
 				// -- candidates in the same zone, ahead, in range and in sight
 				std::vector<entt::entity> visible;
@@ -190,10 +192,24 @@ auto csim::characters_perceive(
 	);
 }
 
+auto csim::character_perception_sight_radius(
+	entt::registry const & registry,
+	entt::entity const character
+) -> i32
+{
+	return (
+		skCharacterSightRadius
+		* character_phone_sight_percent(registry, character)
+		/ 100
+	);
+}
+
 auto csim::characters_perception_schedule_add(Schedule const schedule) -> void
 {
 	// -- schedule sections
-	srat::array<ScheduleSection, 5> const sections {{
+	// those on the phone see less far
+	srat::array<ScheduleSection, 6> const sections {{
+		schedule_section_read<CharacterComponentComms>(),
 		schedule_section_read<CharacterComponentActivity>(),
 		schedule_section_read<CharacterComponentFacing>(),
 		schedule_section_read<CharacterComponentPosition>(),

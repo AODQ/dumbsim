@@ -1,52 +1,37 @@
 #include <render/activity-text.hpp>
 
-#include <sim/character-burglary.hpp>
-#include <sim/crime-plan.hpp>
-
-auto csim::render_activity_text(
-	CharacterActivityKind const kind
+auto csim::render_action_text(
+	CharacterActionKind const kind
 ) -> std::string_view
 {
 	switch (kind) {
-		case CharacterActivityKind::Idle: return "";
-		case CharacterActivityKind::Eating: return "*eating*";
-		case CharacterActivityKind::Shopping: return "*shopping*";
-		case CharacterActivityKind::Working: return "*working*";
-		case CharacterActivityKind::Robbing: return "*robbing*";
-		case CharacterActivityKind::PassedOut: return "*passed out*";
-		case CharacterActivityKind::Sleeping: return "*sleeping*";
+		case CharacterActionKind::Eating: return "*eating*";
+		case CharacterActionKind::Shopping: return "*shopping*";
+		case CharacterActionKind::Working: return "*working*";
+		case CharacterActionKind::Sleeping: return "*sleeping*";
+		case CharacterActionKind::PassedOut: return "*passed out*";
+		case CharacterActionKind::Robbing: return "*robbing*";
+		case CharacterActionKind::Tailing: return "*tailing*";
+		case CharacterActionKind::Casing: return "*casing*";
+		case CharacterActionKind::LookingAround: return "*looking around*";
+		case CharacterActionKind::Peeking: return "*peeking in*";
+		case CharacterActionKind::TryingDoor: return "*trying the door*";
+		case CharacterActionKind::PickingLock: return "*picking the lock*";
+		case CharacterActionKind::Texting: return "*texting*";
 	}
 	return "";
 }
 
-auto csim::render_character_text(
+auto csim::render_character_actions_text(
 	entt::registry const & registry,
 	entt::entity const character
-) -> std::string_view
+) -> std::string
 {
-	auto const * const activity = (
-		registry.try_get<CharacterComponentActivity>(character)
-	);
-	if (activity) {
-		std::string_view const text = render_activity_text(activity->kind);
-		if (!text.empty()) { return text; }
+	CharacterActions const actions = character_actions(registry, character);
+	std::string text {};
+	for (CharacterActionKind const kind : actions.items()) {
+		if (!text.empty()) { text += '\n'; }
+		text += render_action_text(kind);
 	}
-	auto const * const burglar = (
-		registry.try_get<CharacterComponentBurglar>(character)
-	);
-	if (burglar == nullptr) { return ""; }
-	if (burglar->stage == BurglarStage::Tailing) { return "*tailing*"; }
-	if (burglar->lurking) { return "*casing*"; }
-	if (burglar->stage != BurglarStage::Set) { return ""; }
-
-	// -- the step of the plan under way
-	CrimePlan const & plan = burglar->plan;
-	if (plan.current >= plan.steps.size()) { return ""; }
-	switch (plan.steps[plan.current].kind) {
-		case CrimePlanStepKind::LookAround: return "*looking around*";
-		case CrimePlanStepKind::Peek: return "*peeking in*";
-		case CrimePlanStepKind::TryDoor: return "*trying the door*";
-		case CrimePlanStepKind::PickLock: return "*picking the lock*";
-		default: return "";
-	}
+	return text;
 }

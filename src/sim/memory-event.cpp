@@ -57,6 +57,7 @@ auto csim::memory_action_category(
 		case MemoryAction::BreakUp:
 		case MemoryAction::Cheating:
 		case MemoryAction::Rebuff:
+		case MemoryAction::Interruption:
 		case MemoryAction::Banter:
 		case MemoryAction::Taste:
 		case MemoryAction::Impression:
@@ -118,6 +119,7 @@ auto csim::memory_action_valence(
 			return MemoryActionValence::Bad;
 		case MemoryAction::Argument:
 		case MemoryAction::Friction:
+		case MemoryAction::Interruption:
 		case MemoryAction::Lie:
 		case MemoryAction::Cult:
 		case MemoryAction::Drunk:
@@ -157,6 +159,7 @@ auto csim::memory_action_notability(MemoryAction const action) -> u8
 		case MemoryAction::Taste: return 5u;
 		case MemoryAction::Banter: return 5u;
 		case MemoryAction::Rebuff: return 5u;
+		case MemoryAction::Interruption: return 5u;
 		case MemoryAction::Lie: return 60u;
 		case MemoryAction::Cult: return 70u;
 		case MemoryAction::Drunk: return 45u;

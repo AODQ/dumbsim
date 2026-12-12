@@ -180,6 +180,7 @@ auto csim::render_memory_action_text(
 		case MemoryAction::Presence: return "was seen";
 		case MemoryAction::Worship: return "worshipped with";
 		case MemoryAction::Rebuff: return "brushed off";
+		case MemoryAction::Interruption: return "was interrupted by";
 		case MemoryAction::Banter: return "joked with";
 		case MemoryAction::Taste: return "shares tastes with";
 		case MemoryAction::Impression: return "met";
@@ -441,6 +442,7 @@ auto csim::render_memory_reason_text(
 		case MemoryAction::Presence: text = "was there"; break;
 		case MemoryAction::Worship: text = "seen at church"; break;
 		case MemoryAction::Rebuff: text = "didn't want to talk"; break;
+		case MemoryAction::Interruption: text = "interrupted texting"; break;
 		case MemoryAction::Banter:
 			text = (
 				reason.change > 0

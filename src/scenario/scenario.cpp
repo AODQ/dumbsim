@@ -4692,13 +4692,27 @@ auto impl_scenario_parcel_depots_create(ImplScenarioData & data) -> void
 			csim::delivery_stop_of_site(site)
 		);
 		if (!workplace || !garage) { continue; }
+
+		// -- taking orders by phone from anyone
+		std::string const name { csim::world_site_name(site) };
+		std::string const ordersName = name + " orders";
+		csim::CommsChannel const orders = (
+			csim::comms_channel_create(
+				csim::CommsChannelCreateInfo {
+					.name = ordersName.c_str(),
+					.open = true,
+				}
+			)
+		);
+		data.channels.emplace_back(orders);
 		(void)csim::delivery_depot_create(
 			csim::DeliveryDepotCreateInfo {
-				.name = std::string { csim::world_site_name(site) },
+				.name = name,
 				.workplace = *workplace,
 				.garage = *garage,
 				// one fewer than couriers, who take turns
 				.vans = static_cast<u32>(impl_scenario_couriers_count(data) - 1u),
+				.orders = orders,
 			}
 		);
 	}

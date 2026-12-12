@@ -461,6 +461,7 @@ auto csim::memory_action_effects(
 		case MemoryAction::Taste:
 		case MemoryAction::Banter:
 		case MemoryAction::Rebuff:
+		case MemoryAction::Interruption:
 		case MemoryAction::Opinion:
 		case MemoryAction::Cohabitation:
 		case MemoryAction::Friction:

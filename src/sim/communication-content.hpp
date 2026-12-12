@@ -7,6 +7,7 @@
 #include <sim/memory-whereabouts.hpp>
 #include <sim/public-hours.hpp>
 #include <sim/transit.hpp>
+#include <sim/world-site.hpp>
 #include <sim/zone-region.hpp>
 
 #include <srat/core-types.hpp>
@@ -87,6 +88,8 @@ namespace csim
 		Decline,
 		// work done in exchange for a reward
 		Offer,
+		// asks a depot to deliver to the place
+		Order,
 
 		// -- information
 		// news, gossip or warnings
@@ -164,6 +167,8 @@ namespace csim
 		CommunicationQuestion question {};
 		// only for proposals and their answers, how far things are to go
 		RomanceStage romance {};
+		// only for orders, where to deliver
+		WorldSite site {};
 
 		auto operator<=>(CommunicationContent const &) const = default;
 	};

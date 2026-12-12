@@ -19,9 +19,9 @@
 //   CharacterComponentInventory, CharacterComponentPosition,
 //   CharacterComponentTrail, CharacterComponentPath,
 //   CharacterComponentMovement, CharacterComponentIntent,
-//   CharacterComponentConversation
+//   CharacterComponentConversation, CharacterComponentComms
 // reads
-//   Tile, Household, Workplace, CharacterComponentJob,
+//   Tile, Household, Workplace, CommsMessage, CharacterComponentJob,
 //   CharacterComponentActivity, CharacterComponentHousehold
 
 // -----------------------------------------------------------------------------
@@ -67,8 +67,8 @@ namespace csim
 		u64 worldSeed;
 	};
 
-	// has households, and managers for their stores, order things now and
-	//   then
+	// takes in orders posted to each depot's channel, and has households,
+	//   and someone at each store, order things by phone now and then
 	auto characters_delivery_order(
 		CharactersDeliveryInfo const & deliveryInfo
 	) -> void;

@@ -30,6 +30,13 @@ namespace csim
 	// sight distance, in tiles
 	static constexpr i32 skCharacterSightRadius = 12;
 
+	// returns how far the character sees, in tiles, less while on the phone
+	[[nodiscard]]
+	auto character_perception_sight_radius(
+		entt::registry const & registry,
+		entt::entity const character
+	) -> i32;
+
 	struct CharacterComponentPerception {
 		// returns true if the character is currently visible
 		[[nodiscard]]

@@ -16,6 +16,7 @@
 struct ImplCommsChannelData {
 	std::string name;
 	csim::CommsChannelKind kind;
+	bool open;
 	// members and their first unread message, in joining order
 	csim::MultiVector<entt::entity, csim::CommsMessageIndex> members;
 	std::vector<csim::CommsMessage> messages;
@@ -86,6 +87,7 @@ auto csim::comms_channel_create(
 		ImplCommsChannelData {
 			.name = createInfo.name,
 			.kind = createInfo.kind,
+			.open = createInfo.open,
 			.members = {},
 			.messages = {},
 		},
@@ -114,6 +116,11 @@ auto csim::comms_channel_kind(
 ) -> CommsChannelKind
 {
 	return impl_comms_channel_data(channel).kind;
+}
+
+auto csim::comms_channel_open(CommsChannel const channel) -> bool
+{
+	return impl_comms_channel_data(channel).open;
 }
 
 auto csim::comms_channels() -> srat::slice<CommsChannel const>
@@ -266,6 +273,20 @@ auto csim::comms_channel_messages(
 	);
 	if (messages.empty()) { return {}; }
 	return { messages.data(), messages.size() };
+}
+
+auto csim::comms_channel_unread(
+	CommsChannel const channel,
+	entt::entity const member
+) -> srat::slice<CommsMessage const>
+{
+	ImplCommsChannelData const & data = impl_comms_channel_data(channel);
+	usize const index = impl_comms_channel_member_index(data, member);
+	SRAT_ASSERT(index < data.members.size());
+	usize const begin = data.members.column<CommsMessageIndex>()[index];
+	usize const end = data.messages.size();
+	if (begin == end) { return {}; }
+	return { data.messages.data() + begin, end - begin };
 }
 
 auto csim::comms_channel_read(

@@ -52,6 +52,8 @@ namespace csim
 		Cheating,
 		// not wanting to talk
 		Rebuff,
+		// starting to talk to someone busy on the phone
+		Interruption,
 		// something said in passing
 		Banter,
 		// liking the same things, or not

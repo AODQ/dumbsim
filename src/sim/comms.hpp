@@ -39,6 +39,9 @@ namespace csim
 		// copied, as shown to characters and in the interface
 		char const * name;
 		CommsChannelKind kind = CommsChannelKind::Service;
+		// anyone may post to it, such as a business taking orders, while only
+		//   members read it
+		bool open { false };
 	};
 
 	[[nodiscard]]
@@ -57,6 +60,10 @@ namespace csim
 
 	[[nodiscard]]
 	auto comms_channel_kind(CommsChannel const channel) -> CommsChannelKind;
+
+	// returns true if anyone may post to it, member or not
+	[[nodiscard]]
+	auto comms_channel_open(CommsChannel const channel) -> bool;
 
 	// every live channel, in creation order
 	[[nodiscard]]
@@ -143,6 +150,14 @@ namespace csim
 	[[nodiscard]]
 	auto comms_channel_messages(
 		CommsChannel const channel
+	) -> srat::slice<CommsMessage const>;
+
+	// returns the committed messages the member hasn't read yet, leaving them
+	// unread
+	[[nodiscard]]
+	auto comms_channel_unread(
+		CommsChannel const channel,
+		entt::entity const member
 	) -> srat::slice<CommsMessage const>;
 
 	// returns the committed messages the member hasn't read yet, and marks

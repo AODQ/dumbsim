@@ -2,6 +2,7 @@
 
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
+#include <sim/character-communication.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-inventory.hpp>
@@ -103,13 +104,40 @@ auto impl_delivery_recipients(
 // -- ordering
 // -----------------------------------------------------------------------------
 
+// returns who orders for the site from its phone: whoever runs the household,
+//   or the first worker of a store with a phone, null if nobody
+static
+auto impl_delivery_orderer(
+	entt::registry const & registry,
+	csim::WorldSite const site
+) -> entt::entity
+{
+	std::optional<csim::Household> const household = csim::house_household(site);
+	if (household) { return csim::household_leader(*household); }
+	std::optional<csim::Workplace> const workplace = (
+		csim::workplace_of_site(site)
+	);
+	if (!workplace) { return entt::null; }
+	for (entt::entity const worker : csim::workplace_workers(*workplace)) {
+		if (registry.all_of<csim::CharacterComponentComms>(worker)) {
+			return worker;
+		}
+	}
+	return entt::null;
+}
+
 auto csim::characters_delivery_order(
 	CharactersDeliveryInfo const & deliveryInfo
 ) -> void
 {
-	// -- on the hour
+	// -- take in what was ordered by phone
 	CalendarTimestamp const now = deliveryInfo.timestamp;
 	if (delivery_depots().empty()) { return; }
+	for (DeliveryDepot const depot : delivery_depots()) {
+		delivery_orders_receive(depot);
+	}
+
+	// -- and have people order on the hour
 	if (now.tick % calendar_hours(1u).ticks != 0u) { return; }
 	u32 const hour = calendar_date(now).hour;
 	u64 const day = calendar_day_index(now);
@@ -143,7 +171,24 @@ auto csim::characters_delivery_order(
 		if (at != hour || !stream.nextChance(chance)) { continue; }
 		std::optional<DeliveryDepot> const depot = delivery_depot_nearest(site);
 		if (!depot) { continue; }
-		delivery_order_place(*depot, DeliveryOrder { .to = site, .placed = now });
+
+		// -- by phone, from whoever orders for the place
+		CommsChannel const channel = delivery_depot_info(*depot).orders;
+		if (channel.id == 0u || !comms_channel_valid(channel)) { continue; }
+		entt::entity const orderer = (
+			impl_delivery_orderer(deliveryInfo.registry, site)
+		);
+		if (orderer == entt::null) { continue; }
+		(void)character_phone_send(
+			deliveryInfo.registry,
+			orderer,
+			channel,
+			CommunicationContent {
+				.kind = CommunicationKind::Order,
+				.plan = {},
+				.site = site,
+			}
+		);
 	}
 }
 
@@ -728,11 +773,13 @@ auto csim::characters_delivery_schedule_add(
 	u64 const worldSeed
 ) -> void
 {
-	// -- orders
-	srat::array<ScheduleSection, 3> const orderSections {{
+	// -- orders, read from the depots' channels and handed to people's phones
+	srat::array<ScheduleSection, 5> const orderSections {{
 		schedule_section_read<Household>(),
 		schedule_section_read<Workplace>(),
 		schedule_section_write<DeliveryDepot>(),
+		schedule_section_read<CommsMessage>(),
+		schedule_section_write<CharacterComponentComms>(),
 	}};
 	schedule_system_add(
 		schedule,

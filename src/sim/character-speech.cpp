@@ -325,7 +325,20 @@ auto impl_speech_learn(
 	);
 	bool const leftOut = watching && !watched && !withSubject && !involved;
 	if (leftOut) { clarity = csim::CharacterHearingClarity::Muffled; }
-	if (!involved && !watched && !leftOut) {
+
+	// -- on the phone, only what is very close is heard at all, and it is
+	//   made out as though from further away
+	i32 const hearing = (
+		csim::character_phone_hearing_percent(registry, character)
+	);
+	i32 const heardFrom = distance * 100 / hearing;
+	bool const tunedOut = (
+		!involved
+		&& !leftOut
+		&& heardFrom > static_cast<i32>(action.range)
+	);
+	if (tunedOut) { clarity = csim::CharacterHearingClarity::Muffled; }
+	if (!involved && !watched && !leftOut && !tunedOut) {
 		csim::SampleStream stream = csim::SampleStream::create(
 			csim::SampleStreamCreateInfo {
 				.worldSeed = worldSeed,
@@ -336,7 +349,7 @@ auto impl_speech_learn(
 		);
 		clarity = csim::character_hearing_clarity(
 			csim::CharacterHearingInfo {
-				.distance = distance,
+				.distance = heardFrom,
 				.range = action.range,
 				.conversations = (
 					withSubject
@@ -609,7 +622,9 @@ auto csim::characters_speech_schedule_add(
 {
 	// -- schedule sections
 	// occupancy is read to find a free tile to step aside onto
-	srat::array<ScheduleSection, 22> const sections {{
+	// those on the phone hear less
+	srat::array<ScheduleSection, 23> const sections {{
+		schedule_section_read<CharacterComponentComms>(),
 		schedule_section_read<CharacterComponentPerson>(),
 		schedule_section_write<CharacterComponentInvestigation>(),
 		schedule_section_read<CharacterComponentMood>(),

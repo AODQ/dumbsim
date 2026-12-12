@@ -92,6 +92,7 @@ add_library(
 	src/sim/character-watch.cpp
 	src/sim/comms.cpp
 	src/sim/zone-region.cpp
+	src/sim/character-action.cpp
 	src/sim/character-agenda.cpp
 	src/sim/character-perception.cpp
 	src/sim/speech.cpp
