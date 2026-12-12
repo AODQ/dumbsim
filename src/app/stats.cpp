@@ -6,11 +6,13 @@
 #include <sim/character-burglary.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-delivery.hpp>
+#include <sim/character-demeanour.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-intoxication.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-mood.hpp>
 #include <sim/character-personality.hpp>
+#include <sim/character-police.hpp>
 #include <sim/character-routine.hpp>
 #include <sim/character-transit.hpp>
 #include <sim/character.hpp>
@@ -21,6 +23,7 @@
 #include <sim/household.hpp>
 #include <sim/memory-event.hpp>
 #include <sim/parcel.hpp>
+#include <sim/police.hpp>
 #include <sim/speech.hpp>
 #include <sim/traffic.hpp>
 #include <sim/transit.hpp>
@@ -723,6 +726,158 @@ auto impl_stats_crime(
 	);
 }
 
+// officers, their cases, and how the judging went
+static
+auto impl_stats_police(
+	ImplStatsRecorder & record,
+	entt::registry const & registry,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	if (!csim::police_station()) { return; }
+
+	// -- officers, by what they are doing
+	std::unordered_map<u8, std::vector<entt::entity>> stages {};
+	std::vector<entt::entity> onShift {};
+	auto const officers = (
+		registry.view<csim::CharacterComponentOfficer const>()
+	);
+	for (auto const [officer, data] : officers.each()) {
+		stages[static_cast<u8>(data.stage)].emplace_back(officer);
+		if (csim::character_officer_on_shift(registry, officer, now)) {
+			onShift.emplace_back(officer);
+		}
+	}
+	record.gauge(
+		"police",
+		"officers on shift",
+		static_cast<f32>(onShift.size()),
+		{
+			.expected = ImplStatsRange { .low = 1.0f, .high = 1000.0f },
+			.members = onShift,
+		}
+	);
+	impl_stats_each<csim::PoliceOfficerStage>(
+		[&](csim::PoliceOfficerStage const stage) {
+			std::vector<entt::entity> & of = stages[static_cast<u8>(stage)];
+			record.gauge(
+				"police",
+				std::format("officers {}", csim::enum_name(stage)),
+				static_cast<f32>(of.size()),
+				{ .members = of }
+			);
+		}
+	);
+
+	// -- cases, open now or decided, which only ever adds up
+	std::unordered_map<u8, u32> statuses {};
+	std::vector<std::pair<f32, entt::entity>> waiting {};
+	usize leads = 0u;
+	for (csim::PoliceCase const & policeCase : csim::police_cases()) {
+		statuses[static_cast<u8>(policeCase.status)] += 1u;
+		if (csim::police_case_retired(policeCase.status)) { continue; }
+		leads += policeCase.leads.size();
+		u64 const age = now.tick - policeCase.reported.tick;
+		waiting.emplace_back(
+			static_cast<f32>(age)
+				/ static_cast<f32>(csim::calendar_hours(1u).ticks),
+			entt::null
+		);
+	}
+	impl_stats_each<csim::PoliceCaseStatus>(
+		[&](csim::PoliceCaseStatus const status) {
+			std::string const name = (
+				std::format("cases {}", csim::enum_name(status))
+			);
+			f32 const count = static_cast<f32>(statuses[static_cast<u8>(status)]);
+			if (csim::police_case_retired(status)) {
+				record.counter("police", name, static_cast<f64>(count));
+			} else {
+				record.gauge("police", name, count);
+			}
+		}
+	);
+	record.gauge("police", "leads open", static_cast<f32>(leads));
+	record.spread(
+		"police",
+		"hours open cases have waited",
+		std::move(waiting),
+		{ .unit = "h" }
+	);
+
+	// -- held, and how the judging went
+	std::vector<entt::entity> held {};
+	for (csim::PoliceCustody const & custody : csim::police_custody()) {
+		if (custody.held) { held.emplace_back(custody.entity); }
+	}
+	record.gauge(
+		"police",
+		"held in the cell",
+		static_cast<f32>(held.size()),
+		{ .members = held }
+	);
+	csim::PoliceTally const & tally = csim::police_tally();
+	record.counter("police", "tips taken", static_cast<f64>(tally.reports));
+	record.counter("police", "arrests", static_cast<f64>(tally.arrests));
+	record.counter("police", "convicted", static_cast<f64>(tally.convicted));
+	record.counter(
+		"police",
+		"convicted wrongly",
+		static_cast<f64>(tally.convicted - tally.convictedRightly)
+	);
+	record.counter(
+		"police",
+		"acquitted wrongly",
+		static_cast<f64>(tally.acquittedWrongly)
+	);
+	record.counter("police", "gone cold", static_cast<f64>(tally.cold));
+}
+
+// how people come across to anyone watching, and homes nobody lives in
+static
+auto impl_stats_demeanour(
+	ImplStatsRecorder & record,
+	entt::registry const & registry
+) -> void
+{
+	// -- everyone, by how they come across
+	std::unordered_map<u8, std::vector<entt::entity>> kinds {};
+	auto const view = registry.view<csim::CharacterComponentPosition const>();
+	for (entt::entity const character : view) {
+		csim::CharacterDemeanour const demeanour = (
+			csim::character_demeanour(registry, character)
+		);
+		kinds[static_cast<u8>(demeanour.kind)].emplace_back(character);
+	}
+	impl_stats_each<csim::CharacterDemeanourKind>(
+		[&](csim::CharacterDemeanourKind const kind) {
+			if (kind == csim::CharacterDemeanourKind::Calm) { return; }
+			std::vector<entt::entity> & of = kinds[static_cast<u8>(kind)];
+			record.gauge(
+				"demeanour",
+				std::format("people {}", csim::enum_name(kind)),
+				static_cast<f32>(of.size()),
+				{ .members = of }
+			);
+		}
+	);
+
+	// -- homes with nobody living in them
+	usize homes = 0u;
+	for (csim::WorldSite const site : csim::world_sites()) {
+		if (csim::world_site_kind(site) != csim::WorldSiteKind::Home) {
+			continue;
+		}
+		homes += 1u;
+	}
+	usize const lived = csim::households().size();
+	record.gauge(
+		"homes",
+		"standing empty",
+		static_cast<f32>(homes - std::min(homes, lived))
+	);
+}
+
 // trams, vans and the roads
 static
 auto impl_stats_vehicles(
@@ -824,6 +979,8 @@ auto csim::stats_sample(StatsSampleInfo const & sampleInfo) -> void
 	impl_stats_homes(record, registry);
 	impl_stats_social(record);
 	impl_stats_crime(record, registry);
+	impl_stats_police(record, registry, now);
+	impl_stats_demeanour(record, registry);
 	impl_stats_vehicles(record, now);
 
 	// -- and what looks wrong

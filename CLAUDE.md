@@ -34,6 +34,11 @@ Several agents often work on this repo at the same time. These rules keep them o
 - Only rebase your own branch. Never rebase or rewrite `main`, or any branch another agent is using.
 - Never push to `origin` unless the user asks.
 
+## Stats panel
+
+- When a feature is done, add its numbers to the stats panel (`src/app/stats.cpp`) in the same branch: counts of people in each new state, running totals of new events, and anything else that shows at a glance whether the feature is working.
+- Record them in the single sampling pass `stats_sample()`, as a gauge (a value now), a counter (a running total, shown per hour) or a spread (one value each for many). Attach `members` so the panel can list who counts, and give an `expected` range wherever a value should never leave one.
+
 ## Finishing
 
 - Once the branch is fully in `main` and nothing is left uncommitted, remove the worktree and delete the branch: `git worktree remove .claude/worktrees/<task>` and `git branch -d <task>`.
