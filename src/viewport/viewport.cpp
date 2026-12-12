@@ -145,13 +145,18 @@ float valueNoise(vec2 p)
 
 // a multiplier on the base colour, the pattern follows the building so that
 // neighbours differ; it is sized in metres and fades out with distance
-float surfaceGrain(vec3 world, vec3 n, float building, float dist)
+float surfaceGrain(
+	vec3 world, vec3 n, float building, float dist, float texel
+)
 {
 	float seed = hash(vec2(building, 3.7));
 	float kind = floor(seed * 3.0);
 	float shift = 0.9 + 0.2 * hash(vec2(building, 9.1));
 	float fade = uGrainFade >= 0.0
 		? uGrainFade : 1.0 - smoothstep(8.0, 30.0, dist);
+	// the finest lines are a few centimeters, so they go once a pixel
+	//   covers more than a fraction of that, or they shimmer
+	fade *= 1.0 - smoothstep(0.012, 0.03, texel);
 	float grain = 0.0;
 	if (n.y > 0.5) {
 		// roof shingles in offset rows
@@ -193,6 +198,9 @@ float surfaceGrain(vec3 world, vec3 n, float building, float dist)
 
 void main()
 {
+	float texel = (
+		length(dFdx(vWorld)) + length(dFdy(vWorld))
+	) * 0.5;
 	if (hidden(vWorld, vWall)) { discard; }
 	if (uSelfHide == 1 && distance(vWorld.xz, uSelf.xy) < uSelf.z) {
 		discard;
@@ -270,7 +278,7 @@ void main()
 		vec3 albedo = vColor;
 		if (vBuilding > 0.5 && vWorld.y > 0.02) {
 			albedo *= surfaceGrain(
-				vWorld, n, vBuilding, distance(vWorld, uEye)
+				vWorld, n, vBuilding, distance(vWorld, uEye), texel
 			);
 		}
 		color = albedo * (uAmbient + uSunColor * diffuse);
