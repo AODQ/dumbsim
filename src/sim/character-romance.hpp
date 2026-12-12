@@ -1,16 +1,36 @@
 #pragma once
 
 #include <sim/calendar.hpp>
+#include <sim/character-gossip.hpp>
+#include <sim/communication-content.hpp>
 #include <sim/memory-persona.hpp>
+#include <sim/schedule.hpp>
 
 #include <srat/core-types.hpp>
 
 #include <entt/entity/registry.hpp>
 
+#include <vector>
+
+// -----------------------------------------------------------------------------
+// -- threading
+// -----------------------------------------------------------------------------
+// writes
+//   CharacterComponentRomance, CharacterComponentMemory and bonds, only while
+//   settling flirts, which runs alone
+// reads
+//   SpeechAction, CharacterComponentHearing, CharacterComponentMemory,
+//   CharacterComponentPersonality, CharacterComponentConversation
+
 // -----------------------------------------------------------------------------
 // -- character romance
 // -----------------------------------------------------------------------------
-// who could fall for whom, and how easily
+// who could fall for whom, and how easily, and flirting with them
+//
+// a flirt is said in conversation to someone the speaker fancies, who flirts
+//   back if it fancies them too and spurns them otherwise, which is held back
+//   by being committed to someone else, the more so the more loyal, and never
+//   done in front of a partner
 
 namespace csim
 {
@@ -54,4 +74,52 @@ namespace csim
 		CharacterRomanceMeetInfo const & meetInfo,
 		CharacterComponentMemory & memory
 	) -> void;
+
+	// the last flirt with someone
+	struct CharacterFlirt {
+		entt::entity who;
+		CalendarTimestamp at;
+		// flirted back
+		bool returned;
+	};
+
+	struct CharacterComponentRomance {
+		// with each person flirted with, the last time
+		std::vector<CharacterFlirt> flirts;
+
+		[[nodiscard]]
+		auto flirt(entt::entity const other) const -> CharacterFlirt const *;
+
+		auto flirtRecord(CharacterFlirt const & flirt) -> void;
+	};
+
+	// returns whom in the conversation the speaker flirts with, if it fancies
+	//   anyone enough and feels like it, or entt::null
+	[[nodiscard]]
+	auto character_flirt_pick(
+		CharacterGossipPickInfo const & pickInfo
+	) -> entt::entity;
+
+	// returns how the character answers someone flirting with it, flirting
+	//   back or spurning them
+	[[nodiscard]]
+	auto character_flirt_answer(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const flirter
+	) -> CommunicationKind;
+
+	struct CharactersRomanceInfo {
+		entt::registry & registry;
+		CalendarTimestamp timestamp;
+	};
+
+	// lets everyone flirting on the last tick, and anyone who heard them
+	//   flirt back, take in how it went
+	auto characters_flirts_settle(
+		CharactersRomanceInfo const & romanceInfo
+	) -> void;
+
+	// adds settling flirts to the schedule
+	auto characters_romance_schedule_add(Schedule const schedule) -> void;
 }

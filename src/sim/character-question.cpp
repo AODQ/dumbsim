@@ -6,6 +6,7 @@
 #include <sim/character-memory.hpp>
 #include <sim/character-name.hpp>
 #include <sim/character-personality.hpp>
+#include <sim/character-romance.hpp>
 #include <sim/character-routine.hpp>
 #include <sim/character.hpp>
 #include <sim/faith.hpp>
@@ -369,6 +370,19 @@ auto csim::character_question_pick(
 		);
 	}
 
+	// -- or flirts with someone it fancies, who answers it next
+	entt::entity const fancied = character_flirt_pick(pickInfo);
+	if (fancied != entt::null) {
+		return ConversationQuestion {
+			.asker = speaker,
+			.asked = fancied,
+			.content = {
+				.kind = CommunicationKind::Flirt,
+				.plan = {},
+			},
+		};
+	}
+
 	// -- or a way to message someone it likes
 	entt::entity const wanted = character_contact_ask_pick(pickInfo);
 	if (wanted != entt::null) {
@@ -582,8 +596,18 @@ auto csim::character_question_answer(
 	ConversationQuestion const & question
 ) -> CommunicationContent
 {
-	// -- nothing to say
+	// -- flirted with, which it returns or not
 	CommunicationContent content = question.content;
+	if (question.content.kind == CommunicationKind::Flirt) {
+		content.kind = character_flirt_answer(
+			registry,
+			question.asked,
+			question.asker
+		);
+		return content;
+	}
+
+	// -- nothing to say
 	content.kind = CommunicationKind::Answer;
 	content.question.answer = CommunicationAnswer::Refused;
 	entt::entity const character = question.asked;

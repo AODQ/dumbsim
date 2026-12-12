@@ -45,6 +45,12 @@ namespace csim
 		Shout,
 		// tells the addressee to stop staring
 		Confront,
+		// flirts with the addressee
+		Flirt,
+		// flirts back at whoever flirted
+		FlirtBack,
+		// turns down whoever flirted
+		Spurn,
 
 		// -- requests
 		// asks the addressee to step out of the sender's way

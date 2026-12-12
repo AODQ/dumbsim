@@ -327,6 +327,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-bond.cpp
 		tests/test-social-genesis.cpp
 		tests/test-character-contacts.cpp
+		tests/test-character-romance.cpp
 		tests/test-character-personality.cpp
 		tests/test-match.cpp
 		tests/test-character-appointment.cpp

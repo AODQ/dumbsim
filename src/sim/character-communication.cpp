@@ -286,6 +286,9 @@ auto csim::character_communication_react(
 		case CommunicationKind::Gathering:
 		case CommunicationKind::Shout:
 		case CommunicationKind::Confront:
+		case CommunicationKind::Flirt:
+		case CommunicationKind::FlirtBack:
+		case CommunicationKind::Spurn:
 		case CommunicationKind::Request:
 		case CommunicationKind::Accept:
 		case CommunicationKind::Decline:

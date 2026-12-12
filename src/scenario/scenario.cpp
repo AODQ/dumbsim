@@ -42,6 +42,7 @@
 #include <sim/character-memory.hpp>
 #include <sim/bond.hpp>
 #include <sim/character-contacts.hpp>
+#include <sim/character-romance.hpp>
 #include <sim/person.hpp>
 #include <sim/social-genesis.hpp>
 #include <sim/character-speech.hpp>
@@ -760,6 +761,7 @@ auto impl_scenario_resident_create(
 		csim::CharacterComponentComms { .nextCheck = { 0u } }
 	);
 	registry.emplace<csim::CharacterComponentContacts>(character);
+	registry.emplace<csim::CharacterComponentRomance>(character);
 	registry.emplace<csim::shim::CharacterComponentIdleRegion>(
 		character,
 		csim::shim::CharacterComponentIdleRegion { .region = home }
@@ -811,6 +813,7 @@ auto impl_scenario_town_systems_add(
 		createInfo.worldSeed
 	);
 	csim::characters_contacts_schedule_add(createInfo.schedule);
+	csim::characters_romance_schedule_add(createInfo.schedule);
 	if (!data.workplaces.empty()) {
 		csim::characters_routine_schedule_add(createInfo.schedule);
 		csim::characters_appointment_schedule_add(

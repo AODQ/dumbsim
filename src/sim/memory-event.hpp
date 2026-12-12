@@ -42,6 +42,8 @@ namespace csim
 		ContactShared,
 		// making plans to meet up, or turning them down
 		Invited,
+		// flirting, and how it went
+		Flirt,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing
