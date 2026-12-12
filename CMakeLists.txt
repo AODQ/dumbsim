@@ -101,7 +101,11 @@ add_library(
 	src/sim/character-argument.cpp
 	src/sim/character-communication.cpp
 	src/sim/character-casing.cpp
+	src/sim/character-burglary.cpp
 	src/sim/character-crime.cpp
+	src/sim/character-crime-talk.cpp
+	src/sim/crime.cpp
+	src/sim/crime-investigation.cpp
 	src/sim/crime-log.cpp
 	src/sim/house.cpp
 	src/sim/house-belief.cpp
@@ -136,7 +140,11 @@ add_library(
 	src/sim/character-outing.cpp
 	src/sim/venue.cpp
 	src/sim/crosswalk.cpp
-	src/sim/transit.cpp
+	src/sim/vehicle.cpp
+	src/sim/transit-line.cpp
+	src/sim/transit-dispatch.cpp
+	src/sim/transit-trip.cpp
+	src/sim/traffic.cpp
 	src/sim/character-transit.cpp
 	src/sim/character-memory.cpp
 	src/sim/character-household.cpp
@@ -227,16 +235,34 @@ target_link_libraries(
 # ------------------------------------------------------------------------------
 
 if(CRIME_SIM_BUILD_APP)
+	add_library(
+		crime-sim-viewport
+		STATIC
+		src/viewport/viewport.cpp
+	)
+	target_include_directories(
+		crime-sim-viewport
+		PUBLIC
+		src
+	)
+	target_link_libraries(
+		crime-sim-viewport
+		PUBLIC glad crime-sim-imgui srat
+		PRIVATE crime-sim-flags
+	)
+
 	add_executable(
 		crime-sim
 		src/app/main.cpp
 		src/app/app.cpp
+		src/app/play.cpp
 	)
 	target_link_libraries(
 		crime-sim
 		PRIVATE
 		crime-sim-render
 		crime-sim-scenario
+		crime-sim-viewport
 		crime-sim-imgui
 		crime-sim-flags
 	)
@@ -309,6 +335,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-character-outing.cpp
 		tests/test-venue.cpp
 		tests/test-transit.cpp
+		tests/test-traffic.cpp
 		tests/test-character-memory.cpp
 		tests/test-world-site.cpp
 		tests/test-scenario-town.cpp

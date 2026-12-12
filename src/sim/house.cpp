@@ -36,7 +36,9 @@ auto impl_house_opening_at(
 	csim::TileKind const kind = csim::zone_tile(tile.zone, tile.position).kind;
 	bool const window = kind == csim::TileKind::Window;
 	if (!window && kind != csim::TileKind::Door) { return std::nullopt; }
-	srat::array<i32v2, 4> const ways {{ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }};
+	srat::array<i32v2, 4> const ways {{
+		{ 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 },
+	}};
 	for (i32v2 const way : ways) {
 		csim::ZonePosition const inside {
 			.zone = tile.zone,

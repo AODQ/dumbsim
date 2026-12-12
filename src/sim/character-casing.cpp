@@ -3,7 +3,7 @@
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
 #include <sim/character-conversation.hpp>
-#include <sim/character-crime.hpp>
+#include <sim/character-burglary.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-perception.hpp>

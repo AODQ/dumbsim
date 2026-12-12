@@ -99,6 +99,8 @@ auto impl_question_private(csim::MemoryTopic const topic) -> i32
 		case csim::MemoryTopic::Faith: return 40;
 		case csim::MemoryTopic::Rumor: return 0;
 		case csim::MemoryTopic::Prowler: return 0;
+		case csim::MemoryTopic::Address: return 25;
+		case csim::MemoryTopic::Schedule: return 35;
 	}
 	return 0;
 }
@@ -524,8 +526,10 @@ auto impl_question_invent(
 		case csim::MemorySecretKind::Work:
 			if (lines.empty()) { break; }
 			excuses.emplace_back(
-				csim::transit_vehicle_data(
-					csim::transit_line_vehicles(lines[0])[0]
+				csim::vehicle_data(
+					csim::transit_vehicle_data(
+						csim::transit_line_vehicles(lines[0])[0]
+					).vehicle
 				).site
 			);
 			break;
@@ -591,6 +595,8 @@ auto csim::character_question_answer(
 		case MemoryTopic::Whereabouts: break;
 		// told as gossip instead, if there is any
 		case MemoryTopic::Prowler:
+		case MemoryTopic::Address:
+		case MemoryTopic::Schedule:
 			return character_crime_answer(registry, question);
 		case MemoryTopic::Rumor:
 			content.question.answer = CommunicationAnswer::Ignorant;
@@ -893,7 +899,7 @@ auto csim::character_question_hear(
 	);
 	if (!memory) { return; }
 	SpeechAction const & action = hearInfo.action;
-	if (action.content.question.topic == MemoryTopic::Prowler) { return; }
+	if (character_crime_topic(action.content.question.topic)) { return; }
 	CommunicationQuestion const & question = action.content.question;
 	bool const asker = action.addressee == hearInfo.listener;
 
@@ -1011,7 +1017,7 @@ auto csim::character_question_said(
 	character_crime_said(registry, speaker, action);
 	bool const passing = (
 		content.question.topic == MemoryTopic::Rumor
-		|| content.question.topic == MemoryTopic::Prowler
+		|| character_crime_topic(content.question.topic)
 	);
 	if (passing) { return; }
 	if (content.kind != CommunicationKind::Question) { return; }

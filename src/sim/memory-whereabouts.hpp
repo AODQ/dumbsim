@@ -104,6 +104,9 @@ namespace csim
 		Rumor,
 		// anyone seen about a house
 		Prowler,
+		// where someone lives, and when they are out
+		Address,
+		Schedule,
 	};
 
 	struct MemoryAsked {

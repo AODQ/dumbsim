@@ -250,3 +250,117 @@ TEST_CASE("crime [a house is broken into, and someone finds out]") {
 	csim::schedule_destroy(schedule);
 	CHECK(csim::crimes().empty());
 }
+
+// -----------------------------------------------------------------------------
+// -- asking around
+// -----------------------------------------------------------------------------
+
+// returns a question from the asker about someone, by name
+static
+auto test_ask_about(
+	entt::registry const & registry,
+	entt::entity const asker,
+	entt::entity const asked,
+	entt::entity const about,
+	csim::MemoryTopic const topic
+) -> csim::ConversationQuestion
+{
+	csim::MemoryReport report {};
+	report.action = csim::MemoryAction::Presence;
+	report.actorCount = 1u;
+	report.actors[0] = csim::MemoryReportActor {
+		.kind = csim::MemoryReportActorKind::Named,
+		.name = registry.get<csim::CharacterComponentName>(about).value,
+		.looks = {},
+	};
+	report.timestamp = { 1u };
+	return csim::ConversationQuestion {
+		.asker = asker,
+		.asked = asked,
+		.content = {
+			.kind = csim::CommunicationKind::Question,
+			.plan = {},
+			.report = report,
+			.question = { .topic = topic },
+		},
+	};
+}
+
+TEST_CASE("crime [family only tells friends where someone lives]") {
+	// arrange
+	entt::registry registry;
+	csim::Schedule const schedule = csim::schedule_create();
+	csim::Scenario const scenario = (
+		csim::scenario_create(
+			csim::ScenarioCreateInfo {
+				.kind = csim::ScenarioKind::SmallTown,
+				.registry = registry,
+				.schedule = schedule,
+				.worldSeed = 1u,
+			}
+		)
+	);
+	csim::Household household {};
+	for (csim::Household const some : csim::households()) {
+		if (csim::household_members(some).size() >= 2u) { household = some; }
+	}
+	REQUIRE(household.id != 0u);
+	entt::entity const asked = csim::household_members(household)[0];
+	entt::entity const about = csim::household_members(household)[1];
+	entt::entity const asker = csim::household_members(csim::households()[0])[0];
+	REQUIRE((asker != asked));
+
+	csim::ConversationQuestion const question = test_ask_about(
+		registry,
+		asker,
+		asked,
+		about,
+		csim::MemoryTopic::Address
+	);
+
+	// -- not to a stranger
+	csim::CommunicationContent const covered = (
+		csim::character_crime_answer(registry, question)
+	);
+	CHECK(covered.question.answer == csim::CommunicationAnswer::Refused);
+
+	// -- but to a friend
+	auto & memory = registry.get<csim::CharacterComponentMemory>(asked);
+	csim::MemoryPersona const friendly = test_known(
+		memory,
+		entt::to_integral(asker),
+		{}
+	);
+	memory.tiesMut().change(
+		csim::skMemoryPersonaSelf,
+		friendly,
+		csim::MemoryTieKind::Liking,
+		csim::MemoryTieReason {
+			.action = csim::MemoryAction::Conversation,
+			.change = 40,
+			.source = csim::skMemoryPersonaSelf,
+			.timestamp = {},
+		}
+	);
+	csim::CommunicationContent const address = (
+		csim::character_crime_answer(registry, question)
+	);
+	CHECK(address.question.answer == csim::CommunicationAnswer::Told);
+	CHECK(address.report.site == csim::household_home(household));
+
+	// -- and nothing about a stranger
+	csim::CommunicationContent const stranger = csim::character_crime_answer(
+		registry,
+		test_ask_about(
+			registry,
+			asked,
+			asker,
+			about,
+			csim::MemoryTopic::Address
+		)
+	);
+	CHECK(stranger.question.answer != csim::CommunicationAnswer::Told);
+
+	csim::scenario_destroy(scenario);
+	csim::schedule_destroy(schedule);
+}

@@ -4,6 +4,7 @@
 #include <sim/character.hpp>
 #include <sim/comms.hpp>
 #include <sim/crosswalk.hpp>
+#include <sim/traffic.hpp>
 #include <sim/transit.hpp>
 
 #include <doctest/doctest.h>
@@ -107,6 +108,7 @@ auto test_transit_create(
 			}
 		)
 	);
+	csim::transit_network_build();
 	return {
 		.zone = zone,
 		.west = west,
@@ -121,6 +123,8 @@ static
 auto test_transit_destroy(TestTransit const & test) -> void
 {
 	csim::transit_line_destroy(test.line);
+	csim::transit_network_build();
+	csim::traffic_clear();
 	csim::crosswalk_destroy(test.crosswalk);
 	csim::zone_region_destroy(test.goal);
 	csim::zone_region_destroy(test.east);
@@ -134,6 +138,13 @@ auto test_bus(TestTransit const & test) -> csim::TransitVehicleData const &
 	return csim::transit_vehicle_data(
 		csim::transit_line_vehicles(test.line)[0]
 	);
+}
+
+// returns what moves of the first vehicle
+static
+auto test_moving(TestTransit const & test) -> csim::VehicleData const &
+{
+	return csim::vehicle_data(test_bus(test).vehicle);
 }
 
 static
@@ -185,13 +196,14 @@ auto test_waiting(
 static
 auto test_move(csim::TransitDemand const & demand, u64 const tick) -> void
 {
-	csim::transit_vehicles_move(
-		csim::TransitVehiclesMoveInfo {
+	csim::transit_lines_run(
+		csim::TransitLinesRunInfo {
 			.timestamp = { tick },
 			.demand = demand,
 			.worker = 0u,
 		}
 	);
+	csim::traffic_drive(csim::TrafficDriveInfo { .timestamp = { tick } });
 }
 
 // runs a lap and returns how many ticks it took, and the calls stopped at
@@ -254,11 +266,12 @@ TEST_CASE("transit [trams drive into the depot before they are put away]") {
 	// act
 	// -- to the tick before it is put away
 	csim::TransitVehicleData const & data = test_bus(test);
+	csim::VehicleData const & moving = test_moving(test);
 	u32 const length = static_cast<u32>(
 		csim::transit_line_info(test.line).route.size()
 	);
 	u64 tick = 1u;
-	while (data.cursor < length + 4u && tick < 300u) {
+	while (moving.cursor < length + 4u && tick < 300u) {
 		test_move({}, tick);
 		tick += 1u;
 	}
@@ -266,7 +279,7 @@ TEST_CASE("transit [trams drive into the depot before they are put away]") {
 	// check
 	// -- still moving into it, the front car first
 	CHECK_FALSE(data.parked);
-	CHECK(data.cursor > data.previousCursor);
+	CHECK(moving.cursor > moving.previousCursor);
 	CHECK_FALSE(hidden(1u, 0.0f));
 	CHECK(hidden(0u, 1.0f));
 	CHECK(hidden(1u, 1.0f));
@@ -343,7 +356,8 @@ TEST_CASE("transit [trams keep apart on the same route]") {
 				if (a == b || from.parked || to.parked) { continue; }
 				u32 const apart = static_cast<u32>(
 					std::abs(
-						static_cast<i32>(from.cursor) - static_cast<i32>(to.cursor)
+						static_cast<i32>(csim::vehicle_data(from.vehicle).cursor)
+						- static_cast<i32>(csim::vehicle_data(to.vehicle).cursor)
 					)
 				);
 				CHECK(apart >= 8u);
@@ -404,7 +418,7 @@ TEST_CASE("transit [a vehicle waits for people to leave a crosswalk]") {
 	// check
 	// -- stopped short of it, with the crosswalk let to it on and off
 	i32v2 const stopped = (
-		csim::transit_line_car_position(test.line, test_bus(test).cursor, 0u)
+		csim::transit_line_car_position(test.line, test_moving(test).cursor, 0u)
 	);
 	CHECK(stopped.x + csim::skTransitCarSize - 1 < 150);
 	CHECK(stopped.x > 100);
@@ -417,7 +431,7 @@ TEST_CASE("transit [a vehicle waits for people to leave a crosswalk]") {
 	);
 	for (u64 tick = 60u; tick < 80u; ++tick) { test_move({}, tick); }
 	i32v2 const after = (
-		csim::transit_line_car_position(test.line, test_bus(test).cursor, 0u)
+		csim::transit_line_car_position(test.line, test_moving(test).cursor, 0u)
 	);
 	CHECK(after.x > 160);
 	CHECK_FALSE(csim::crosswalk_locked(test.crosswalk));
@@ -483,7 +497,7 @@ TEST_CASE("transit trip [far is ridden, near is walked]") {
 	csim::TransitTrip const riding = (
 		csim::transit_trip_plan(
 			csim::TransitTripPlanInfo {
-				.from = { .zone = test_bus(test).zone, .position = { 0, 0 } },
+				.from = { .zone = test_moving(test).inside, .position = { 0, 0 } },
 				.to = test.goal,
 				.speed = csim::skCharacterWalkSpeed,
 				.riding = csim::transit_line_vehicles(test.line)[0],
@@ -513,12 +527,22 @@ auto test_trip_tick(
 			{ tick }
 		);
 	}
-	csim::characters_transit_ride(
-		csim::CharactersTransitRideInfo {
+	csim::TransitDemand const demand = (
+		csim::characters_transit_demand(registry)
+	);
+	csim::transit_lines_run(
+		csim::TransitLinesRunInfo {
+			.timestamp = { tick },
+			.demand = demand,
+			.worker = 0u,
+		}
+	);
+	csim::traffic_drive(csim::TrafficDriveInfo { .timestamp = { tick } });
+	csim::characters_transit_board(
+		csim::CharactersTransitBoardInfo {
 			.registry = registry,
 			.timestamp = { tick },
 			.worldSeed = 1u,
-			.worker = 0u,
 		}
 	);
 }
@@ -551,7 +575,9 @@ TEST_CASE("transit trip [people wait, ride, and get off]") {
 		test_trip_tick(test, registry, people, tick);
 		if (aboard() != before) {
 			CHECK(test_bus(test).call.has_value());
-			CHECK(test_bus(test).cursor == test_bus(test).previousCursor);
+			CHECK(
+				test_moving(test).cursor == test_moving(test).previousCursor
+			);
 		}
 		tick += 1u;
 	}
@@ -565,7 +591,9 @@ TEST_CASE("transit trip [people wait, ride, and get off]") {
 		test_trip_tick(test, registry, people, tick);
 		if (aboard() != before) {
 			CHECK(test_bus(test).call.has_value());
-			CHECK(test_bus(test).cursor == test_bus(test).previousCursor);
+			CHECK(
+				test_moving(test).cursor == test_moving(test).previousCursor
+			);
 		}
 		tick += 1u;
 	}
@@ -713,8 +741,9 @@ TEST_CASE("transit [a town rides, off the road, with nothing stuck]") {
 				csim::TransitVehicleData const & data = (
 					csim::transit_vehicle_data(vehicle)
 				);
+				csim::VehicleData const & moving = csim::vehicle_data(data.vehicle);
 				bool const still = (
-					!data.parked && data.cursor == data.previousCursor
+					!data.parked && moving.cursor == moving.previousCursor
 				);
 				stalled[index] = still ? stalled[index] + 1u : 0u;
 				mostStalled = std::max(mostStalled, stalled[index]);

@@ -1,4 +1,5 @@
 #include <app/app.hpp>
+#include <viewport/viewport.hpp>
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -76,6 +77,12 @@ auto main() -> int
 
 	// -- frame loop
 	csim::App * const app = csim::app_create();
+	csim::Viewport * const viewport = (
+		csim::viewport_create(
+			reinterpret_cast<csim::ViewportLoader>(glfwGetProcAddress)
+		)
+	);
+	csim::app_viewport_set(*app, viewport);
 	while (!glfwWindowShouldClose(window)) {
 		glfwPollEvents();
 		if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) != 0) {
@@ -110,6 +117,7 @@ auto main() -> int
 	}
 
 	// -- shutdown
+	csim::viewport_destroy(viewport);
 	csim::app_destroy(app);
 	ImGui_ImplOpenGL3_Shutdown();
 	ImGui_ImplGlfw_Shutdown();

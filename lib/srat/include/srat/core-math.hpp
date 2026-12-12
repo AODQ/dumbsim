@@ -1082,6 +1082,20 @@ inline f32m44 f32m44_perspective(
 	};
 }
 
+// opengl style orthographic projection, y is not flipped unlike
+// f32m44_perspective, half is half the size of the view
+[[nodiscard]] inline constexpr f32m44 f32m44_ortho(
+	f32v2 const half, f32 const zNear, f32 const zFar
+) {
+	f32 const d = zFar - zNear;
+	return {
+		1.0f / half.x, 0.0f,          0.0f,               0.0f,
+		0.0f,          1.0f / half.y, 0.0f,               0.0f,
+		0.0f,          0.0f,          -2.0f / d,          0.0f,
+		0.0f,          0.0f,          -(zFar + zNear) / d, 1.0f,
+	};
+}
+
 [[nodiscard]] inline constexpr f32m44 f32m44_lookat(
 	f32v3 const & eye, f32v3 const & target, f32v3 const & up
 ) {

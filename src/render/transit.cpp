@@ -48,9 +48,10 @@ auto csim::render_transit_car(
 	// -- how far along the route it is
 	TransitVehicleData const & data = transit_vehicle_data(vehicle);
 	TransitLineCreateInfo const & info = transit_line_info(data.line);
-	f32 const moved = static_cast<f32>(data.cursor - data.previousCursor);
+	VehicleData const & moving = vehicle_data(data.vehicle);
+	f32 const moved = static_cast<f32>(moving.cursor - moving.previousCursor);
 	f32 const along = (
-		static_cast<f32>(data.previousCursor)
+		static_cast<f32>(moving.previousCursor)
 		+ moved * std::clamp(tickFraction, 0.0f, 1.0f)
 		- static_cast<f32>(car) * static_cast<f32>(skTransitCarSize)
 	);

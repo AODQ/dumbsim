@@ -34,6 +34,7 @@
 #include <sim/crosswalk.hpp>
 #include <sim/faith.hpp>
 #include <sim/match.hpp>
+#include <sim/traffic.hpp>
 #include <sim/transit.hpp>
 #include <sim/workplace.hpp>
 #include <sim/world-site.hpp>
@@ -965,7 +966,27 @@ static constexpr u32v2 skImplScenarioTownDim { 128u, 121u };
 static constexpr u32 skImplScenarioTownMembersMax = 4u;
 static constexpr u32 skImplScenarioTownTeams = 2u;
 
-// builds a house with its door in the middle of its bottom wall
+static constexpr csim::Tile skImplScenarioWindow {
+	.kind = csim::TileKind::Window,
+	.material = csim::TileMaterial::Glass,
+	.height = csim::TileHeight::Full,
+};
+
+// puts a window either side of the door, in the same wall
+static
+auto impl_scenario_windows_build(
+	csim::Zone const zone,
+	i32v2 const door,
+	i32 const apart
+) -> void
+{
+	for (i32 const side : { -apart, apart }) {
+		csim::zone_tile_set(zone, door + i32v2 { side, 0 }, skImplScenarioWindow);
+	}
+}
+
+// builds a house with its door in the middle of its bottom wall, between two
+//   windows
 static
 auto impl_scenario_town_house_create(
 	ImplScenarioData & data,
@@ -976,7 +997,7 @@ auto impl_scenario_town_house_create(
 	srat::array<i32v2, 1> const door {{
 		{ min.x + skImplScenarioTownHouseDim.x / 2, max.y },
 	}};
-	return impl_scenario_room_create(
+	csim::ZoneRegion const house = impl_scenario_room_create(
 		data,
 		ImplScenarioRoomCreateInfo {
 			.name = "house",
@@ -985,6 +1006,8 @@ auto impl_scenario_town_house_create(
 			.kind = csim::WorldSiteKind::Home,
 		}
 	);
+	impl_scenario_windows_build(data.zone, door[0], 2);
+	return house;
 }
 
 // makes the region a venue with the hours and seats of its kind, with more
@@ -2682,6 +2705,7 @@ auto impl_scenario_medium_house_create(
 	i32v2 const max = min + dim - i32v2 { 1, 1 };
 	i32v2 const door { min.x + dim.x / 2, facesUp ? min.y : max.y };
 	impl_scenario_walls_build(data.zone, { min, max }, { &door, 1u });
+	impl_scenario_windows_build(data.zone, door, 3);
 
 	// -- path from the door to the street
 	i32 const out = facesUp ? -1 : 1;
@@ -3274,7 +3298,7 @@ auto impl_scenario_medium_downtown_create(
 }
 
 // apartment layout, in tiles from the building's corner: rooms along both sides
-//   of a corridor, with the stairs at its left end
+//   of a corridor, with the stairs along the wall at its left end
 static constexpr i32v2 skImplScenarioApartmentDim { 40, 18 };
 static constexpr u32 skImplScenarioApartmentFloors = 6u;
 static constexpr i32 skImplScenarioApartmentRoomsLeft = 4;
@@ -3283,6 +3307,13 @@ static constexpr i32 skImplScenarioApartmentRoomColumns = 7;
 static constexpr i32 skImplScenarioApartmentWallAbove = 7;
 static constexpr i32 skImplScenarioApartmentWallBelow = 10;
 static constexpr u32 skImplScenarioApartmentRoomResidentsMax = 2u;
+
+// rows of each flight of stairs, by turns at the top and bottom of the left
+//   wall so that going up more than a floor means walking along it
+static constexpr srat::array<i32, 2> skImplScenarioApartmentStairsTop {{
+	1, 13,
+}};
+static constexpr i32 skImplScenarioApartmentStairsLength = 4;
 
 // builds one floor's rooms, adding them to the list
 static
@@ -3383,7 +3414,8 @@ auto impl_scenario_apartment_create(
 		{ doors.ptr(), doors.size() }
 	);
 
-	// -- floors, each with stairs down to the one below
+	// -- floors, each with stairs down to the one below, at the other end
+	//   of the wall from those up
 	std::vector<csim::ZoneRegion> rooms {};
 	csim::Zone below = data.zone;
 	i32v2 belowOrigin = corner;
@@ -3404,9 +3436,10 @@ auto impl_scenario_apartment_create(
 		data.floors.emplace_back(floor);
 		impl_scenario_walls_build(floor, box, {});
 		impl_scenario_apartment_rooms_create(data, floor, rooms);
+		i32 const first = skImplScenarioApartmentStairsTop[level % 2u];
 		for (
-			i32 y = skImplScenarioApartmentWallAbove;
-			y <= skImplScenarioApartmentWallBelow;
+			i32 y = first;
+			y < first + skImplScenarioApartmentStairsLength;
 			++y
 		) {
 			csim::zone_connect(
@@ -4174,7 +4207,8 @@ auto csim::scenario_create(
 			break;
 	}
 
-	// -- homes to be watched
+	// -- ways between stops, and homes to be watched
+	transit_network_build();
 	houses_create();
 
 	// -- store it
@@ -4190,6 +4224,8 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	for (TransitLine const line : data.transitLines) {
 		transit_line_destroy(line);
 	}
+	transit_network_build();
+	traffic_clear();
 	for (Crosswalk const crosswalk : data.crosswalks) {
 		crosswalk_destroy(crosswalk);
 	}

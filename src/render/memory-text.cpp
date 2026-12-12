@@ -301,6 +301,16 @@ auto csim::render_memory_question_text(
 				return "heard any rumors lately?";
 			case MemoryTopic::Prowler:
 				return "did you see anyone near my house?";
+			case MemoryTopic::Address:
+				return std::format(
+					"do you know where {} lives?",
+					impl_memory_report_actor_text(actor, 0u)
+				);
+			case MemoryTopic::Schedule:
+				return std::format(
+					"when is {} usually out?",
+					impl_memory_report_actor_text(actor, 0u)
+				);
 			case MemoryTopic::Whereabouts:
 				if (!about) { return "where were you at " + when + "?"; }
 				return std::format(
@@ -324,6 +334,26 @@ auto csim::render_memory_question_text(
 			"I saw {} {}",
 			impl_memory_report_actor_text(actor, 1u),
 			content.report.confidence > 50u ? "in your house" : "nearby"
+		);
+	}
+	bool const told = question.answer == CommunicationAnswer::Told;
+	if (told && question.topic == MemoryTopic::Address) {
+		std::string const place = (
+			content.report.site
+			? render_memory_subject_text({}, *content.report.site)
+			: "somewhere"
+		);
+		return std::format("they live at {}", place);
+	}
+	if (told && question.topic == MemoryTopic::Schedule) {
+		CalendarDate const from = calendar_date(content.plan.start);
+		CalendarDate const to = calendar_date(content.plan.end);
+		return std::format(
+			"they're out from {:02}:{:02} to {:02}:{:02}",
+			from.hour,
+			from.minute,
+			to.hour,
+			to.minute
 		);
 	}
 	if (question.answer == CommunicationAnswer::Ignorant) {

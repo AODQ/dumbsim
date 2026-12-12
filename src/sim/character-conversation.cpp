@@ -636,8 +636,9 @@ auto csim::character_conversation_pair_start(
 ) -> bool
 {
 	entt::registry & registry = conversationInfo.registry;
-	ZonePosition const a = registry.get<CharacterComponentPosition>(first).value;
-	ZonePosition const b = registry.get<CharacterComponentPosition>(second).value;
+	auto const & positions = registry.storage<CharacterComponentPosition>();
+	ZonePosition const a = positions.get(first).value;
+	ZonePosition const b = positions.get(second).value;
 	if (a.zone.id != b.zone.id) { return false; }
 
 	// -- room around the pair, nearest halfway between them
@@ -1065,7 +1066,7 @@ auto csim::characters_conversation_turn(
 					content.kind == CommunicationKind::Answer
 					&& content.question.answer == CommunicationAnswer::Told
 					&& content.question.topic != MemoryTopic::Whereabouts
-					&& content.question.topic != MemoryTopic::Prowler
+					&& !character_crime_topic(content.question.topic)
 				);
 				std::optional<ConversationQuestion> const follows = (
 					tells
