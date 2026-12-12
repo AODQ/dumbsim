@@ -1791,7 +1791,8 @@ auto impl_viewport_minimap_draw(
 	csim::Viewport & viewport,
 	ImplViewportCamera const & camera,
 	ImVec2 const origin,
-	ImVec2 const size
+	ImVec2 const size,
+	bool const first
 ) -> void
 {
 	i32v2 const tiles = viewport.minimapTiles;
@@ -1805,14 +1806,22 @@ auto impl_viewport_minimap_draw(
 	ImVec2 const middle { min.x + frame * 0.5f, min.y + frame * 0.5f };
 
 	// -- screen right and up as directions on the ground
-	f32 const forwardLength = std::hypot(camera.forward.x, camera.forward.z);
+	//   and the first person view is centered on the one looking
+	f32 const forwardLength = std::max(
+		std::hypot(camera.forward.x, camera.forward.z), 1e-4f
+	);
 	f32v2 const up {
 		camera.forward.x / forwardLength, camera.forward.z / forwardLength
 	};
-	f32v2 const right { camera.right.x, camera.right.z };
+	f32v2 const right { -up.y, up.x };
+	f32v2 const center = (
+		first
+		? f32v2 { camera.eye.x, camera.eye.z }
+		: f32v2 { viewport.target.x, viewport.target.z }
+	);
 	auto const toMap = [&](f32 const x, f32 const z) -> ImVec2 {
-		f32 const dx = (x - viewport.target.x) / tile * scale;
-		f32 const dz = (z - viewport.target.z) / tile * scale;
+		f32 const dx = (x - center.x) / tile * scale;
+		f32 const dz = (z - center.y) / tile * scale;
 		return ImVec2(
 			middle.x + dx * right.x + dz * right.y,
 			middle.y - (dx * up.x + dz * up.y)
@@ -1839,7 +1848,10 @@ auto impl_viewport_minimap_draw(
 	// -- clicking or dragging puts the camera where the mouse is
 	ImGui::SetCursorScreenPos(min);
 	ImGui::InvisibleButton("minimap", ImVec2(frame, frame));
-	if (ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+	if (
+		!first && ImGui::IsItemActive()
+		&& ImGui::IsMouseDown(ImGuiMouseButton_Left)
+	) {
 		ImVec2 const mouse = ImGui::GetIO().MousePos;
 		f32 const sx = (mouse.x - middle.x) / scale * tile;
 		f32 const sy = (middle.y - mouse.y) / scale * tile;
@@ -1848,13 +1860,40 @@ auto impl_viewport_minimap_draw(
 	}
 
 	// -- people and what the camera sees, which stays upright
-	f32 const cut = impl_viewport_cut(viewport);
+	f32 const cut = (
+		first
+		? static_cast<f32>(viewport.view.level + 1) * viewport.levelHeight
+			- skImplViewportSlabCut
+		: impl_viewport_cut(viewport)
+	);
 	for (csim::ViewportActor const & actor : viewport.actorList) {
 		if (actor.position.y > cut) { continue; }
+		if (first && actor.id == viewport.view.actor) { continue; }
 		drawList->AddCircleFilled(
 			toMap(actor.position.x, actor.position.z), 2.0f,
 			IM_COL32(255, 255, 255, 255)
 		);
+	}
+	if (first) {
+		// the wedge the eye sees, and the one looking in the middle
+		f32 const fovY = viewport.fov * (std::numbers::pi_v<f32> / 180.0f);
+		f32 const aspect = size.x / size.y;
+		f32 const half = std::atan(std::tan(fovY * 0.5f) * aspect);
+		f32 const length = frame * 0.45f;
+		for (f32 const side : { -1.0f, 1.0f }) {
+			f32 const angle = half * side;
+			drawList->AddLine(
+				middle,
+				ImVec2(
+					middle.x + std::sin(angle) * length,
+					middle.y - std::cos(angle) * length
+				),
+				IM_COL32(255, 220, 80, 200)
+			);
+		}
+		drawList->AddCircleFilled(middle, 3.5f, IM_COL32(255, 220, 80, 255));
+		drawList->PopClipRect();
+		return;
 	}
 	f32 const reachX = camera.half.x / tile * scale;
 	f32 const reachY = (
@@ -2021,6 +2060,30 @@ auto impl_viewport_labels_draw(
 		);
 	}
 	drawList->PopClipRect();
+}
+
+// writes the status line along the bottom of an image
+static
+auto impl_viewport_status_draw(
+	csim::Viewport const & viewport,
+	ImVec2 const origin,
+	ImVec2 const size
+) -> void
+{
+	if (viewport.status.empty()) { return; }
+	ImDrawList * const drawList = ImGui::GetWindowDrawList();
+	ImVec2 const extent = ImGui::CalcTextSize(viewport.status.c_str());
+	ImVec2 const min = ImVec2(
+		origin.x + (size.x - extent.x) * 0.5f,
+		origin.y + size.y - extent.y - 14.0f
+	);
+	drawList->AddRectFilled(
+		min - ImVec2(8.0f, 4.0f), min + extent + ImVec2(8.0f, 4.0f),
+		IM_COL32(0, 0, 0, 170), 4.0f
+	);
+	drawList->AddText(
+		min, IM_COL32(255, 255, 255, 235), viewport.status.c_str()
+	);
 }
 
 // returns the nearest visible actor the ray goes through, with a little slack
@@ -3085,7 +3148,8 @@ auto csim::viewport_panel_isometric(Viewport & viewport) -> void
 		FLT_MAX, viewport.labels
 	);
 	impl_viewport_crosshair_draw(viewport, camera, origin, imageSize);
-	impl_viewport_minimap_draw(viewport, camera, origin, imageSize);
+	impl_viewport_status_draw(viewport, origin, imageSize);
+	impl_viewport_minimap_draw(viewport, camera, origin, imageSize, false);
 	ImGui::SetCursorScreenPos(ImVec2(origin.x + 8.0f, origin.y + 8.0f));
 	ImGui::Text("floor %d (w/s)", viewport.level);
 	if (viewport.hasPick) {
@@ -3196,18 +3260,9 @@ auto csim::viewport_panel_firstperson(Viewport & viewport) -> void
 		origin + imageSize * 0.5f, origin, imageSize
 	);
 	impl_viewport_first_controls(viewport, origin);
-	if (!viewport.status.empty()) {
-		ImDrawList * const drawList = ImGui::GetWindowDrawList();
-		ImVec2 const extent = ImGui::CalcTextSize(viewport.status.c_str());
-		ImVec2 const min = ImVec2(
-			origin.x + (imageSize.x - extent.x) * 0.5f,
-			origin.y + imageSize.y - extent.y - 14.0f
-		);
-		drawList->AddRectFilled(
-			min - ImVec2(8.0f, 4.0f), min + extent + ImVec2(8.0f, 4.0f),
-			IM_COL32(0, 0, 0, 170), 4.0f
-		);
-		drawList->AddText(min, IM_COL32(255, 255, 255, 235), viewport.status.c_str());
-	}
+	impl_viewport_status_draw(viewport, origin, imageSize);
+	impl_viewport_minimap_draw(
+		viewport, pass.camera, origin, imageSize, true
+	);
 	ImGui::End();
 }

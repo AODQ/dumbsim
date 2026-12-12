@@ -6855,7 +6855,8 @@ auto impl_app_viewer_status(
 static
 auto impl_app_play_labels(
 	csim::App const & app,
-	std::optional<entt::entity> const viewer
+	std::optional<entt::entity> const viewer,
+	std::optional<entt::entity> const focused
 ) -> std::vector<csim::ViewportLabel>
 {
 	std::vector<csim::ViewportLabel> labels;
@@ -6878,7 +6879,7 @@ auto impl_app_play_labels(
 	f32 const head = skImplAppPlayHeadLift;
 	f32 const size = csim::skTileSizeMeters;
 	std::vector<std::pair<entt::entity, u8>> const focus = (
-		viewer ? impl_app_viewer_focus(app, *viewer)
+		focused ? impl_app_viewer_focus(app, *focused)
 		: std::vector<std::pair<entt::entity, u8>> {}
 	);
 	auto const tintOf = [&](entt::entity const character) -> u8 {
@@ -7173,15 +7174,21 @@ auto impl_app_panel_play(csim::App & app) -> void
 		app.cameraLock && app.registry.valid(*app.cameraLock)
 		&& csim::viewport_first_active(*app.viewport)
 	);
+	// the isometric view follows whoever is selected, or else watched
+	std::optional<entt::entity> focused;
+	if (watching) { focused = app.cameraLock; }
+	else if (app.selected && app.registry.valid(*app.selected)) {
+		focused = app.selected;
+	}
 	std::vector<csim::ViewportHighlight> highlights;
 	std::string status;
-	if (watching) {
-		for (auto const & entry : impl_app_viewer_focus(app, *app.cameraLock)) {
+	if (focused) {
+		for (auto const & entry : impl_app_viewer_focus(app, *focused)) {
 			highlights.push_back({
 				static_cast<u32>(entry.first), entry.second
 			});
 		}
-		status = impl_app_viewer_status(app, *app.cameraLock);
+		status = impl_app_viewer_status(app, *focused);
 	}
 	csim::viewport_highlights_set(
 		*app.viewport, { highlights.data(), highlights.size() }
@@ -7202,13 +7209,15 @@ auto impl_app_panel_play(csim::App & app) -> void
 		*app.viewport, { bodies.data(), bodies.size() }
 	);
 	std::vector<csim::ViewportLabel> const labels = (
-		impl_app_play_labels(app, std::nullopt)
+		impl_app_play_labels(app, std::nullopt, focused)
 	);
 	csim::viewport_labels_set(
 		*app.viewport, { labels.data(), labels.size() }
 	);
 	std::vector<csim::ViewportLabel> labelsFirst;
-	if (watching) { labelsFirst = impl_app_play_labels(app, app.cameraLock); }
+	if (watching) {
+		labelsFirst = impl_app_play_labels(app, app.cameraLock, focused);
+	}
 	csim::viewport_labels_first_set(
 		*app.viewport, { labelsFirst.data(), labelsFirst.size() }
 	);
