@@ -3567,9 +3567,13 @@ auto impl_app_jobs_officer(
 	ImGui::PushID(static_cast<int>(entt::to_integral(officer)));
 	impl_app_entity_button(app, officer, select);
 	ImGui::PopID();
-	auto const * const data = (
-		app.registry.try_get<csim::CharacterComponentOfficer>(officer)
-	);
+	csim::logic::PoliceOfficer const * data = nullptr;
+	for (
+		csim::logic::PoliceOfficer const & each
+		: csim::logic::police_officers()
+	) {
+		if (csim::police_entity_of(each.id) == officer) { data = &each; }
+	}
 	if (!data) { return; }
 	ImGui::SameLine();
 	std::string_view const stage = csim::enum_name(data->stage);
@@ -3578,7 +3582,7 @@ auto impl_app_jobs_officer(
 		ImGui::SameLine();
 		ImGui::TextDisabled(
 			"(%s)",
-			csim::police_lead_kind_name(data->lead->kind)
+			csim::logic::police_lead_kind_name(data->lead->kind)
 		);
 	}
 }
@@ -3623,21 +3627,31 @@ auto impl_app_jobs_police(
 
 		// -- the case they work, if any
 		ImGui::TableNextColumn();
-		srat::slice<csim::PoliceCase const> const cases = csim::police_cases();
+		srat::slice<csim::logic::PoliceCase const> const cases = (
+			csim::logic::police_cases()
+		);
+		srat::slice<u32 const> const pairCases = (
+			csim::logic::police_pair_cases()
+		);
+		u32 const caseId = (
+			index < pairCases.size() ? pairCases[index] : csim::logic::skPoliceNone
+		);
 		auto const found = std::ranges::find(
 			cases,
-			pair.caseId,
-			&csim::PoliceCase::id
+			caseId,
+			&csim::logic::PoliceCase::id
 		);
-		if (pair.caseId == csim::skPoliceNone || found == cases.end()) {
+		if (caseId == csim::logic::skPoliceNone || found == cases.end()) {
 			ImGui::TextDisabled("no case");
 		} else {
 			std::string_view const action = csim::enum_name(found->action);
-			std::string const place { csim::world_site_name(found->site) };
+			std::string const place {
+				csim::world_site_name(csim::police_site_of(found->place))
+			};
 			ImGui::Text(
 				"case %u, %s: %.*s at %s",
 				found->id,
-				csim::police_case_status_name(found->status),
+				csim::logic::police_case_status_name(found->status),
 				static_cast<int>(action.size()),
 				action.data(),
 				place.c_str()

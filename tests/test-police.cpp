@@ -10,236 +10,282 @@
 #include <sim/household.hpp>
 #include <sim/police.hpp>
 
+#include <api/police.hpp>
+#include <police/police.hpp>
+
 #include <doctest/doctest.h>
 
 #include <algorithm>
 
+namespace api = csim::api;
+namespace logic = csim::logic;
 using Trait = csim::CharacterTrait;
 
 // -----------------------------------------------------------------------------
-// -- reports and cases
+// -- police logic, against a station with no world behind it
 // -----------------------------------------------------------------------------
 
-// returns a report of a break in at the site, describing whoever did it
-static
-auto test_report(
-	csim::WorldSite const site,
-	csim::CalendarTimestamp const at,
-	csim::MemoryReportActor const & thief,
-	csim::CommunicationPoliceKind const kind
-) -> csim::CommunicationContent
+namespace
 {
-	csim::CommunicationContent content {
-		.kind = csim::CommunicationKind::PoliceReport,
-		.plan = {},
+	// a station that only knows what the test tells it, and keeps what police
+	//   logic asks of it
+	class TestStation final : public api::Station {
+	public:
+		csim::CalendarTimestamp at { 100u };
+		std::vector<api::TipReport> calls {};
+		std::vector<api::Record> records {};
+		std::vector<std::pair<u32, u32>> filed {};
+		std::vector<std::pair<api::IdNumber, u32>> sentenced {};
+		std::vector<u32> released {};
+
+		auto now() const -> csim::CalendarTimestamp override { return at; }
+
+		auto placeName(api::Place const) const -> std::string_view override
+		{
+			return "house";
+		}
+
+		auto placeKind(api::Place const) const -> api::PlaceKind override
+		{
+			return api::PlaceKind::Home;
+		}
+
+		auto tipLine() -> std::vector<api::TipReport> override
+		{
+			return std::exchange(calls, {});
+		}
+
+		auto officers() const
+			-> srat::slice<api::OfficerStatus const> override
+		{
+			return {};
+		}
+
+		auto residents(api::Place const) const
+			-> std::vector<api::Record> override
+		{
+			return {};
+		}
+
+		auto staff(api::Place const) const -> std::vector<api::Record> override
+		{
+			return {};
+		}
+
+		auto recordsByName(csim::CharacterName const name) const
+			-> std::optional<api::Record> override
+		{
+			for (api::Record const & record : records) {
+				if (record.name == name) { return record; }
+			}
+			return std::nullopt;
+		}
+
+		auto file(u32 const ticket, u32 const caseId) -> void override
+		{
+			filed.emplace_back(ticket, caseId);
+		}
+
+		auto sentence(
+			api::IdNumber const id,
+			u32 const caseId,
+			std::optional<csim::CalendarDuration> const
+		) -> void override
+		{
+			sentenced.emplace_back(id, caseId);
+		}
+
+		auto release(u32 const caseId) -> void override
+		{
+			released.emplace_back(caseId);
+		}
 	};
-	content.report.action = csim::MemoryAction::BreakIn;
-	content.report.actorCount = 2u;
-	content.report.actors[0] = thief;
-	content.report.actors[1].kind = csim::MemoryReportActorKind::Teller;
-	content.report.site = site;
-	content.report.timestamp = at;
-	content.report.confidence = 100u;
-	content.police.kind = kind;
-	return content;
+}
+
+// returns a call about a break in at the place, naming who did it
+static
+auto test_call(
+	api::Place const place,
+	csim::CalendarTimestamp const at,
+	u16 const thief,
+	api::TipReport::Kind const kind,
+	std::optional<api::Record> const caller
+) -> api::TipReport
+{
+	return api::TipReport {
+		.ticket = 0u,
+		.kind = kind,
+		.caller = caller,
+		.action = csim::MemoryAction::BreakIn,
+		.place = place,
+		.at = at,
+		.suspect = api::Description {
+			.name = csim::CharacterName { .given = 1u, .family = thief },
+			.looks = {},
+		},
+		.victim = true,
+		.confidence = 100u,
+	};
 }
 
 static
-auto test_named(u16 const family) -> csim::MemoryReportActor
+auto test_record(u32 const id, u16 const family) -> api::Record
 {
-	return csim::MemoryReportActor {
-		.kind = csim::MemoryReportActorKind::Named,
+	return api::Record {
+		.id = { id },
 		.name = { .given = 1u, .family = family },
-		.looks = {},
+		.home = std::nullopt,
 	};
 }
 
 TEST_CASE("police [reports of the same crime make one case]") {
 	// arrange
-	csim::police_clear();
-	csim::WorldSite const home { 7u };
-	csim::WorldSite const other { 8u };
-	entt::entity const victim { 1u };
-	entt::entity const witness { 2u };
+	logic::police_clear();
+	TestStation station {};
+	api::Place const home { 7u };
+	api::Place const other { 8u };
+	using Kind = api::TipReport::Kind;
 
 	// act
-	u32 const first = csim::police_report_take(
-		csim::PoliceReportInfo {
-			.caller = victim,
-			.callerName = { .given = 1u, .family = 1u },
-			.callerHome = std::nullopt,
-			.content = test_report(
-				home,
-				{ 100u },
-				test_named(9u),
-				csim::CommunicationPoliceKind::Past
-			),
-			.now = { 200u },
-		}
+	u32 const first = logic::police_report_take(
+		station,
+		test_call(home, { 100u }, 9u, Kind::Past, test_record(1u, 1u))
 	);
-	u32 const second = csim::police_report_take(
-		csim::PoliceReportInfo {
-			.caller = witness,
-			.callerName = { .given = 1u, .family = 2u },
-			.callerHome = std::nullopt,
-			.content = test_report(
-				home,
-				{ 120u },
-				test_named(9u),
-				csim::CommunicationPoliceKind::Live
-			),
-			.now = { 210u },
-		}
+	u32 const second = logic::police_report_take(
+		station,
+		test_call(home, { 120u }, 9u, Kind::Live, test_record(2u, 2u))
 	);
-	u32 const elsewhere = csim::police_report_take(
-		csim::PoliceReportInfo {
-			.caller = witness,
-			.callerName = { .given = 1u, .family = 2u },
-			.callerHome = std::nullopt,
-			.content = test_report(
-				other,
-				{ 120u },
-				test_named(9u),
-				csim::CommunicationPoliceKind::Past
-			),
-			.now = { 210u },
-		}
+	u32 const elsewhere = logic::police_report_take(
+		station,
+		test_call(other, { 120u }, 9u, Kind::Past, test_record(2u, 2u))
 	);
 
 	// assert
 	CHECK(first == second);
 	CHECK(first != elsewhere);
-	csim::PoliceCase const & policeCase = csim::police_cases()[first];
+	CHECK(station.filed.size() == 3u);
+	logic::PoliceCase const & policeCase = logic::police_cases()[first];
 	CHECK(policeCase.live);
 	CHECK(policeCase.statements.size() == 2u);
-	CHECK(policeCase.status == csim::PoliceCaseStatus::Queued);
+	CHECK(policeCase.status == logic::PoliceCaseStatus::Queued);
 
 	// -- both point at the same person, never the victim who called
 	REQUIRE(policeCase.suspects.size() == 1u);
-	csim::PolicePerson const & suspect = (
-		csim::police_people()[policeCase.suspects[0].person]
+	logic::PolicePerson const & suspect = (
+		logic::police_people()[policeCase.suspects[0].person]
 	);
 	REQUIRE(suspect.name);
 	CHECK(suspect.name->family == 9u);
 	CHECK(policeCase.suspects[0].score > 40);
 
 	// -- and there is a scene to look around, and records to look up
-	auto const has = [&](csim::PoliceLeadKind const kind) {
+	auto const has = [&](logic::PoliceLeadKind const kind) {
 		return std::ranges::contains(
 			policeCase.leads,
 			kind,
-			&csim::PoliceLead::kind
+			&logic::PoliceLead::kind
 		);
 	};
-	CHECK(has(csim::PoliceLeadKind::Canvass));
-	CHECK(has(csim::PoliceLeadKind::Residents));
-	CHECK(has(csim::PoliceLeadKind::Records));
-	csim::police_clear();
-	CHECK(csim::police_cases().empty());
+	CHECK(has(logic::PoliceLeadKind::Canvass));
+	CHECK(has(logic::PoliceLeadKind::Residents));
+	CHECK(has(logic::PoliceLeadKind::Records));
+	logic::police_clear();
+	CHECK(logic::police_cases().empty());
 }
 
 TEST_CASE("police [anonymous tips count for less]") {
 	// arrange
-	csim::police_clear();
-	auto const score = [](bool const anonymous) {
-		csim::CommunicationContent content = test_report(
-			csim::WorldSite { anonymous ? 1u : 2u },
-			{ 100u },
-			test_named(anonymous ? 3u : 4u),
-			csim::CommunicationPoliceKind::Past
+	logic::police_clear();
+	TestStation station {};
+	auto const score = [&](bool const anonymous) {
+		u32 const id = logic::police_report_take(
+			station,
+			test_call(
+				api::Place { anonymous ? 1u : 2u },
+				{ 100u },
+				anonymous ? 3u : 4u,
+				api::TipReport::Kind::Past,
+				anonymous ? std::nullopt : std::optional { test_record(5u, 5u) }
+			)
 		);
-		content.police.anonymous = anonymous;
-		u32 const id = csim::police_report_take(
-			csim::PoliceReportInfo {
-				.caller = entt::entity { 5u },
-				.callerName = { .given = 2u, .family = 5u },
-				.callerHome = std::nullopt,
-				.content = content,
-				.now = { 100u },
-			}
-		);
-		return csim::police_cases()[id].suspects.at(0).score;
+		return logic::police_cases()[id].suspects.at(0).score;
 	};
 
 	// act, assert
 	CHECK(score(true) < score(false));
-	csim::police_clear();
+	logic::police_clear();
 }
 
 TEST_CASE("police [descriptions match only people already identified]") {
 	// arrange
-	csim::police_clear();
+	logic::police_clear();
 	csim::CharacterTraits looks {};
 	looks.set(Trait::Height, 2u);
 	looks.set(Trait::HairColor, 3u);
 	looks.set(Trait::Top, 1u);
-	u32 const known = csim::police_person_of_entity(
-		entt::entity { 4u },
-		{ .given = 1u, .family = 1u },
-		{}
-	);
-	csim::police_person_mut(known).looks = looks;
+	u32 const known = logic::police_person_of_record(test_record(4u, 1u), {});
+	logic::police_person_mut(known).looks = looks;
 	u32 const unknown = (
-		csim::police_person_of_name({ .given = 2u, .family = 0u }, {})
+		logic::police_person_of_name({ .given = 2u, .family = 0u }, {})
 	);
-	csim::police_person_mut(unknown).looks = looks;
-	u32 const described = csim::police_person_described(looks, {});
+	logic::police_person_mut(unknown).looks = looks;
+	u32 const described = logic::police_person_described(looks, {});
 
 	// act
 	std::vector<u32> const fitting = (
-		csim::police_people_fitting(looks, described)
+		logic::police_people_fitting(looks, described)
 	);
-	csim::police_person_merge(known, described);
+	logic::police_person_merge(known, described);
 
 	// assert
 	REQUIRE(fitting.size() == 1u);
 	CHECK(fitting[0] == known);
-	CHECK(csim::police_person_resolve(described) == known);
-	csim::police_clear();
+	CHECK(logic::police_person_resolve(described) == known);
+	logic::police_clear();
 }
 
 TEST_CASE("police [the judge's verdict holds the guilty, and tallies]") {
 	// arrange
-	csim::police_clear();
-	u32 const id = csim::police_report_take(
-		csim::PoliceReportInfo {
-			.caller = entt::entity { 1u },
-			.callerName = { .given = 1u, .family = 1u },
-			.callerHome = std::nullopt,
-			.content = test_report(
-				csim::WorldSite { 3u },
-				{ 10u },
-				test_named(2u),
-				csim::CommunicationPoliceKind::Past
-			),
-			.now = { 20u },
-		}
+	logic::police_clear();
+	TestStation station {};
+	u32 const id = logic::police_report_take(
+		station,
+		test_call(
+			api::Place { 3u },
+			{ 10u },
+			2u,
+			api::TipReport::Kind::Past,
+			test_record(1u, 1u)
+		)
 	);
-	csim::PoliceCase & policeCase = csim::police_case_mut(id);
+	logic::PoliceCase & policeCase = logic::police_case_mut(id);
 	u32 const accused = policeCase.suspects.at(0).person;
-	csim::police_person_mut(accused).entity = entt::entity { 2u };
+	logic::police_person_mut(accused).id = api::IdNumber { 22u };
 	policeCase.accused = accused;
-	policeCase.status = csim::PoliceCaseStatus::Review;
+	policeCase.status = logic::PoliceCaseStatus::Review;
 
 	// act
-	csim::police_case_judge(id, csim::PoliceVerdict::Guilty, { 30u });
+	std::optional<api::IdNumber> const judged = logic::police_case_judge(
+		station,
+		id,
+		logic::PoliceVerdict::Guilty
+	);
 
 	// -- only once
-	policeCase.status = csim::PoliceCaseStatus::Queued;
-	csim::police_case_judge(id, csim::PoliceVerdict::Innocent, { 40u });
+	policeCase.status = logic::PoliceCaseStatus::Queued;
+	CHECK_FALSE(
+		logic::police_case_judge(station, id, logic::PoliceVerdict::Innocent)
+	);
 
 	// assert
-	REQUIRE(csim::police_custody().size() == 1u);
-	csim::PoliceCustody const & custody = csim::police_custody()[0];
-	CHECK(custody.entity == entt::entity { 2u });
-	REQUIRE(custody.until);
-	CHECK(
-		*custody.until
-		== csim::CalendarTimestamp { 30u } + csim::skPoliceSentence
-	);
-	CHECK(csim::police_tally().convicted == 1u);
-	CHECK(csim::police_tally().acquitted == 0u);
-	csim::police_clear();
+	REQUIRE(judged);
+	CHECK(judged->value == 22u);
+	REQUIRE(station.sentenced.size() == 1u);
+	CHECK(station.sentenced[0].first.value == 22u);
+	CHECK(station.sentenced[0].second == id);
+	CHECK(logic::police_tally().convicted == 1u);
+	CHECK(logic::police_tally().acquitted == 0u);
+	logic::police_clear();
 }
 
 // -----------------------------------------------------------------------------
@@ -341,7 +387,7 @@ TEST_CASE("police [the cell holds someone asleep, and lets them go]") {
 	csim::police_custody_mut().emplace_back(
 		csim::PoliceCustody {
 			.entity = held,
-			.caseId = csim::skPoliceNone,
+			.caseId = UINT32_MAX,
 			.until = csim::CalendarTimestamp { town.tick }
 				+ csim::calendar_hours(3u),
 			.since = { town.tick },
@@ -392,7 +438,7 @@ TEST_CASE("police [a break in is called in, and officers work the case]") {
 	);
 
 	// act
-	town.run(csim::calendar_days(4u).ticks);
+	town.run(csim::calendar_days(8u).ticks);
 
 	// assert
 	REQUIRE(!csim::crimes().empty());
@@ -404,33 +450,39 @@ TEST_CASE("police [a break in is called in, and officers work the case]") {
 	REQUIRE(happened);
 
 	// -- the police heard about it
-	CHECK(csim::police_tally().reports > 0u);
-	csim::PoliceCase const * found = nullptr;
-	for (csim::PoliceCase const & each : csim::police_cases()) {
-		if (each.site == csim::household_home(live[9])) { found = &each; }
+	CHECK(logic::police_tally().reports > 0u);
+	api::Place const home = (
+		csim::police_place_of(csim::household_home(live[9]))
+	);
+	logic::PoliceCase const * found = nullptr;
+	for (logic::PoliceCase const & each : logic::police_cases()) {
+		if (each.place == home) { found = &each; }
 	}
 	REQUIRE(found);
-	csim::PoliceCase const & policeCase = *found;
-	CHECK(policeCase.debugCrime == 0u);
+	logic::PoliceCase const & policeCase = *found;
+	CHECK(csim::police_case_crime(policeCase.id) == 0u);
 
 	// -- and went out for it, whether or not anyone was in
 	CHECK(!policeCase.leadsDone.empty());
 	CHECK(policeCase.notes.size() > 2u);
-	CHECK(policeCase.status != csim::PoliceCaseStatus::Queued);
+	CHECK(policeCase.status != logic::PoliceCaseStatus::Queued);
 
 	// -- and the victim is never a suspect
-	for (csim::PoliceSuspect const & suspect : policeCase.suspects) {
-		CHECK(csim::police_people()[suspect.person].entity != victim);
+	for (logic::PoliceSuspect const & suspect : policeCase.suspects) {
+		CHECK(
+			logic::police_people()[suspect.person].id
+			!= csim::police_id_of(victim)
+		);
 	}
 	MESSAGE(
 		"case status: ",
-		std::string { csim::police_case_status_name(policeCase.status) },
+		std::string { logic::police_case_status_name(policeCase.status) },
 		", statements ",
 		policeCase.statements.size(),
 		", suspects ",
 		policeCase.suspects.size()
 	);
-	for (csim::PoliceCaseNote const & note : policeCase.notes) {
+	for (logic::PoliceCaseNote const & note : policeCase.notes) {
 		MESSAGE(csim::calendar_date(note.at).hour, ": ", note.text);
 	}
 }

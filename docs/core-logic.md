@@ -1,7 +1,7 @@
 # Core logic: decision code behind an interface
 
-Status: approved. Steps 1 and 2 (scaffolding, vocabulary) are done; the
-concrete police interface comes to the user for sign-off before step 3.
+Status: done for the police. Police logic lives in `logic/police` and only
+sees `logic/api/police.hpp`; the review at the end lists what is left.
 
 ## Why
 
@@ -252,3 +252,33 @@ change.
    memory, so it's fair. But character memory is a world-side system, and this
    is the one place the pilot's logic reads it. Fine for the pilot, or keep it
    out until memory itself has an interface?
+
+## Review, after moving the police
+
+What police logic uses, all of it in `logic/api/police.hpp`:
+
+- **Station:** the time, place names and kinds, the tip line, the officer
+  roster, residents, staff and name lookups in the town's records. Requests:
+  file a call into a case, sentence, release.
+- **Officer:** id, time, shift, where it is, whether it's at the station, who
+  it can see, acquaintances by looks. Talking: knock, ask for id, ask what was
+  seen, ask where someone was. Requests: go somewhere, go to the station,
+  arrest, radio.
+
+One change from the approved sketch: `arrest` returns the arrested person's
+record, as anyone arrested has to show their id. Without it the police could
+never charge someone they caught running.
+
+Shortcuts left, all on the world's side of the line, for later:
+
+- **Citizens calling the police** (`characters_police_report` in sim) still
+  read `CrimeNotice::entity` to tell who a witness was watching, and
+  `crimes()` for a crime's kind and place. The fix is moving witness and
+  victim decisions into logic, which needs an interface to memory.
+- **`recordsByName`** returns the first person with the name. Two people
+  sharing a name will be mixed up, which is fair for records, but is a choice.
+- **`seen()`** includes anyone inside the place the officer looks into, even
+  when out of sight, standing in for looking around a room.
+- **`knock()`** brings anyone home to the door, woken if asleep, without
+  changing their sleep.
+- **`acquaintances()`** reads the officer's own memory of names and faces.

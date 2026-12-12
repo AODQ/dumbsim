@@ -96,6 +96,8 @@ add_library(
 	STATIC
 	logic/api/api.cpp
 	logic/api/character-name.cpp
+	logic/police/police-case.cpp
+	logic/police/police-work.cpp
 )
 target_include_directories(
 	crime-sim-logic

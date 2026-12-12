@@ -4756,16 +4756,6 @@ auto impl_scenario_police_hire(ImplScenarioData & data, usize & next) -> void
 			);
 		}
 	}
-	for (entt::entity const officer : officers) {
-		csim::PolicePerson & person = csim::police_person_mut(
-			csim::police_person_of_entity(
-				officer,
-				registry.get<csim::CharacterComponentName>(officer).value,
-				{}
-			)
-		);
-		person.officer = true;
-	}
 }
 
 // staffs every store, tavern, transit line and parcel depot, and gives

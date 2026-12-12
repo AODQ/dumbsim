@@ -739,11 +739,18 @@ auto impl_stats_police(
 	// -- officers, by what they are doing
 	std::unordered_map<u8, std::vector<entt::entity>> stages {};
 	std::vector<entt::entity> onShift {};
+	for (
+		csim::logic::PoliceOfficer const & data
+		: csim::logic::police_officers()
+	) {
+		entt::entity const officer = csim::police_entity_of(data.id);
+		if (!registry.valid(officer)) { continue; }
+		stages[static_cast<u8>(data.stage)].emplace_back(officer);
+	}
 	auto const officers = (
 		registry.view<csim::CharacterComponentOfficer const>()
 	);
-	for (auto const [officer, data] : officers.each()) {
-		stages[static_cast<u8>(data.stage)].emplace_back(officer);
+	for (entt::entity const officer : officers) {
 		if (csim::character_officer_on_shift(registry, officer, now)) {
 			onShift.emplace_back(officer);
 		}
@@ -757,8 +764,8 @@ auto impl_stats_police(
 			.members = onShift,
 		}
 	);
-	impl_stats_each<csim::PoliceOfficerStage>(
-		[&](csim::PoliceOfficerStage const stage) {
+	impl_stats_each<csim::logic::PoliceOfficerStage>(
+		[&](csim::logic::PoliceOfficerStage const stage) {
 			std::vector<entt::entity> & of = stages[static_cast<u8>(stage)];
 			record.gauge(
 				"police",
@@ -773,9 +780,12 @@ auto impl_stats_police(
 	std::unordered_map<u8, u32> statuses {};
 	std::vector<std::pair<f32, entt::entity>> waiting {};
 	usize leads = 0u;
-	for (csim::PoliceCase const & policeCase : csim::police_cases()) {
+	for (
+		csim::logic::PoliceCase const & policeCase
+		: csim::logic::police_cases()
+	) {
 		statuses[static_cast<u8>(policeCase.status)] += 1u;
-		if (csim::police_case_retired(policeCase.status)) { continue; }
+		if (csim::logic::police_case_retired(policeCase.status)) { continue; }
 		leads += policeCase.leads.size();
 		u64 const age = now.tick - policeCase.reported.tick;
 		waiting.emplace_back(
@@ -784,13 +794,13 @@ auto impl_stats_police(
 			entt::null
 		);
 	}
-	impl_stats_each<csim::PoliceCaseStatus>(
-		[&](csim::PoliceCaseStatus const status) {
+	impl_stats_each<csim::logic::PoliceCaseStatus>(
+		[&](csim::logic::PoliceCaseStatus const status) {
 			std::string const name = (
 				std::format("cases {}", csim::enum_name(status))
 			);
 			f32 const count = static_cast<f32>(statuses[static_cast<u8>(status)]);
-			if (csim::police_case_retired(status)) {
+			if (csim::logic::police_case_retired(status)) {
 				record.counter("police", name, static_cast<f64>(count));
 			} else {
 				record.gauge("police", name, count);
@@ -816,19 +826,20 @@ auto impl_stats_police(
 		static_cast<f32>(held.size()),
 		{ .members = held }
 	);
-	csim::PoliceTally const & tally = csim::police_tally();
+	csim::logic::PoliceTally const & tally = csim::logic::police_tally();
+	csim::PoliceTruthTally const & truth = csim::police_truth_tally();
 	record.counter("police", "tips taken", static_cast<f64>(tally.reports));
 	record.counter("police", "arrests", static_cast<f64>(tally.arrests));
 	record.counter("police", "convicted", static_cast<f64>(tally.convicted));
 	record.counter(
 		"police",
 		"convicted wrongly",
-		static_cast<f64>(tally.convicted - tally.convictedRightly)
+		static_cast<f64>(tally.convicted - truth.convictedRightly)
 	);
 	record.counter(
 		"police",
 		"acquitted wrongly",
-		static_cast<f64>(tally.acquittedWrongly)
+		static_cast<f64>(truth.acquittedWrongly)
 	);
 	record.counter("police", "gone cold", static_cast<f64>(tally.cold));
 }

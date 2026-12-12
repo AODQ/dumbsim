@@ -2,6 +2,8 @@
 
 #include <srat/core-types.hpp>
 
+#include <compare>
+
 #include <bit>
 #include <string_view>
 

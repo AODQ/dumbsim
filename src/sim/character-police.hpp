@@ -3,6 +3,7 @@
 #include <sim/calendar.hpp>
 #include <sim/police.hpp>
 #include <sim/schedule.hpp>
+#include <sim/world-site.hpp>
 #include <sim/zone-region.hpp>
 
 #include <srat/core-types.hpp>
@@ -39,34 +40,13 @@ namespace csim
 
 namespace csim
 {
-	enum struct PoliceOfficerStage : u8 {
-		// off shift
-		Off,
-		// at the station, with nothing to do
-		Station,
-		// on the way somewhere for a lead
-		Going,
-		// working a lead where it is, until busyUntil
-		Working,
-		// on the way back to the station
-		Returning,
-	};
-
+	// someone on the force; what it decides to do is police logic's
 	struct CharacterComponentOfficer {
 		u32 pair;
 		// works at a desk, rather than out in the field
 		bool desk;
-		PoliceOfficerStage stage { PoliceOfficerStage::Off };
-		// what it is working
-		std::optional<PoliceLead> lead {};
-		// where it is going
-		std::optional<ZoneRegion> headed {};
-		// when the stage began, and when what it is doing is done
-		CalendarTimestamp since {};
-		CalendarTimestamp busyUntil {};
-		// who it already talked to on its case, and which case that is
-		std::vector<entt::entity> talkedTo {};
-		u32 talkedCase { skPoliceNone };
+		// where it was last sent, once there
+		std::optional<WorldSite> headed {};
 	};
 
 	// returns true if the officer's shift is on now
@@ -106,9 +86,6 @@ namespace csim
 
 	// has victims and witnesses call the tip line
 	auto characters_police_report(CharactersPoliceInfo const & info) -> void;
-
-	// takes reports in, hands cases out, and moves officers through them
-	auto characters_police_work(CharactersPoliceInfo const & info) -> void;
 
 	// puts anyone held into the cell, and lets them out once their time is up
 	auto characters_police_custody(CharactersPoliceInfo const & info) -> void;

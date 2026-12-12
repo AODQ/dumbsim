@@ -25,7 +25,7 @@ namespace csim
 	};
 
 	struct AppPolicePanelInfo {
-		entt::registry const & registry;
+		entt::registry & registry;
 		CalendarTimestamp now;
 		AppPoliceState & state;
 		// set to whoever was clicked on

@@ -1,45 +1,59 @@
 #include <sim/police.hpp>
 
+#include <sim/character-activity.hpp>
+#include <sim/character-agenda.hpp>
+#include <sim/character-appearance.hpp>
+#include <sim/character-crime-talk.hpp>
+#include <sim/character-demeanour.hpp>
+#include <sim/character-household.hpp>
+#include <sim/character-memory.hpp>
+#include <sim/character-name.hpp>
+#include <sim/character-police.hpp>
+#include <sim/character-question.hpp>
+#include <sim/character-routine.hpp>
+#include <sim/character.hpp>
+#include <sim/conversation.hpp>
 #include <sim/crime.hpp>
-#include <sim/memory-report.hpp>
+#include <sim/household.hpp>
+#include <sim/house.hpp>
 
 #include <algorithm>
 #include <format>
+#include <unordered_map>
 
 // -----------------------------------------------------------------------------
 // -- impl
 // -----------------------------------------------------------------------------
 
-// how far apart two accounts of the same crime may be, and how long after it a
-//   victim may still name someone
-static constexpr csim::CalendarDuration skImplPoliceSameCrime = (
-	csim::calendar_hours(12u)
+namespace api = csim::api;
+
+// how far officers can talk to anyone they see
+static constexpr i32 skImplPoliceTalkRange = 8;
+
+// inclination under which people show their id to an officer
+static constexpr i32 skImplPoliceCompliant = 60;
+
+// how long an officer is sent out for at a time
+static constexpr csim::CalendarDuration skImplPoliceTravelMost = (
+	csim::calendar_hours(2u)
 );
-static constexpr csim::CalendarDuration skImplPoliceAccusationWindow = (
-	csim::calendar_days(7u)
-);
-
-// how much each kind of report counts against whoever it describes, at full
-//   credibility
-static constexpr i32 skImplPoliceLiveWeight = 40;
-static constexpr i32 skImplPoliceReportWeight = 30;
-static constexpr i32 skImplPoliceAccusationWeight = 15;
-
-// credibility of anyone who won't give a name, and of a victim's hunch
-static constexpr u8 skImplPoliceAnonymousCredibility = 40u;
-static constexpr u8 skImplPoliceAccusationCredibility = 60u;
-
-// traits it takes for a description to mean anything
-static constexpr u32 skImplPoliceLooksLeast = 3u;
 
 struct ImplPoliceState {
 	std::optional<csim::PoliceStationCreateInfo> station {};
-	std::vector<csim::PolicePerson> people {};
-	std::vector<csim::PoliceCase> cases {};
-	std::vector<csim::PoliceCustody> custody {};
 	std::vector<csim::PolicePair> pairs {};
+	std::vector<csim::PoliceCustody> custody {};
+	// how many of the tip line's messages were read
 	u32 tipRead { 0u };
-	csim::PoliceTally tally {};
+	// ids, handed out in the order people are first asked
+	std::unordered_map<entt::entity, u32> ids {};
+	std::vector<entt::entity> idEntities {};
+	// the crime each tip line call was about, by its ticket, and each case
+	u32 debugTicketBase { 0u };
+	std::vector<u32> debugTicketCrimes {};
+	std::vector<u32> debugCaseCrimes {};
+	csim::PoliceTruthTally truth {};
+	// what was said over the radios, by message
+	std::vector<std::string> radio {};
 };
 
 static
@@ -48,6 +62,9 @@ auto impl_police() -> ImplPoliceState &
 	static ImplPoliceState sState {};
 	return sState;
 }
+
+// ids start well away from zero, so they don't pass for anything else
+static constexpr u32 skImplPoliceIdBase = 10000u;
 
 // -----------------------------------------------------------------------------
 // -- police station
@@ -66,431 +83,88 @@ auto csim::police_station() -> PoliceStationCreateInfo const *
 	return state.station ? &*state.station : nullptr;
 }
 
-auto csim::police_tip_read_mut() -> u32 &
-{
-	return impl_police().tipRead;
-}
-
 auto csim::police_clear() -> void
 {
 	impl_police() = ImplPoliceState {};
+	logic::police_clear();
+}
+
+auto csim::police_pair_add(PolicePair const & pair) -> u32
+{
+	std::vector<PolicePair> & pairs = impl_police().pairs;
+	pairs.emplace_back(pair);
+	return static_cast<u32>(pairs.size() - 1u);
+}
+
+auto csim::police_pairs() -> srat::slice<PolicePair const>
+{
+	std::vector<PolicePair> const & pairs = impl_police().pairs;
+	return { pairs.data(), pairs.size() };
 }
 
 // -----------------------------------------------------------------------------
-// -- police person
+// -- police identities and places
 // -----------------------------------------------------------------------------
 
-auto csim::police_people() -> srat::slice<PolicePerson const>
+auto csim::police_id_of(entt::entity const character) -> api::IdNumber
 {
-	std::vector<PolicePerson> const & people = impl_police().people;
-	return { people.data(), people.size() };
-}
-
-auto csim::police_person_resolve(u32 person) -> u32
-{
-	std::vector<PolicePerson> const & people = impl_police().people;
-	while (person < people.size() && people[person].sameAs != skPoliceNone) {
-		person = people[person].sameAs;
-	}
-	return person;
-}
-
-auto csim::police_person_text(u32 const index) -> std::string
-{
-	std::vector<PolicePerson> const & people = impl_police().people;
-	if (index >= people.size()) { return "nobody"; }
-	PolicePerson const & person = people[police_person_resolve(index)];
-	if (person.name) { return character_name_text(*person.name); }
-	return std::format("unknown #{}", index);
-}
-
-auto csim::police_person_mut(u32 const person) -> PolicePerson &
-{
-	std::vector<PolicePerson> & people = impl_police().people;
-	SRAT_ASSERT(person < people.size());
-	return people[person];
-}
-
-auto csim::police_person_of_entity(
-	entt::entity const entity,
-	CharacterName const name,
-	CalendarTimestamp const now
-) -> u32
-{
-	std::vector<PolicePerson> & people = impl_police().people;
-
-	// -- someone already identified
-	for (u32 index = 0u; index < people.size(); ++index) {
-		if (people[index].sameAs != skPoliceNone) { continue; }
-		if (people[index].entity == entity) { return index; }
-	}
-
-	// -- someone only known by the name, who turns out to be them
-	for (u32 index = 0u; index < people.size(); ++index) {
-		PolicePerson & person = people[index];
-		bool const named = (
-			person.sameAs == skPoliceNone
-			&& person.entity == entt::null
-			&& person.name
-			&& *person.name == name
-		);
-		if (!named) { continue; }
-		person.entity = entity;
-		return index;
-	}
-
-	// -- someone new
-	people.emplace_back(
-		PolicePerson {
-			.name = name,
-			.looks = {},
-			.entity = entity,
-			.home = std::nullopt,
-			.sameAs = skPoliceNone,
-			.noted = now,
-		}
+	ImplPoliceState & state = impl_police();
+	auto const found = state.ids.find(character);
+	if (found != state.ids.end()) { return { found->second }; }
+	u32 const id = (
+		skImplPoliceIdBase + static_cast<u32>(state.idEntities.size())
 	);
-	return static_cast<u32>(people.size() - 1u);
+	state.ids.emplace(character, id);
+	state.idEntities.emplace_back(character);
+	return { id };
 }
 
-auto csim::police_person_of_name(
-	CharacterName const name,
-	CalendarTimestamp const now
-) -> u32
+auto csim::police_entity_of(api::IdNumber const id) -> entt::entity
 {
-	std::vector<PolicePerson> & people = impl_police().people;
-	for (u32 index = 0u; index < people.size(); ++index) {
-		PolicePerson const & person = people[index];
-		bool const named = (
-			person.sameAs == skPoliceNone && person.name && *person.name == name
-		);
-		if (named) { return index; }
-	}
-	people.emplace_back(
-		PolicePerson {
-			.name = name,
-			.looks = {},
-			.entity = entt::null,
-			.home = std::nullopt,
-			.sameAs = skPoliceNone,
-			.noted = now,
-		}
-	);
-	return static_cast<u32>(people.size() - 1u);
+	std::vector<entt::entity> const & entities = impl_police().idEntities;
+	if (id.value < skImplPoliceIdBase) { return entt::null; }
+	u32 const index = id.value - skImplPoliceIdBase;
+	return index < entities.size() ? entities[index] : entt::null;
 }
 
-auto csim::police_person_described(
-	CharacterTraits const & looks,
-	CalendarTimestamp const now
-) -> u32
+auto csim::police_place_of(WorldSite const site) -> api::Place
 {
-	std::vector<PolicePerson> & people = impl_police().people;
-	people.emplace_back(
-		PolicePerson {
-			.name = std::nullopt,
-			.looks = looks,
-			.entity = entt::null,
-			.home = std::nullopt,
-			.sameAs = skPoliceNone,
-			.noted = now,
-		}
-	);
-	return static_cast<u32>(people.size() - 1u);
+	return { site.id };
 }
 
-auto csim::police_person_described_in(
-	PoliceCase const & policeCase,
-	CharacterTraits const & looks,
-	CalendarTimestamp const now
-) -> u32
+auto csim::police_site_of(api::Place const place) -> WorldSite
 {
-	std::vector<PolicePerson> & people = impl_police().people;
-	for (PoliceLink const & link : policeCase.links) {
-		if (link.to.kind != PoliceNodeKind::Person) { continue; }
-		u32 const index = police_person_resolve(static_cast<u32>(link.to.index));
-		PolicePerson & person = people[index];
-		bool const fits = (
-			!person.name
-			&& person.entity == entt::null
-			&& person.looks.shared(looks) >= skImplPoliceLooksLeast
-			&& person.looks.agrees(looks)
-		);
-		if (!fits) { continue; }
-		person.looks.learn(looks);
-		return index;
-	}
-	return police_person_described(looks, now);
-}
-
-auto csim::police_person_merge(u32 into, u32 from) -> void
-{
-	into = police_person_resolve(into);
-	from = police_person_resolve(from);
-	if (into == from) { return; }
-	PolicePerson & kept = police_person_mut(into);
-	PolicePerson & gone = police_person_mut(from);
-	kept.looks.learn(gone.looks);
-	if (!kept.name) { kept.name = gone.name; }
-	if (kept.entity == entt::null) { kept.entity = gone.entity; }
-	if (!kept.home) { kept.home = gone.home; }
-	gone.sameAs = into;
-}
-
-auto csim::police_people_fitting(
-	CharacterTraits const & looks,
-	u32 const except
-) -> std::vector<u32>
-{
-	std::vector<u32> fitting {};
-	if (looks.count() < skImplPoliceLooksLeast) { return fitting; }
-	std::vector<PolicePerson> const & people = impl_police().people;
-	u32 const self = police_person_resolve(except);
-	for (u32 index = 0u; index < people.size(); ++index) {
-		PolicePerson const & person = people[index];
-		bool const fits = (
-			index != self
-			&& person.sameAs == skPoliceNone
-			&& !person.officer
-			&& person.entity != entt::null
-			&& person.looks.shared(looks) >= skImplPoliceLooksLeast
-			&& person.looks.agrees(looks)
-		);
-		if (fits) { fitting.emplace_back(index); }
-	}
-	return fitting;
+	return { place.id };
 }
 
 // -----------------------------------------------------------------------------
-// -- names
+// -- police custody
 // -----------------------------------------------------------------------------
 
-auto csim::police_statement_kind_name(
-	PoliceStatementKind const kind
-) -> char const *
+auto csim::police_custody() -> srat::slice<PoliceCustody const>
 {
-	switch (kind) {
-		case PoliceStatementKind::ReportLive: return "reported as it happened";
-		case PoliceStatementKind::Report: return "reported";
-		case PoliceStatementKind::Accusation: return "accused";
-		case PoliceStatementKind::SeenInside: return "saw inside";
-		case PoliceStatementKind::SeenNear: return "saw nearby";
-		case PoliceStatementKind::NothingSeen: return "saw nothing";
-		case PoliceStatementKind::Refused: return "wouldn't say";
-		case PoliceStatementKind::Alibi: return "says was at";
-		case PoliceStatementKind::Whereabouts: return "says was seen at";
-		case PoliceStatementKind::IdChecked: return "id checked";
-		case PoliceStatementKind::IdRefused: return "refused id";
-		case PoliceStatementKind::Arrested: return "arrested fleeing";
-		case PoliceStatementKind::Records: return "records";
-		case PoliceStatementKind::Analysis: return "desk work";
-		case PoliceStatementKind::Count: break;
-	}
-	return "?";
+	std::vector<PoliceCustody> const & custody = impl_police().custody;
+	return { custody.data(), custody.size() };
 }
 
-auto csim::police_link_reason_name(
-	PoliceLinkReason const reason
-) -> char const *
+auto csim::police_custody_mut() -> std::vector<PoliceCustody> &
 {
-	switch (reason) {
-		case PoliceLinkReason::Said: return "said";
-		case PoliceLinkReason::About: return "about";
-		case PoliceLinkReason::At: return "at";
-		case PoliceLinkReason::LivesAt: return "lives at";
-		case PoliceLinkReason::WorksAt: return "works at";
-		case PoliceLinkReason::NameMatches: return "name matches";
-		case PoliceLinkReason::LooksMatch: return "looks match";
-		case PoliceLinkReason::LooksLike: return "looks like";
-		case PoliceLinkReason::Contradicts: return "contradicts";
-		case PoliceLinkReason::Corroborates: return "corroborates";
-		case PoliceLinkReason::OtherCase: return "other case";
-		case PoliceLinkReason::Count: break;
-	}
-	return "?";
-}
-
-auto csim::police_lead_desk(PoliceLeadKind const kind) -> bool
-{
-	switch (kind) {
-		case PoliceLeadKind::Canvass:
-		case PoliceLeadKind::Visit:
-		case PoliceLeadKind::AskAbout:
-			return false;
-		case PoliceLeadKind::Residents:
-		case PoliceLeadKind::Records:
-		case PoliceLeadKind::Looks:
-		case PoliceLeadKind::Alibi:
-		case PoliceLeadKind::OtherCases:
-		case PoliceLeadKind::Count:
-			break;
-	}
-	return true;
-}
-
-auto csim::police_lead_kind_name(PoliceLeadKind const kind) -> char const *
-{
-	switch (kind) {
-		case PoliceLeadKind::Canvass: return "canvass the scene";
-		case PoliceLeadKind::Visit: return "visit";
-		case PoliceLeadKind::AskAbout: return "ask about";
-		case PoliceLeadKind::Residents: return "look up residents";
-		case PoliceLeadKind::Records: return "look up records";
-		case PoliceLeadKind::Looks: return "match description";
-		case PoliceLeadKind::Alibi: return "check alibi";
-		case PoliceLeadKind::OtherCases: return "check other cases";
-		case PoliceLeadKind::Count: break;
-	}
-	return "?";
-}
-
-auto csim::police_case_status_name(
-	PoliceCaseStatus const status
-) -> char const *
-{
-	switch (status) {
-		case PoliceCaseStatus::Queued: return "queued";
-		case PoliceCaseStatus::Active: return "active";
-		case PoliceCaseStatus::Review: return "awaiting verdict";
-		case PoliceCaseStatus::Guilty: return "guilty";
-		case PoliceCaseStatus::Innocent: return "innocent";
-		case PoliceCaseStatus::Cold: return "cold";
-	}
-	return "?";
-}
-
-auto csim::police_case_retired(PoliceCaseStatus const status) -> bool
-{
-	return (
-		status == PoliceCaseStatus::Guilty
-		|| status == PoliceCaseStatus::Innocent
-		|| status == PoliceCaseStatus::Cold
-	);
+	return impl_police().custody;
 }
 
 // -----------------------------------------------------------------------------
-// -- police case
+// -- police truth
 // -----------------------------------------------------------------------------
 
-auto csim::police_cases() -> srat::slice<PoliceCase const>
+auto csim::police_case_crime(u32 const caseId) -> u32
 {
-	std::vector<PoliceCase> const & cases = impl_police().cases;
-	return { cases.data(), cases.size() };
+	std::vector<u32> const & crimes = impl_police().debugCaseCrimes;
+	return caseId < crimes.size() ? crimes[caseId] : skPoliceNoCrime;
 }
 
-auto csim::police_case_mut(u32 const id) -> PoliceCase &
+auto csim::police_truth_tally() -> PoliceTruthTally const &
 {
-	std::vector<PoliceCase> & cases = impl_police().cases;
-	SRAT_ASSERT(id < cases.size());
-	return cases[id];
-}
-
-auto csim::police_case_link_add(
-	PoliceCase & policeCase,
-	PoliceLink const & link
-) -> void
-{
-	bool const known = std::ranges::any_of(
-		policeCase.links,
-		[&](PoliceLink const & other) {
-			return (
-				other.reason == link.reason
-				&& other.from == link.from
-				&& other.to == link.to
-			);
-		}
-	);
-	if (!known) { policeCase.links.emplace_back(link); }
-}
-
-auto csim::police_case_lead_add(
-	PoliceCase & policeCase,
-	PoliceLead const & lead
-) -> void
-{
-	auto const same = [&](PoliceLead const & other) {
-		return (
-			other.kind == lead.kind
-			&& other.person == lead.person
-			&& other.subject == lead.subject
-			&& other.site == lead.site
-		);
-	};
-	bool const known = (
-		std::ranges::any_of(policeCase.leads, same)
-		|| std::ranges::any_of(policeCase.leadsDone, same)
-	);
-	if (!known) { policeCase.leads.emplace_back(lead); }
-}
-
-auto csim::police_case_statement_add(
-	PoliceCase & policeCase,
-	PoliceStatement const & statement,
-	PoliceLinkReason const about,
-	i32 const weight
-) -> u32
-{
-	u32 const index = static_cast<u32>(policeCase.statements.size());
-	policeCase.statements.emplace_back(statement);
-	policeCase.progressed = std::max(policeCase.progressed, statement.taken);
-	PoliceNode const node { PoliceNodeKind::Statement, index };
-	if (statement.source != skPoliceNone) {
-		police_case_link_add(
-			policeCase,
-			PoliceLink {
-				.reason = PoliceLinkReason::Said,
-				.from = { PoliceNodeKind::Person, statement.source },
-				.to = node,
-				.weight = 0,
-			}
-		);
-	}
-	if (statement.subject != skPoliceNone) {
-		police_case_link_add(
-			policeCase,
-			PoliceLink {
-				.reason = about,
-				.from = node,
-				.to = { PoliceNodeKind::Person, statement.subject },
-				.weight = weight * statement.credibility / 100,
-			}
-		);
-	}
-	if (statement.site) {
-		police_case_link_add(
-			policeCase,
-			PoliceLink {
-				.reason = PoliceLinkReason::At,
-				.from = node,
-				.to = { PoliceNodeKind::Place, statement.site->id },
-				.weight = 0,
-			}
-		);
-	}
-	return index;
-}
-
-auto csim::police_case_note(
-	PoliceCase & policeCase,
-	CalendarTimestamp const at,
-	entt::entity const officer,
-	std::string text
-) -> void
-{
-	policeCase.notes.emplace_back(
-		PoliceCaseNote { .at = at, .officer = officer, .text = std::move(text) }
-	);
-}
-
-auto csim::police_case_links_of(
-	PoliceCase const & policeCase,
-	PoliceNode const node
-) -> std::vector<PoliceLink>
-{
-	std::vector<PoliceLink> links {};
-	for (PoliceLink const & link : policeCase.links) {
-		if (link.from == node || link.to == node) { links.emplace_back(link); }
-	}
-	return links;
+	return impl_police().truth;
 }
 
 auto csim::police_message_text(
@@ -500,15 +174,9 @@ auto csim::police_message_text(
 	// -- an officer, over the radio
 	CommunicationPolice const & police = content.police;
 	if (content.kind == CommunicationKind::Radio) {
-		std::vector<PoliceCase> const & cases = impl_police().cases;
-		if (police.caseId >= cases.size()) { return "radio"; }
-		PoliceCase const & policeCase = cases[police.caseId];
-		if (police.note >= policeCase.notes.size()) { return "radio"; }
-		return std::format(
-			"case {}: {}",
-			police.caseId,
-			policeCase.notes[police.note].text
-		);
+		std::vector<std::string> const & radio = impl_police().radio;
+		if (police.note >= radio.size()) { return "radio"; }
+		return std::format("case {}: {}", police.caseId, radio[police.note]);
 	}
 
 	// -- or someone calling the tip line
@@ -540,400 +208,1097 @@ auto csim::police_message_text(
 	return text;
 }
 
-// returns true if the person lives at the scene, as far as the case knows
+// -----------------------------------------------------------------------------
+// -- world helpers
+// -----------------------------------------------------------------------------
+
 static
-auto impl_police_lives_there(
-	csim::PoliceCase const & policeCase,
-	u32 const person
+auto impl_police_name(
+	entt::registry const & registry,
+	entt::entity const character
+) -> csim::CharacterName
+{
+	auto const * const name = (
+		registry.try_get<csim::CharacterComponentName>(character)
+	);
+	return name ? name->value : csim::CharacterName {};
+}
+
+// returns the home of the character, if it has one
+static
+auto impl_police_home(
+	entt::registry const & registry,
+	entt::entity const character
+) -> std::optional<csim::WorldSite>
+{
+	auto const * const member = (
+		registry.try_get<csim::CharacterComponentHousehold>(character)
+	);
+	if (!member || !csim::household_valid(member->household)) {
+		return std::nullopt;
+	}
+	return csim::household_home(member->household);
+}
+
+// returns the character as the town's records have them
+static
+auto impl_police_record(
+	entt::registry const & registry,
+	entt::entity const character
+) -> api::Record
+{
+	std::optional<csim::WorldSite> const home = (
+		impl_police_home(registry, character)
+	);
+	return api::Record {
+		.id = csim::police_id_of(character),
+		.name = impl_police_name(registry, character),
+		.home = (
+			home ? std::optional { csim::police_place_of(*home) } : std::nullopt
+		),
+	};
+}
+
+// returns where to stand to see to the site, outside its door for a house
+static
+auto impl_police_site_region(
+	csim::WorldSite const site
+) -> std::optional<csim::ZoneRegion>
+{
+	if (!csim::world_site_valid(site)) { return std::nullopt; }
+	csim::House const * const house = csim::house_of_site(site);
+	if (house) { return house->doorstep; }
+	srat::slice<csim::WorldSiteArea const> const areas = (
+		csim::world_site_areas(site)
+	);
+	if (areas.empty()) { return std::nullopt; }
+	return areas[0].region;
+}
+
+// returns the distance in tiles between two positions, or nothing on
+//   different floors
+static
+auto impl_police_distance(
+	csim::ZonePosition const & a,
+	csim::ZonePosition const & b
+) -> std::optional<i32>
+{
+	if (a.zone.id != b.zone.id) { return std::nullopt; }
+	i32v2 const offset = a.position - b.position;
+	return std::max(std::abs(offset.x), std::abs(offset.y));
+}
+
+static
+auto impl_police_position(
+	entt::registry const & registry,
+	entt::entity const character
+) -> csim::ZonePosition
+{
+	return registry.get<csim::CharacterComponentPosition>(character).value;
+}
+
+static
+auto impl_police_jailed(
+	entt::registry const & registry,
+	entt::entity const character
 ) -> bool
 {
-	return std::ranges::any_of(
-		policeCase.links,
-		[&](csim::PoliceLink const & link) {
-			bool const belongs = (
-				link.reason == csim::PoliceLinkReason::LivesAt
-				|| link.reason == csim::PoliceLinkReason::WorksAt
-			);
-			return (
-				belongs
-				&& link.from.kind == csim::PoliceNodeKind::Person
-				&& csim::police_person_resolve(static_cast<u32>(link.from.index))
-					== person
-				&& link.to.index == policeCase.site.id
-			);
-		}
-	);
+	return registry.all_of<csim::CharacterComponentJailed>(character);
 }
 
-auto csim::police_case_suspects_update(PoliceCase & policeCase) -> void
-{
-	// -- everything pointing at a person
-	std::vector<PoliceSuspect> suspects {};
-	for (PoliceLink const & link : policeCase.links) {
-		if (link.to.kind != PoliceNodeKind::Person || link.weight == 0) {
-			continue;
-		}
-		u32 const person = police_person_resolve(static_cast<u32>(link.to.index));
-		auto const it = std::ranges::find(
-			suspects,
-			person,
-			&PoliceSuspect::person
-		);
-		if (it != suspects.end()) {
-			it->score += link.weight;
-			continue;
-		}
-		suspects.emplace_back(
-			PoliceSuspect { .person = person, .score = link.weight }
-		);
-	}
-
-	// -- other than whoever was robbed, or works the case
-	std::erase_if(
-		suspects,
-		[&](PoliceSuspect const & suspect) {
-			return (
-				suspect.score <= 0
-				|| police_people()[suspect.person].officer
-				|| impl_police_lives_there(policeCase, suspect.person)
-			);
-		}
-	);
-	std::ranges::stable_sort(suspects, std::greater {}, &PoliceSuspect::score);
-	policeCase.suspects = std::move(suspects);
-}
-
-// returns the person the report describes, or skPoliceNone
+// returns when the officer's shift ends, if it is on
 static
-auto impl_police_actor_person(
-	csim::PoliceCase const & policeCase,
-	csim::MemoryReportActor const & actor,
-	u32 const teller,
+auto impl_police_shift_end(
+	entt::registry const & registry,
+	entt::entity const officer,
 	csim::CalendarTimestamp const now
-) -> u32
+) -> std::optional<csim::CalendarTimestamp>
 {
-	switch (actor.kind) {
-		case csim::MemoryReportActorKind::Unknown: return csim::skPoliceNone;
-		case csim::MemoryReportActorKind::Teller: return teller;
-		case csim::MemoryReportActorKind::Named:
-			return csim::police_person_of_name(actor.name, now);
-		case csim::MemoryReportActorKind::Looks:
-			if (actor.looks.count() < skImplPoliceLooksLeast) {
-				return csim::skPoliceNone;
-			}
-			return csim::police_person_described_in(policeCase, actor.looks, now);
+	if (!csim::character_officer_on_shift(registry, officer, now)) {
+		return std::nullopt;
 	}
-	return csim::skPoliceNone;
+	auto const & job = registry.get<csim::CharacterComponentJob>(officer);
+	u64 const time = now.tick % csim::skCalendarTicksPerDay;
+	u64 const today = now.tick - time;
+	u64 const start = job.shift.start.ticks;
+	u64 const from = (
+		time >= start
+		? today + start
+		: today - csim::skCalendarTicksPerDay + start
+	);
+	return csim::CalendarTimestamp { from + job.shift.length.ticks };
 }
 
-// returns the case the report is about, if there already is one
+// stops whatever the officer was sent out for
 static
-auto impl_police_case_find(
-	csim::CommunicationContent const & content
-) -> std::optional<u32>
+auto impl_police_stop(
+	entt::registry & registry,
+	entt::entity const officer,
+	csim::CalendarTimestamp const now
+) -> void
 {
-	csim::MemoryReport const & report = content.report;
-	if (!report.site) { return std::nullopt; }
-	bool const accuses = (
-		content.police.kind == csim::CommunicationPoliceKind::Accusation
+	auto & agenda = registry.get<csim::CharacterComponentAgenda>(officer);
+	std::optional<csim::CharacterAgendaEntry> const entry = (
+		agenda.agendaAtTimestamp(now)
 	);
-	csim::CalendarDuration const window = (
-		accuses ? skImplPoliceAccusationWindow : skImplPoliceSameCrime
+	if (entry && entry->purpose == csim::CharacterAgendaPurpose::Investigate) {
+		agenda.endEntryInProgress(now);
+	}
+}
+
+// sends the officer on foot to the region, for as long as it may take
+static
+auto impl_police_go(
+	entt::registry & registry,
+	entt::entity const officer,
+	csim::ZoneRegion const region,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	csim::CalendarTimestamp const end = now + skImplPoliceTravelMost;
+	auto & agenda = registry.get<csim::CharacterComponentAgenda>(officer);
+	std::optional<csim::CharacterAgendaEntry> const entry = (
+		agenda.agendaAtTimestamp(now)
 	);
-	std::vector<csim::PoliceCase> const & cases = impl_police().cases;
-	for (u32 index = static_cast<u32>(cases.size()); index-- > 0u;) {
-		csim::PoliceCase const & policeCase = cases[index];
-		bool const decided = (
-			policeCase.status == csim::PoliceCaseStatus::Guilty
-			|| policeCase.status == csim::PoliceCaseStatus::Innocent
-		);
-		if (decided || policeCase.site != *report.site) { continue; }
-		csim::CalendarDuration const apart = (
-			report.timestamp > policeCase.happened
-			? report.timestamp - policeCase.happened
-			: policeCase.happened - report.timestamp
-		);
-		if (apart <= window) { return index; }
+	bool const going = (
+		entry
+		&& entry->purpose == csim::CharacterAgendaPurpose::Investigate
+		&& entry->region == region
+		&& entry->end > now + csim::calendar_minutes(10u)
+	);
+	if (going) { return; }
+	agenda.clear(now, end);
+	bool const added = agenda.add(
+		csim::CharacterAgendaEntry {
+			.purpose = csim::CharacterAgendaPurpose::Investigate,
+			.region = region,
+			.start = now,
+			.end = end,
+		}
+	);
+	SRAT_ASSERT(added);
+}
+
+// keeps an officer back at the station at its desk until the shift ends
+static
+auto impl_police_desk_keep(
+	entt::registry & registry,
+	entt::entity const officer,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	impl_police_stop(registry, officer, now);
+	auto & agenda = registry.get<csim::CharacterComponentAgenda>(officer);
+	if (agenda.agendaAtTimestamp(now)) { return; }
+	std::optional<csim::CalendarTimestamp> const end = (
+		impl_police_shift_end(registry, officer, now)
+	);
+	if (!end || *end <= now) { return; }
+	agenda.clearCasual(now, *end);
+	if (agenda.overlaps(now, *end)) { return; }
+	(void)agenda.add(
+		csim::CharacterAgendaEntry {
+			.purpose = csim::CharacterAgendaPurpose::Work,
+			.region = csim::police_station()->desks,
+			.start = now,
+			.end = *end,
+		}
+	);
+}
+
+// returns how the person comes across to anyone watching
+static
+auto impl_police_demeanour(
+	entt::registry const & registry,
+	entt::entity const character
+) -> api::Demeanour
+{
+	switch (csim::character_demeanour(registry, character).kind) {
+		case csim::CharacterDemeanourKind::Calm: return api::Demeanour::Calm;
+		case csim::CharacterDemeanourKind::Following:
+			return api::Demeanour::Following;
+		case csim::CharacterDemeanourKind::Staring:
+			return api::Demeanour::Staring;
+		case csim::CharacterDemeanourKind::Sneaking:
+			return api::Demeanour::Sneaking;
+		case csim::CharacterDemeanourKind::Fleeing:
+			return api::Demeanour::Fleeing;
+	}
+	return api::Demeanour::Calm;
+}
+
+// returns how a report describes someone, if it does
+static
+auto impl_police_description(
+	csim::MemoryReportActor const & actor
+) -> std::optional<api::Description>
+{
+	if (actor.kind == csim::MemoryReportActorKind::Named) {
+		return api::Description { .name = actor.name, .looks = {} };
+	}
+	if (actor.kind == csim::MemoryReportActorKind::Looks) {
+		return api::Description { .name = std::nullopt, .looks = actor.looks };
 	}
 	return std::nullopt;
 }
 
-auto csim::police_report_take(PoliceReportInfo const & reportInfo) -> u32
+// -----------------------------------------------------------------------------
+// -- the station, as police logic sees it
+// -----------------------------------------------------------------------------
+
+namespace
 {
+	class ImplPoliceStation final : public api::Station {
+	public:
+		explicit ImplPoliceStation(csim::PoliceBridgeInfo const & info)
+			: implInfo(info)
+		{
+			// -- who is on the force, and where they are
+			entt::registry & registry = info.registry;
+			csim::PoliceStationCreateInfo const & station = (
+				*csim::police_station()
+			);
+			srat::slice<csim::PolicePair const> const pairs = csim::police_pairs();
+			for (u32 pair = 0u; pair < pairs.size(); ++pair) {
+				for (bool const desk : { false, true }) {
+					entt::entity const officer = (
+						desk ? pairs[pair].desk : pairs[pair].field
+					);
+					if (!registry.valid(officer)) { continue; }
+					implOfficers.emplace_back(
+						api::OfficerStatus {
+							.id = csim::police_id_of(officer),
+							.name = impl_police_name(registry, officer),
+							.pair = pair,
+							.desk = desk,
+							.onShift = (
+								csim::character_officer_on_shift(
+									registry,
+									officer,
+									info.timestamp
+								)
+								&& !impl_police_jailed(registry, officer)
+							),
+							.atStation = csim::zone_region_contains(
+								station.desks,
+								impl_police_position(registry, officer)
+							),
+						}
+					);
+				}
+			}
+		}
+
+		auto now() const -> csim::CalendarTimestamp override
+		{
+			return implInfo.timestamp;
+		}
+
+		auto placeName(api::Place const place) const -> std::string_view override
+		{
+			csim::WorldSite const site = csim::police_site_of(place);
+			if (!csim::world_site_valid(site)) { return "somewhere"; }
+			return csim::world_site_name(site);
+		}
+
+		auto placeKind(api::Place const place) const -> api::PlaceKind override
+		{
+			csim::WorldSite const site = csim::police_site_of(place);
+			if (!csim::world_site_valid(site)) { return api::PlaceKind::Other; }
+			switch (csim::world_site_kind(site)) {
+				case csim::WorldSiteKind::Home: return api::PlaceKind::Home;
+				case csim::WorldSiteKind::Workplace:
+					return api::PlaceKind::Workplace;
+				case csim::WorldSiteKind::Store: return api::PlaceKind::Store;
+				case csim::WorldSiteKind::Meeting: return api::PlaceKind::Meeting;
+				case csim::WorldSiteKind::Vehicle: break;
+			}
+			return api::PlaceKind::Other;
+		}
+
+		auto tipLine() -> std::vector<api::TipReport> override;
+
+		auto officers() const
+			-> srat::slice<api::OfficerStatus const> override
+		{
+			return { implOfficers.data(), implOfficers.size() };
+		}
+
+		auto residents(
+			api::Place const home
+		) const -> std::vector<api::Record> override
+		{
+			std::vector<api::Record> records {};
+			csim::WorldSite const site = csim::police_site_of(home);
+			for (csim::Household const household : csim::households()) {
+				if (csim::household_home(household) != site) { continue; }
+				for (
+					entt::entity const member
+					: csim::household_members(household)
+				) {
+					records.emplace_back(
+						impl_police_record(implInfo.registry, member)
+					);
+				}
+			}
+			return records;
+		}
+
+		auto staff(
+			api::Place const workplace
+		) const -> std::vector<api::Record> override
+		{
+			std::vector<api::Record> records {};
+			std::optional<csim::Workplace> const found = (
+				csim::workplace_of_site(csim::police_site_of(workplace))
+			);
+			if (!found) { return records; }
+			for (entt::entity const worker : csim::workplace_workers(*found)) {
+				records.emplace_back(impl_police_record(implInfo.registry, worker));
+			}
+			return records;
+		}
+
+		auto recordsByName(
+			csim::CharacterName const name
+		) const -> std::optional<api::Record> override
+		{
+			entt::registry const & registry = implInfo.registry;
+			for (
+				auto const [entity, known]
+				: registry.view<csim::CharacterComponentName const>().each()
+			) {
+				if (known.value == name) {
+					return impl_police_record(registry, entity);
+				}
+			}
+			return std::nullopt;
+		}
+
+		auto file(u32 const ticket, u32 const caseId) -> void override
+		{
+			ImplPoliceState & state = impl_police();
+			u32 const index = ticket - state.debugTicketBase;
+			u32 const crime = (
+				index < state.debugTicketCrimes.size()
+				? state.debugTicketCrimes[index]
+				: csim::skPoliceNoCrime
+			);
+			if (caseId >= state.debugCaseCrimes.size()) {
+				state.debugCaseCrimes.resize(caseId + 1u, csim::skPoliceNoCrime);
+			}
+			if (state.debugCaseCrimes[caseId] == csim::skPoliceNoCrime) {
+				state.debugCaseCrimes[caseId] = crime;
+			}
+		}
+
+		auto sentence(
+			api::IdNumber const id,
+			u32 const caseId,
+			std::optional<csim::CalendarDuration> const length
+		) -> void override
+		{
+			entt::entity const entity = csim::police_entity_of(id);
+			if (!implInfo.registry.valid(entity)) { return; }
+			std::optional<csim::CalendarTimestamp> const until = (
+				length
+				? std::optional { implInfo.timestamp + *length }
+				: std::nullopt
+			);
+			for (csim::PoliceCustody & custody : impl_police().custody) {
+				if (custody.entity != entity || custody.caseId != caseId) {
+					continue;
+				}
+				custody.until = until;
+				return;
+			}
+			impl_police().custody.emplace_back(
+				csim::PoliceCustody {
+					.entity = entity,
+					.caseId = caseId,
+					.until = until,
+					.since = implInfo.timestamp,
+				}
+			);
+		}
+
+		auto release(u32 const caseId) -> void override
+		{
+			for (csim::PoliceCustody & custody : impl_police().custody) {
+				if (custody.caseId == caseId && !custody.until) {
+					custody.until = implInfo.timestamp;
+				}
+			}
+		}
+
+	private:
+		csim::PoliceBridgeInfo const & implInfo;
+		std::vector<api::OfficerStatus> implOfficers {};
+	};
+}
+
+auto ImplPoliceStation::tipLine() -> std::vector<api::TipReport>
+{
+	std::vector<api::TipReport> reports {};
+	csim::PoliceStationCreateInfo const & station = *csim::police_station();
+	if (!csim::comms_channel_valid(station.tipLine)) { return reports; }
+	entt::registry const & registry = implInfo.registry;
 	ImplPoliceState & state = impl_police();
-	CommunicationContent const & content = reportInfo.content;
-	MemoryReport const & report = content.report;
-	CalendarTimestamp const now = reportInfo.now;
-	state.tally.reports += 1u;
-	CommunicationPoliceKind const kind = content.police.kind;
-	bool const live = kind == CommunicationPoliceKind::Live;
-
-	// -- a case it fits, or a new one
-	std::optional<u32> const found = impl_police_case_find(content);
-	u32 const id = (
-		found ? *found : static_cast<u32>(state.cases.size())
+	srat::slice<csim::CommsMessage const> const messages = (
+		csim::comms_channel_messages(station.tipLine)
 	);
-	if (!found) {
-		state.tally.cases += 1u;
-		state.cases.emplace_back(
-			PoliceCase {
-				.id = id,
-				.status = PoliceCaseStatus::Queued,
-				.action = report.action,
-				.site = report.site.value_or(WorldSite {}),
-				.happened = report.timestamp,
-				.reported = now,
-				.progressed = now,
-				.live = live,
-				.debugCrime = content.police.debugCrime,
-			}
+
+	// -- tickets of earlier ticks are no use now
+	state.debugTicketBase = state.tipRead;
+	state.debugTicketCrimes.clear();
+	for (; state.tipRead < messages.size(); ++state.tipRead) {
+		csim::CommsMessage const & message = messages[state.tipRead];
+		csim::CommunicationContent const & content = message.content;
+		csim::MemoryReport const & report = content.report;
+		state.debugTicketCrimes.emplace_back(content.police.debugCrime);
+		bool const call = (
+			content.kind == csim::CommunicationKind::PoliceReport
+			&& report.site
 		);
-	}
-	PoliceCase & policeCase = state.cases[id];
-	if (policeCase.status == PoliceCaseStatus::Cold) {
-		policeCase.status = PoliceCaseStatus::Queued;
-		police_case_note(policeCase, now, entt::null, "reopened by a new report");
-	}
-	if (live && !policeCase.live) { policeCase.live = true; }
-	if (policeCase.debugCrime == skPoliceNone) {
-		policeCase.debugCrime = content.police.debugCrime;
-	}
-
-	// -- who called, and who they describe
-	u32 const caller = (
-		reportInfo.caller == entt::null || content.police.anonymous
-		? skPoliceNone
-		: police_person_of_entity(reportInfo.caller, reportInfo.callerName, now)
-	);
-	if (caller != skPoliceNone && reportInfo.callerHome) {
-		police_person_mut(caller).home = reportInfo.callerHome;
-	}
-	u32 const subject = (
-		report.actorCount > 0u
-		? impl_police_actor_person(policeCase, report.actors[0], caller, now)
-		: skPoliceNone
-	);
-	u32 const victim = (
-		report.actorCount > 1u
-		? impl_police_actor_person(policeCase, report.actors[1], caller, now)
-		: skPoliceNone
-	);
-
-	// -- what it amounts to
-	PoliceStatementKind const statementKind = (
-		kind == CommunicationPoliceKind::Accusation
-		? PoliceStatementKind::Accusation
-		: live ? PoliceStatementKind::ReportLive : PoliceStatementKind::Report
-	);
-	i32 const weight = (
-		kind == CommunicationPoliceKind::Accusation
-		? skImplPoliceAccusationWeight
-		: live ? skImplPoliceLiveWeight : skImplPoliceReportWeight
-	);
-	u8 credibility = std::min<u8>(report.confidence, 100u);
-	if (caller == skPoliceNone) {
-		credibility = std::min(credibility, skImplPoliceAnonymousCredibility);
-	}
-	if (kind == CommunicationPoliceKind::Accusation) {
-		credibility = std::min(credibility, skImplPoliceAccusationCredibility);
-	}
-	(void)police_case_statement_add(
-		policeCase,
-		PoliceStatement {
-			.kind = statementKind,
-			.source = caller,
-			.subject = subject == caller ? skPoliceNone : subject,
-			.site = report.site,
-			.at = report.timestamp,
-			.taken = now,
-			.credibility = credibility,
-			.officer = entt::null,
-		},
-		PoliceLinkReason::About,
-		weight
-	);
-	if (victim != skPoliceNone && report.site) {
-		police_case_link_add(
-			policeCase,
-			PoliceLink {
-				.reason = PoliceLinkReason::LivesAt,
-				.from = { PoliceNodeKind::Person, victim },
-				.to = { PoliceNodeKind::Place, report.site->id },
-				.weight = 0,
-			}
+		if (!call) { continue; }
+		using Kind = api::TipReport::Kind;
+		bool const known = (
+			!content.police.anonymous && registry.valid(message.sender)
 		);
-	}
-
-	// -- and what to look into
-	police_case_lead_add(
-		policeCase,
-		PoliceLead {
-			.kind = PoliceLeadKind::Residents,
-			.site = report.site,
-			.added = now,
-		}
-	);
-	police_case_lead_add(
-		policeCase,
-		PoliceLead {
-			.kind = PoliceLeadKind::Canvass,
-			.site = report.site,
-			.added = now,
-		}
-	);
-	bool const atScene = (
-		reportInfo.callerHome && report.site
-		&& *reportInfo.callerHome == *report.site
-	);
-	if (caller != skPoliceNone && !atScene) {
-		police_case_lead_add(
-			policeCase,
-			PoliceLead {
-				.kind = PoliceLeadKind::Visit,
-				.person = caller,
-				.added = now,
-			}
-		);
-	}
-	if (subject != skPoliceNone && subject != caller) {
-		PolicePerson const & person = police_people()[subject];
-		police_case_lead_add(
-			policeCase,
-			PoliceLead {
+		reports.emplace_back(
+			api::TipReport {
+				.ticket = state.tipRead,
 				.kind = (
-					person.name ? PoliceLeadKind::Records : PoliceLeadKind::Looks
+					content.police.kind == csim::CommunicationPoliceKind::Live
+					? Kind::Live
+					: content.police.kind
+						== csim::CommunicationPoliceKind::Accusation
+						? Kind::Accusation
+						: Kind::Past
 				),
-				.person = subject,
-				.added = now,
+				.caller = (
+					known
+					? std::optional { impl_police_record(registry, message.sender) }
+					: std::nullopt
+				),
+				.action = report.action,
+				.place = csim::police_place_of(*report.site),
+				.at = report.timestamp,
+				.suspect = (
+					report.actorCount > 0u
+					? impl_police_description(report.actors[0])
+					: std::nullopt
+				),
+				.victim = (
+					report.actorCount > 1u
+					&& report.actors[1].kind
+						== csim::MemoryReportActorKind::Teller
+				),
+				.confidence = report.confidence,
 			}
 		);
 	}
-	police_case_note(
-		policeCase,
-		now,
-		entt::null,
-		std::format(
-			"tip line: {} from {}",
-			police_statement_kind_name(statementKind),
-			(
-				caller == skPoliceNone
-				? std::string { "someone anonymous" }
-				: police_person_text(caller)
+	return reports;
+}
+
+// -----------------------------------------------------------------------------
+// -- an officer, as police logic sees it
+// -----------------------------------------------------------------------------
+
+namespace
+{
+	class ImplPoliceOfficer final : public api::Officer {
+	public:
+		ImplPoliceOfficer(
+			csim::PoliceBridgeInfo const & info,
+			entt::entity const officer,
+			u32 const pair
+		)
+			: implInfo(info)
+			, implOfficer(officer)
+			, implPair(pair)
+		{
+		}
+
+		auto id() const -> api::IdNumber override
+		{
+			return csim::police_id_of(implOfficer);
+		}
+
+		auto now() const -> csim::CalendarTimestamp override
+		{
+			return implInfo.timestamp;
+		}
+
+		auto onShift() const -> bool override
+		{
+			return (
+				csim::character_officer_on_shift(
+					implInfo.registry,
+					implOfficer,
+					implInfo.timestamp
+				)
+				&& !impl_police_jailed(implInfo.registry, implOfficer)
+			);
+		}
+
+		auto here() const -> std::optional<api::Place> override;
+
+		auto atStation() const -> bool override
+		{
+			return csim::zone_region_contains(
+				csim::police_station()->desks,
+				impl_police_position(implInfo.registry, implOfficer)
+			);
+		}
+
+		auto seen() const -> srat::slice<api::Seen const> override;
+
+		auto acquaintances(
+			csim::CharacterTraits const & looks
+		) const -> std::vector<api::Acquaintance> override;
+
+		auto knock() -> std::vector<api::Seen> override;
+
+		auto askId(api::Seen const & who) -> api::IdAnswer override;
+
+		auto askWhatSeen(
+			api::Seen const & who,
+			api::Place const place,
+			csim::CalendarTimestamp const at
+		) -> api::SightingAnswer override;
+
+		auto askWhereabouts(
+			api::Seen const & who,
+			std::optional<csim::CharacterName> const about,
+			csim::CalendarTimestamp const at
+		) -> api::WhereaboutsAnswer override;
+
+		auto goTo(api::Place const place) -> void override
+		{
+			std::optional<csim::ZoneRegion> const region = (
+				impl_police_site_region(csim::police_site_of(place))
+			);
+			if (!region) { return; }
+			implHeaded()->headed = csim::police_site_of(place);
+			impl_police_go(
+				implInfo.registry,
+				implOfficer,
+				*region,
+				implInfo.timestamp
+			);
+		}
+
+		auto goToStation() -> void override
+		{
+			implHeaded()->headed.reset();
+			if (atStation()) {
+				impl_police_desk_keep(
+					implInfo.registry,
+					implOfficer,
+					implInfo.timestamp
+				);
+				return;
+			}
+			impl_police_go(
+				implInfo.registry,
+				implOfficer,
+				csim::police_station()->desks,
+				implInfo.timestamp
+			);
+		}
+
+		auto arrest(
+			api::Seen const & who,
+			u32 const caseId
+		) -> std::optional<api::Record> override;
+
+		auto radio(u32 const caseId, std::string text) -> void override;
+
+	private:
+		// returns who stands in the slot, if they can still be talked to
+		auto implWho(api::Seen const & who) const -> entt::entity;
+
+		auto implHeaded() -> csim::CharacterComponentOfficer *
+		{
+			return implInfo.registry.try_get<csim::CharacterComponentOfficer>(
+				implOfficer
+			);
+		}
+
+		// adds someone to the slots, returning what logic sees of them
+		auto implSlot(
+			entt::entity const other,
+			csim::CharacterTraits const & looks,
+			bool const inside,
+			bool const knocked
+		) const -> api::Seen;
+
+		csim::PoliceBridgeInfo const & implInfo;
+		entt::entity implOfficer;
+		u32 implPair;
+		// who stands behind each seen slot this tick, and whether they came to
+		//   the door
+		mutable std::vector<entt::entity> implSlots {};
+		mutable std::vector<bool> implKnocked {};
+		mutable std::vector<api::Seen> implSeen {};
+		mutable bool implSeenBuilt { false };
+	};
+}
+
+auto ImplPoliceOfficer::here() const -> std::optional<api::Place>
+{
+	entt::registry const & registry = implInfo.registry;
+	csim::ZonePosition const at = impl_police_position(registry, implOfficer);
+
+	// -- where it was sent, once it stands at it or in it
+	auto const * const officer = (
+		registry.try_get<csim::CharacterComponentOfficer>(implOfficer)
+	);
+	if (officer && officer->headed) {
+		csim::WorldSite const site = *officer->headed;
+		std::optional<csim::ZoneRegion> const region = (
+			impl_police_site_region(site)
+		);
+		bool const there = (
+			(region && csim::zone_region_contains(*region, at))
+			|| csim::world_site_contains(site, at)
+		);
+		if (there) { return csim::police_place_of(site); }
+	}
+
+	// -- or wherever it happens to be
+	std::optional<csim::WorldSite> const site = csim::world_site_at(at);
+	if (!site) { return std::nullopt; }
+	return csim::police_place_of(*site);
+}
+
+auto ImplPoliceOfficer::implSlot(
+	entt::entity const other,
+	csim::CharacterTraits const & looks,
+	bool const inside,
+	bool const knocked
+) const -> api::Seen
+{
+	entt::registry const & registry = implInfo.registry;
+	std::optional<i32> const distance = impl_police_distance(
+		impl_police_position(registry, implOfficer),
+		impl_police_position(registry, other)
+	);
+	api::Seen const seen {
+		.slot = static_cast<u32>(implSlots.size()),
+		.looks = looks,
+		.demeanour = impl_police_demeanour(registry, other),
+		.distance = static_cast<u32>(distance.value_or(INT32_MAX)),
+		.inside = inside,
+	};
+	implSlots.emplace_back(other);
+	implKnocked.emplace_back(knocked);
+	return seen;
+}
+
+auto ImplPoliceOfficer::seen() const -> srat::slice<api::Seen const>
+{
+	if (implSeenBuilt) { return { implSeen.data(), implSeen.size() }; }
+	implSeenBuilt = true;
+	entt::registry const & registry = implInfo.registry;
+	std::optional<api::Place> const place = here();
+	std::optional<csim::WorldSite> const site = (
+		place ? std::optional { csim::police_site_of(*place) } : std::nullopt
+	);
+	auto const lookable = [&](entt::entity const other) {
+		return (
+			other != implOfficer
+			&& registry.valid(other)
+			&& !registry.all_of<csim::CharacterComponentOfficer>(other)
+			&& !impl_police_jailed(registry, other)
+			&& csim::crime_awake(registry, other)
+		);
+	};
+
+	// -- anyone in view
+	std::vector<entt::entity> listed {};
+	auto const & memory = (
+		registry.get<csim::CharacterComponentMemory>(implOfficer)
+	);
+	for (csim::MemoryInView const & view : memory.inView()) {
+		if (!lookable(view.entity)) { continue; }
+		bool const inside = (
+			site
+			&& csim::world_site_contains(
+				*site,
+				impl_police_position(registry, view.entity)
 			)
+		);
+		implSeen.emplace_back(implSlot(view.entity, view.traits, inside, false));
+		listed.emplace_back(view.entity);
+	}
+
+	// -- and anyone in the place it looks into
+	if (site) {
+		auto const view = registry.view<csim::CharacterComponentPosition const>();
+		for (auto const [other, position] : view.each()) {
+			if (std::ranges::contains(listed, other) || !lookable(other)) {
+				continue;
+			}
+			if (!csim::world_site_contains(*site, position.value)) { continue; }
+			implSeen.emplace_back(implSlot(other, {}, true, false));
+		}
+	}
+	return { implSeen.data(), implSeen.size() };
+}
+
+auto ImplPoliceOfficer::acquaintances(
+	csim::CharacterTraits const & looks
+) const -> std::vector<api::Acquaintance>
+{
+	entt::registry const & registry = implInfo.registry;
+	std::vector<api::Acquaintance> known {};
+	auto const & memory = (
+		registry.get<csim::CharacterComponentMemory>(implOfficer)
+	);
+	for (csim::MemoryPersona const persona : memory.personas().personas()) {
+		csim::MemoryPersonaData const & data = memory.personas().data(persona);
+		csim::CharacterTraits const & traits = data.appearance.traits;
+		bool const fits = (
+			data.name
+			&& traits.shared(looks) >= 3u
+			&& traits.agrees(looks)
+		);
+		if (!fits) { continue; }
+		known.emplace_back(
+			api::Acquaintance { .name = *data.name, .looks = traits }
+		);
+	}
+	return known;
+}
+
+auto ImplPoliceOfficer::knock() -> std::vector<api::Seen>
+{
+	// -- only at a home, standing at it
+	std::vector<api::Seen> answered {};
+	std::optional<api::Place> const place = here();
+	if (!place) { return answered; }
+	csim::WorldSite const site = csim::police_site_of(*place);
+	if (csim::world_site_kind(site) != csim::WorldSiteKind::Home) {
+		return answered;
+	}
+	(void)seen();
+
+	// -- whoever is in comes to the door, woken if asleep
+	entt::registry const & registry = implInfo.registry;
+	auto const view = registry.view<csim::CharacterComponentPosition const>();
+	for (auto const [other, position] : view.each()) {
+		bool const in = (
+			other != implOfficer
+			&& !impl_police_jailed(registry, other)
+			&& csim::world_site_contains(site, position.value)
+		);
+		if (!in) { continue; }
+		csim::CharacterTraits const looks = (
+			registry.get<csim::CharacterComponentAppearance>(other).value.traits
+		);
+		answered.emplace_back(implSlot(other, looks, true, true));
+	}
+	return answered;
+}
+
+auto ImplPoliceOfficer::implWho(api::Seen const & who) const -> entt::entity
+{
+	entt::registry const & registry = implInfo.registry;
+	if (who.slot >= implSlots.size()) { return entt::null; }
+	entt::entity const other = implSlots[who.slot];
+	if (!registry.valid(other) || impl_police_jailed(registry, other)) {
+		return entt::null;
+	}
+	if (implKnocked[who.slot]) { return other; }
+
+	// -- awake, and close enough or in the place it looks into
+	if (!csim::crime_awake(registry, other)) { return entt::null; }
+	std::optional<i32> const distance = impl_police_distance(
+		impl_police_position(registry, implOfficer),
+		impl_police_position(registry, other)
+	);
+	bool const near = distance && *distance <= skImplPoliceTalkRange;
+	return near || who.inside ? other : entt::null;
+}
+
+auto ImplPoliceOfficer::askId(api::Seen const & who) -> api::IdAnswer
+{
+	entt::registry const & registry = implInfo.registry;
+	entt::entity const other = implWho(who);
+	if (other == entt::null) {
+		return api::IdAnswer {
+			.answered = api::Answered::Unable,
+			.record = std::nullopt,
+			.looks = who.looks,
+		};
+	}
+
+	// -- shown by those at home, and anyone with nothing much to hide
+	csim::CharacterTraits const looks = (
+		registry.get<csim::CharacterComponentAppearance>(other).value.traits
+	);
+	std::optional<csim::WorldSite> const home = (
+		impl_police_home(registry, other)
+	);
+	std::optional<api::Place> const place = here();
+	bool const atHome = (
+		home && place && csim::police_place_of(*home) == *place
+	);
+	bool const willing = (
+		atHome
+		|| csim::character_inclination(registry, other) < skImplPoliceCompliant
+	);
+	if (!willing) {
+		return api::IdAnswer {
+			.answered = api::Answered::Refused,
+			.record = std::nullopt,
+			.looks = looks,
+		};
+	}
+	return api::IdAnswer {
+		.answered = api::Answered::Told,
+		.record = impl_police_record(registry, other),
+		.looks = looks,
+	};
+}
+
+// returns a question from the officer to someone, about a place and time
+static
+auto impl_police_question(
+	entt::entity const officer,
+	entt::entity const other,
+	csim::MemoryTopic const topic,
+	api::Place const place,
+	csim::CalendarTimestamp const at
+) -> csim::ConversationQuestion
+{
+	csim::CommunicationContent content {
+		.kind = csim::CommunicationKind::Question,
+		.plan = {},
+	};
+	content.question.topic = topic;
+	content.report.actorCount = 1u;
+	content.report.site = csim::police_site_of(place);
+	content.report.timestamp = at;
+	return csim::ConversationQuestion {
+		.asker = officer,
+		.asked = other,
+		.content = content,
+	};
+}
+
+static
+auto impl_police_answered(
+	csim::CommunicationAnswer const answer
+) -> api::Answered
+{
+	switch (answer) {
+		case csim::CommunicationAnswer::Told: return api::Answered::Told;
+		case csim::CommunicationAnswer::Ignorant: return api::Answered::Ignorant;
+		case csim::CommunicationAnswer::Refused: return api::Answered::Refused;
+	}
+	return api::Answered::Ignorant;
+}
+
+auto ImplPoliceOfficer::askWhatSeen(
+	api::Seen const & who,
+	api::Place const place,
+	csim::CalendarTimestamp const at
+) -> api::SightingAnswer
+{
+	api::SightingAnswer result {
+		.answered = api::Answered::Unable,
+		.who = {},
+		.inside = false,
+		.at = at,
+		.confidence = 0u,
+	};
+	entt::entity const other = implWho(who);
+	if (other == entt::null) { return result; }
+	csim::CommunicationContent const answer = csim::character_crime_answer(
+		implInfo.registry,
+		impl_police_question(
+			implOfficer,
+			other,
+			csim::MemoryTopic::Prowler,
+			place,
+			at
 		)
 	);
-	police_case_suspects_update(policeCase);
-	return id;
+	result.answered = impl_police_answered(answer.question.answer);
+	if (result.answered != api::Answered::Told) { return result; }
+	std::optional<api::Description> const described = (
+		impl_police_description(answer.report.actors[0])
+	);
+	if (!described) {
+		result.answered = api::Answered::Ignorant;
+		return result;
+	}
+	result.who = *described;
+	result.confidence = answer.report.confidence;
+	result.inside = answer.report.confidence >= 100u;
+	result.at = answer.report.timestamp;
+	return result;
 }
 
-// -----------------------------------------------------------------------------
-// -- police pair
-// -----------------------------------------------------------------------------
-
-auto csim::police_pair_add(PolicePair const & pair) -> u32
+auto ImplPoliceOfficer::askWhereabouts(
+	api::Seen const & who,
+	std::optional<csim::CharacterName> const about,
+	csim::CalendarTimestamp const at
+) -> api::WhereaboutsAnswer
 {
-	std::vector<PolicePair> & pairs = impl_police().pairs;
-	pairs.emplace_back(pair);
-	return static_cast<u32>(pairs.size() - 1u);
+	api::WhereaboutsAnswer result {
+		.answered = api::Answered::Unable,
+		.place = std::nullopt,
+		.at = at,
+	};
+	entt::entity const other = implWho(who);
+	if (other == entt::null) { return result; }
+	csim::ConversationQuestion question = impl_police_question(
+		implOfficer,
+		other,
+		csim::MemoryTopic::Whereabouts,
+		api::Place { 0u },
+		at
+	);
+	question.content.report.site = std::nullopt;
+	if (about) {
+		question.content.report.actors[0] = csim::MemoryReportActor {
+			.kind = csim::MemoryReportActorKind::Named,
+			.name = *about,
+			.looks = {},
+		};
+	}
+	csim::CommunicationContent const answer = (
+		csim::character_question_answer(implInfo.registry, question)
+	);
+	result.answered = impl_police_answered(answer.question.answer);
+	if (result.answered == api::Answered::Told && answer.report.site) {
+		result.place = csim::police_place_of(*answer.report.site);
+		result.at = answer.report.timestamp;
+	}
+	return result;
 }
 
-auto csim::police_pairs() -> srat::slice<PolicePair const>
+auto ImplPoliceOfficer::arrest(
+	api::Seen const & who,
+	u32 const caseId
+) -> std::optional<api::Record>
 {
-	std::vector<PolicePair> const & pairs = impl_police().pairs;
-	return { pairs.data(), pairs.size() };
+	entt::registry const & registry = implInfo.registry;
+	entt::entity const other = implWho(who);
+	if (other == entt::null) { return std::nullopt; }
+	bool const held = std::ranges::any_of(
+		impl_police().custody,
+		[&](csim::PoliceCustody const & custody) {
+			return custody.entity == other;
+		}
+	);
+	if (held) { return std::nullopt; }
+	impl_police().custody.emplace_back(
+		csim::PoliceCustody {
+			.entity = other,
+			.caseId = caseId,
+			.until = std::nullopt,
+			.since = implInfo.timestamp,
+		}
+	);
+	return impl_police_record(registry, other);
 }
 
-auto csim::police_pair_mut(u32 const pair) -> PolicePair &
+auto ImplPoliceOfficer::radio(u32 const caseId, std::string text) -> void
 {
-	std::vector<PolicePair> & pairs = impl_police().pairs;
-	SRAT_ASSERT(pair < pairs.size());
-	return pairs[pair];
+	ImplPoliceState & state = impl_police();
+	if (implPair >= state.pairs.size()) { return; }
+	csim::CommsChannel const radio = state.pairs[implPair].radio;
+	if (!csim::comms_channel_valid(radio)) { return; }
+	state.radio.emplace_back(std::move(text));
+	csim::CommunicationContent content {
+		.kind = csim::CommunicationKind::Radio,
+		.plan = {},
+	};
+	content.police = csim::CommunicationPolice {
+		.kind = csim::CommunicationPoliceKind::Radio,
+		.caseId = caseId,
+		.note = static_cast<u32>(state.radio.size() - 1u),
+	};
+	csim::comms_post(
+		csim::CommsPostInfo {
+			.channel = radio,
+			.message = {
+				.content = content,
+				.sender = implOfficer,
+				.timestamp = implInfo.timestamp,
+				.replyTo = csim::skCommsMessageSentinel,
+			},
+			.worker = implInfo.worker,
+		}
+	);
 }
 
 // -----------------------------------------------------------------------------
-// -- police verdict
+// -- police bridge
 // -----------------------------------------------------------------------------
 
-auto csim::police_case_judge(
-	u32 const id,
-	PoliceVerdict const verdict,
-	CalendarTimestamp const now
+auto csim::police_bridge_update(PoliceBridgeInfo const & info) -> void
+{
+	if (!police_station()) { return; }
+	entt::registry & registry = info.registry;
+
+	// -- every officer about, and those gone home out of whatever they were
+	//   sent on
+	std::vector<ImplPoliceOfficer> officers {};
+	srat::slice<PolicePair const> const pairs = police_pairs();
+	officers.reserve(pairs.size() * 2u);
+	for (u32 pair = 0u; pair < pairs.size(); ++pair) {
+		srat::array<entt::entity, 2> const both {{
+			pairs[pair].field,
+			pairs[pair].desk,
+		}};
+		for (entt::entity const officer : both) {
+			if (!registry.valid(officer)) { continue; }
+			if (!character_officer_on_shift(registry, officer, info.timestamp)) {
+				impl_police_stop(registry, officer, info.timestamp);
+				continue;
+			}
+			officers.emplace_back(info, officer, pair);
+		}
+	}
+	std::vector<api::Officer *> handles {};
+	for (ImplPoliceOfficer & officer : officers) {
+		handles.emplace_back(&officer);
+	}
+
+	// -- and the police at work
+	ImplPoliceStation station { info };
+	logic::police_update(station, { handles.data(), handles.size() });
+}
+
+auto csim::police_judge(
+	PoliceBridgeInfo const & info,
+	u32 const caseId,
+	logic::PoliceVerdict const verdict
 ) -> void
 {
-	ImplPoliceState & state = impl_police();
-	PoliceCase & policeCase = police_case_mut(id);
-	if (policeCase.status != PoliceCaseStatus::Review) { return; }
-	policeCase.retired = now;
-	entt::entity const accused = (
-		policeCase.accused == skPoliceNone
-		? entt::null
-		: police_people()[police_person_resolve(policeCase.accused)].entity
+	if (!police_station()) { return; }
+	ImplPoliceStation station { info };
+	std::optional<api::IdNumber> const accused = (
+		logic::police_case_judge(station, caseId, verdict)
 	);
+	if (!accused) { return; }
 
-	// -- against who really did it
+	// -- against what really happened
+	u32 const crime = police_case_crime(caseId);
 	bool const right = (
-		policeCase.debugCrime < crimes().size()
-		&& crimes()[policeCase.debugCrime].thief == accused
+		crime < crimes().size()
+		&& crimes()[crime].thief == police_entity_of(*accused)
 	);
-	bool const guilty = verdict == PoliceVerdict::Guilty;
-	policeCase.status = (
-		guilty ? PoliceCaseStatus::Guilty : PoliceCaseStatus::Innocent
-	);
-	if (guilty) {
-		state.tally.convicted += 1u;
-		state.tally.convictedRightly += right ? 1u : 0u;
+	PoliceTruthTally & truth = impl_police().truth;
+	if (verdict == logic::PoliceVerdict::Guilty) {
+		truth.convictedRightly += right ? 1u : 0u;
 	} else {
-		state.tally.acquitted += 1u;
-		state.tally.acquittedWrongly += right ? 1u : 0u;
+		truth.acquittedWrongly += right ? 1u : 0u;
 	}
-	police_case_note(
-		policeCase,
-		now,
-		entt::null,
-		std::format(
-			"judged {}",
-			guilty ? "guilty" : "innocent"
-		)
-	);
-
-	// -- held for the sentence, or let go
-	bool held = false;
-	for (PoliceCustody & custody : state.custody) {
-		if (custody.caseId != id) { continue; }
-		bool const them = custody.entity == accused;
-		custody.until = guilty && them ? now + skPoliceSentence : now;
-		held = held || them;
-	}
-	if (guilty && !held && accused != entt::null) {
-		state.custody.emplace_back(
-			PoliceCustody {
-				.entity = accused,
-				.caseId = id,
-				.until = now + skPoliceSentence,
-				.since = now,
-				.held = false,
-			}
-		);
-	}
-}
-
-auto csim::police_custody() -> srat::slice<PoliceCustody const>
-{
-	std::vector<PoliceCustody> const & custody = impl_police().custody;
-	return { custody.data(), custody.size() };
-}
-
-auto csim::police_custody_mut() -> std::vector<PoliceCustody> &
-{
-	return impl_police().custody;
-}
-
-auto csim::police_tally() -> PoliceTally const &
-{
-	return impl_police().tally;
-}
-
-auto csim::police_tally_mut() -> PoliceTally &
-{
-	return impl_police().tally;
 }

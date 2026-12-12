@@ -19,6 +19,8 @@
 // -- impl
 // -----------------------------------------------------------------------------
 
+namespace logic = csim::logic;
+
 static constexpr ImGuiTableFlags skImplPoliceTableFlags = (
 	ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders
 );
@@ -42,6 +44,12 @@ auto impl_police_site_text(csim::WorldSite const site) -> std::string
 	return std::string { csim::world_site_name(site) };
 }
 
+static
+auto impl_police_site_text(csim::api::Place const place) -> std::string
+{
+	return impl_police_site_text(csim::police_site_of(place));
+}
+
 // returns the real name of the character
 static
 auto impl_police_real_name(
@@ -61,37 +69,53 @@ auto impl_police_real_name(
 
 // returns who really did the case's crime, or entt::null when unknown
 static
-auto impl_police_truth(csim::PoliceCase const & policeCase) -> entt::entity
+auto impl_police_truth(logic::PoliceCase const & policeCase) -> entt::entity
 {
-	if (policeCase.debugCrime >= csim::crimes().size()) { return entt::null; }
-	return csim::crimes()[policeCase.debugCrime].thief;
+	u32 const crime = csim::police_case_crime(policeCase.id);
+	if (crime >= csim::crimes().size()) { return entt::null; }
+	return csim::crimes()[crime].thief;
+}
+
+// returns what police logic has the officer doing, if anything
+static
+auto impl_police_officer(
+	entt::entity const officer
+) -> logic::PoliceOfficer const *
+{
+	for (
+		logic::PoliceOfficer const & each
+		: logic::police_officers()
+	) {
+		if (csim::police_entity_of(each.id) == officer) { return &each; }
+	}
+	return nullptr;
 }
 
 // returns who the case points at most, as text
 static
-auto impl_police_top_text(csim::PoliceCase const & policeCase) -> std::string
+auto impl_police_top_text(logic::PoliceCase const & policeCase) -> std::string
 {
-	if (policeCase.accused != csim::skPoliceNone) {
-		return csim::police_person_text(policeCase.accused);
+	if (policeCase.accused != logic::skPoliceNone) {
+		return logic::police_person_text(policeCase.accused);
 	}
 	if (policeCase.suspects.empty()) { return "-"; }
 	return std::format(
 		"{} ({})",
-		csim::police_person_text(policeCase.suspects[0].person),
+		logic::police_person_text(policeCase.suspects[0].person),
 		policeCase.suspects[0].score
 	);
 }
 
 static
-auto impl_police_status_color(csim::PoliceCaseStatus const status) -> ImVec4
+auto impl_police_status_color(logic::PoliceCaseStatus const status) -> ImVec4
 {
 	switch (status) {
-		case csim::PoliceCaseStatus::Queued: return { 0.7f, 0.7f, 0.7f, 1.0f };
-		case csim::PoliceCaseStatus::Active: return { 0.4f, 0.7f, 1.0f, 1.0f };
-		case csim::PoliceCaseStatus::Review: return { 1.0f, 0.8f, 0.2f, 1.0f };
-		case csim::PoliceCaseStatus::Guilty: return { 1.0f, 0.4f, 0.4f, 1.0f };
-		case csim::PoliceCaseStatus::Innocent: return { 0.5f, 0.9f, 0.5f, 1.0f };
-		case csim::PoliceCaseStatus::Cold: return { 0.5f, 0.6f, 0.8f, 1.0f };
+		case logic::PoliceCaseStatus::Queued: return { 0.7f, 0.7f, 0.7f, 1.0f };
+		case logic::PoliceCaseStatus::Active: return { 0.4f, 0.7f, 1.0f, 1.0f };
+		case logic::PoliceCaseStatus::Review: return { 1.0f, 0.8f, 0.2f, 1.0f };
+		case logic::PoliceCaseStatus::Guilty: return { 1.0f, 0.4f, 0.4f, 1.0f };
+		case logic::PoliceCaseStatus::Innocent: return { 0.5f, 0.9f, 0.5f, 1.0f };
+		case logic::PoliceCaseStatus::Cold: return { 0.5f, 0.6f, 0.8f, 1.0f };
 	}
 	return { 1.0f, 1.0f, 1.0f, 1.0f };
 }
@@ -101,7 +125,7 @@ static
 auto impl_police_case_table(
 	csim::AppPolicePanelInfo const & info,
 	char const * const id,
-	bool (* const shown)(csim::PoliceCaseStatus)
+	bool (* const shown)(logic::PoliceCaseStatus)
 ) -> void
 {
 	if (!ImGui::BeginTable(id, 6, skImplPoliceTableFlags)) { return; }
@@ -112,9 +136,9 @@ auto impl_police_case_table(
 	ImGui::TableSetupColumn("points to");
 	ImGui::TableSetupColumn(info.state.revealTruth ? "really" : "");
 	ImGui::TableHeadersRow();
-	srat::slice<csim::PoliceCase const> const cases = csim::police_cases();
+	srat::slice<logic::PoliceCase const> const cases = logic::police_cases();
 	for (usize index = cases.size(); index-- > 0u;) {
-		csim::PoliceCase const & policeCase = cases[index];
+		logic::PoliceCase const & policeCase = cases[index];
 		if (!shown(policeCase.status)) { continue; }
 		ImGui::PushID(static_cast<int>(policeCase.id));
 		ImGui::TableNextRow();
@@ -133,10 +157,10 @@ auto impl_police_case_table(
 		ImGui::TextColored(
 			impl_police_status_color(policeCase.status),
 			"%s",
-			csim::police_case_status_name(policeCase.status)
+			logic::police_case_status_name(policeCase.status)
 		);
 		ImGui::TableNextColumn();
-		ImGui::TextUnformatted(impl_police_site_text(policeCase.site).c_str());
+		ImGui::TextUnformatted(impl_police_site_text(policeCase.place).c_str());
 		ImGui::TableNextColumn();
 		std::string const reported = impl_police_time_text(policeCase.reported);
 		ImGui::TextUnformatted(reported.c_str());
@@ -157,12 +181,12 @@ auto impl_police_case_table(
 }
 
 static
-auto impl_police_count(bool (* const shown)(csim::PoliceCaseStatus)) -> usize
+auto impl_police_count(bool (* const shown)(logic::PoliceCaseStatus)) -> usize
 {
 	return static_cast<usize>(
 		std::ranges::count_if(
-			csim::police_cases(),
-			[&](csim::PoliceCase const & policeCase) {
+			logic::police_cases(),
+			[&](logic::PoliceCase const & policeCase) {
 				return shown(policeCase.status);
 			}
 		)
@@ -170,24 +194,24 @@ auto impl_police_count(bool (* const shown)(csim::PoliceCaseStatus)) -> usize
 }
 
 static
-auto impl_police_review(csim::PoliceCaseStatus const status) -> bool
+auto impl_police_review(logic::PoliceCaseStatus const status) -> bool
 {
-	return status == csim::PoliceCaseStatus::Review;
+	return status == logic::PoliceCaseStatus::Review;
 }
 
 static
-auto impl_police_working(csim::PoliceCaseStatus const status) -> bool
+auto impl_police_working(logic::PoliceCaseStatus const status) -> bool
 {
 	return (
-		status == csim::PoliceCaseStatus::Queued
-		|| status == csim::PoliceCaseStatus::Active
+		status == logic::PoliceCaseStatus::Queued
+		|| status == logic::PoliceCaseStatus::Active
 	);
 }
 
 static
-auto impl_police_retired(csim::PoliceCaseStatus const status) -> bool
+auto impl_police_retired(logic::PoliceCaseStatus const status) -> bool
 {
-	return csim::police_case_retired(status);
+	return logic::police_case_retired(status);
 }
 
 // -----------------------------------------------------------------------------
@@ -207,7 +231,7 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 	}
 
 	// -- how it is going
-	PoliceTally const & tally = police_tally();
+	logic::PoliceTally const & tally = logic::police_tally();
 	ImGui::Text(
 		"%u reports, %u cases, %u arrests, %u cold",
 		tally.reports,
@@ -225,8 +249,8 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 		ImGui::SameLine();
 		ImGui::TextDisabled(
 			"(%u of the guilty did it, %u let go who did)",
-			tally.convictedRightly,
-			tally.acquittedWrongly
+			police_truth_tally().convictedRightly,
+			police_truth_tally().acquittedWrongly
 		);
 	}
 
@@ -277,18 +301,16 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 						impl_police_real_name(info.registry, officer)
 					);
 					if (ImGui::SmallButton(name.c_str())) { info.select = officer; }
-					auto const * const component = (
-						info.registry.valid(officer)
-						? info.registry.try_get<CharacterComponentOfficer>(officer)
-						: nullptr
+					logic::PoliceOfficer const * const component = (
+						impl_police_officer(officer)
 					);
 					if (component) {
 						ImGui::SameLine();
 						ImGui::TextDisabled(
 							"%s",
 							component->lead
-							? police_lead_kind_name(component->lead->kind)
-							: component->stage == PoliceOfficerStage::Off
+							? logic::police_lead_kind_name(component->lead->kind)
+							: component->stage == logic::PoliceOfficerStage::Off
 								? "off"
 								: "free"
 						);
@@ -296,10 +318,15 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 					ImGui::PopID();
 				}
 				ImGui::TableNextColumn();
-				if (pair.caseId == skPoliceNone) {
+				u32 const caseId = (
+					index < logic::police_pair_cases().size()
+					? logic::police_pair_cases()[index]
+					: logic::skPoliceNone
+				);
+				if (caseId == logic::skPoliceNone) {
 					ImGui::TextDisabled("-");
 				} else {
-					ImGui::Text("#%u", pair.caseId);
+					ImGui::Text("#%u", caseId);
 				}
 				ImGui::PopID();
 			}
@@ -346,7 +373,7 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 namespace
 {
 	struct ImplBoardNode {
-		csim::PoliceNode node;
+		logic::PoliceNode node;
 		std::string text;
 		// where it was drawn, filled in once it is
 		ImVec2 min { 0.0f, 0.0f };
@@ -357,40 +384,40 @@ namespace
 
 static
 auto impl_police_link_color(
-	csim::PoliceLinkReason const reason,
+	logic::PoliceLinkReason const reason,
 	f32 const alpha
 ) -> ImU32
 {
 	ImVec4 color { 0.7f, 0.7f, 0.7f, alpha };
 	switch (reason) {
-		case csim::PoliceLinkReason::Said:
+		case logic::PoliceLinkReason::Said:
 			color = { 0.6f, 0.6f, 0.6f, alpha };
 			break;
-		case csim::PoliceLinkReason::About:
+		case logic::PoliceLinkReason::About:
 			color = { 1.0f, 0.6f, 0.3f, alpha };
 			break;
-		case csim::PoliceLinkReason::At:
+		case logic::PoliceLinkReason::At:
 			color = { 0.5f, 0.5f, 0.8f, alpha };
 			break;
-		case csim::PoliceLinkReason::LivesAt:
-		case csim::PoliceLinkReason::WorksAt:
+		case logic::PoliceLinkReason::LivesAt:
+		case logic::PoliceLinkReason::WorksAt:
 			color = { 0.4f, 0.8f, 0.4f, alpha };
 			break;
-		case csim::PoliceLinkReason::NameMatches:
-		case csim::PoliceLinkReason::LooksMatch:
-		case csim::PoliceLinkReason::LooksLike:
+		case logic::PoliceLinkReason::NameMatches:
+		case logic::PoliceLinkReason::LooksMatch:
+		case logic::PoliceLinkReason::LooksLike:
 			color = { 0.9f, 0.9f, 0.3f, alpha };
 			break;
-		case csim::PoliceLinkReason::Contradicts:
+		case logic::PoliceLinkReason::Contradicts:
 			color = { 1.0f, 0.3f, 0.3f, alpha };
 			break;
-		case csim::PoliceLinkReason::Corroborates:
+		case logic::PoliceLinkReason::Corroborates:
 			color = { 0.3f, 1.0f, 0.6f, alpha };
 			break;
-		case csim::PoliceLinkReason::OtherCase:
+		case logic::PoliceLinkReason::OtherCase:
 			color = { 0.9f, 0.4f, 0.9f, alpha };
 			break;
-		case csim::PoliceLinkReason::Count: break;
+		case logic::PoliceLinkReason::Count: break;
 	}
 	return ImGui::ColorConvertFloat4ToU32(color);
 }
@@ -398,21 +425,21 @@ auto impl_police_link_color(
 // returns a statement as a line of text
 static
 auto impl_police_statement_text(
-	csim::PoliceCase const & policeCase,
+	logic::PoliceCase const & policeCase,
 	u32 const index
 ) -> std::string
 {
-	csim::PoliceStatement const & statement = policeCase.statements[index];
+	logic::PoliceStatement const & statement = policeCase.statements[index];
 	std::string text = std::format(
 		"{}: {}",
 		index,
-		csim::police_statement_kind_name(statement.kind)
+		logic::police_statement_kind_name(statement.kind)
 	);
-	if (statement.subject != csim::skPoliceNone) {
-		text += std::format(" {}", csim::police_person_text(statement.subject));
+	if (statement.subject != logic::skPoliceNone) {
+		text += std::format(" {}", logic::police_person_text(statement.subject));
 	}
-	if (statement.site) {
-		text += std::format(" at {}", impl_police_site_text(*statement.site));
+	if (statement.place) {
+		text += std::format(" at {}", impl_police_site_text(*statement.place));
 	}
 	csim::CalendarDate const date = csim::calendar_date(statement.at);
 	text += std::format(
@@ -428,44 +455,45 @@ auto impl_police_statement_text(
 static
 auto impl_police_person_text(
 	csim::AppPolicePanelInfo const & info,
-	csim::PoliceCase const & policeCase,
+	logic::PoliceCase const & policeCase,
 	u32 const index
 ) -> std::string
 {
-	u32 const resolved = csim::police_person_resolve(index);
-	csim::PolicePerson const & person = csim::police_people()[resolved];
-	std::string text = csim::police_person_text(index);
+	u32 const resolved = logic::police_person_resolve(index);
+	logic::PolicePerson const & person = logic::police_people()[resolved];
+	std::string text = logic::police_person_text(index);
 	if (resolved != index) {
 		text = std::format(
 			"#{} = {}",
 			index,
-			csim::police_person_text(resolved)
+			logic::police_person_text(resolved)
 		);
 	}
 	auto const it = std::ranges::find(
 		policeCase.suspects,
 		resolved,
-		&csim::PoliceSuspect::person
+		&logic::PoliceSuspect::person
 	);
 	if (it != policeCase.suspects.end()) {
 		text += std::format(" [{}]", it->score);
 	}
-	if (person.entity != entt::null) { text += " (id)"; }
+	entt::entity const entity = (
+		person.id ? csim::police_entity_of(*person.id) : entt::null
+	);
+	if (person.id) { text += " (id)"; }
 	if (person.officer) { text += " (officer)"; }
-	bool const held = std::ranges::any_of(
+	bool const held = entity != entt::null && std::ranges::any_of(
 		csim::police_custody(),
 		[&](csim::PoliceCustody const & custody) {
-			return custody.entity == person.entity && person.entity != entt::null;
+			return custody.entity == entity;
 		}
 	);
 	if (held) { text += " (held)"; }
-	if (info.state.revealTruth && person.entity != entt::null) {
-		std::string const real = (
-			impl_police_real_name(info.registry, person.entity)
-		);
-		if (person.entity == impl_police_truth(policeCase)) {
+	if (info.state.revealTruth && entity != entt::null) {
+		std::string const real = impl_police_real_name(info.registry, entity);
+		if (entity == impl_police_truth(policeCase)) {
 			text += " <- did it";
-		} else if (real != csim::police_person_text(resolved)) {
+		} else if (real != logic::police_person_text(resolved)) {
 			text += std::format(" <- really {}", real);
 		}
 	}
@@ -476,11 +504,11 @@ auto impl_police_person_text(
 static
 auto impl_police_board_nodes(
 	csim::AppPolicePanelInfo const & info,
-	csim::PoliceCase const & policeCase
+	logic::PoliceCase const & policeCase
 ) -> std::vector<ImplBoardNode>
 {
 	std::vector<ImplBoardNode> nodes {};
-	auto const add = [&](csim::PoliceNode const node) {
+	auto const add = [&](logic::PoliceNode const node) {
 		bool const known = std::ranges::any_of(
 			nodes,
 			[&](ImplBoardNode const & other) { return other.node == node; }
@@ -488,7 +516,7 @@ auto impl_police_board_nodes(
 		if (known) { return; }
 		ImplBoardNode board { .node = node, .text = {} };
 		switch (node.kind) {
-			case csim::PoliceNodeKind::Person:
+			case logic::PoliceNodeKind::Person:
 				board.column = 0u;
 				board.text = impl_police_person_text(
 					info,
@@ -496,19 +524,19 @@ auto impl_police_board_nodes(
 					static_cast<u32>(node.index)
 				);
 				break;
-			case csim::PoliceNodeKind::Statement:
+			case logic::PoliceNodeKind::Statement:
 				board.column = 1u;
 				board.text = impl_police_statement_text(
 					policeCase,
 					static_cast<u32>(node.index)
 				);
 				break;
-			case csim::PoliceNodeKind::Place:
+			case logic::PoliceNodeKind::Place:
 				board.column = 2u;
 				board.text = impl_police_site_text(
 					csim::WorldSite { node.index }
 				);
-				if (node.index == policeCase.site.id) {
+				if (node.index == policeCase.place.id) {
 					board.text += " (scene)";
 				}
 				break;
@@ -516,10 +544,10 @@ auto impl_police_board_nodes(
 		nodes.emplace_back(std::move(board));
 	};
 	for (u32 index = 0u; index < policeCase.statements.size(); ++index) {
-		add({ csim::PoliceNodeKind::Statement, index });
+		add({ logic::PoliceNodeKind::Statement, index });
 	}
-	add({ csim::PoliceNodeKind::Place, policeCase.site.id });
-	for (csim::PoliceLink const & link : policeCase.links) {
+	add({ logic::PoliceNodeKind::Place, policeCase.place.id });
+	for (logic::PoliceLink const & link : policeCase.links) {
 		add(link.from);
 		add(link.to);
 	}
@@ -531,17 +559,17 @@ auto impl_police_board_nodes(
 			if (a.node.kind != b.node.kind) {
 				return a.node.kind < b.node.kind;
 			}
-			if (a.node.kind != csim::PoliceNodeKind::Person) {
+			if (a.node.kind != logic::PoliceNodeKind::Person) {
 				return a.node.index < b.node.index;
 			}
 			auto const score = [&](u64 const person) {
-				u32 const resolved = csim::police_person_resolve(
+				u32 const resolved = logic::police_person_resolve(
 					static_cast<u32>(person)
 				);
 				auto const it = std::ranges::find(
 					policeCase.suspects,
 					resolved,
-					&csim::PoliceSuspect::person
+					&logic::PoliceSuspect::person
 				);
 				return it == policeCase.suspects.end() ? 0 : it->score;
 			};
@@ -555,7 +583,7 @@ auto impl_police_board_nodes(
 static
 auto impl_police_board(
 	csim::AppPolicePanelInfo const & info,
-	csim::PoliceCase const & policeCase
+	logic::PoliceCase const & policeCase
 ) -> void
 {
 	std::vector<ImplBoardNode> nodes = impl_police_board_nodes(info, policeCase);
@@ -564,7 +592,7 @@ auto impl_police_board(
 		ImVec2(0.0f, ImGui::GetContentRegionAvail().y * 0.6f),
 		ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY
 	);
-	std::optional<csim::PoliceNode> hovered {};
+	std::optional<logic::PoliceNode> hovered {};
 	if (ImGui::BeginTable("columns", 3, ImGuiTableFlags_BordersInnerV)) {
 		ImGui::TableSetupColumn("people");
 		ImGui::TableSetupColumn("statements");
@@ -582,15 +610,17 @@ auto impl_police_board(
 				node.max = ImGui::GetItemRectMax();
 				if (ImGui::IsItemHovered()) { hovered = node.node; }
 				bool const person = (
-					node.node.kind == csim::PoliceNodeKind::Person
+					node.node.kind == logic::PoliceNodeKind::Person
 				);
 				if (person && ImGui::IsItemClicked()) {
-					entt::entity const entity = csim::police_people()[
-						csim::police_person_resolve(
-							static_cast<u32>(node.node.index)
-						)
-					].entity;
-					if (entity != entt::null) { info.select = entity; }
+					std::optional<csim::api::IdNumber> const id = (
+						logic::police_people()[
+							logic::police_person_resolve(
+								static_cast<u32>(node.node.index)
+							)
+						].id
+					);
+					if (id) { info.select = csim::police_entity_of(*id); }
 				}
 				ImGui::PopID();
 			}
@@ -600,14 +630,16 @@ auto impl_police_board(
 
 	// -- a line for every link, the hovered node's stand out
 	ImDrawList * const draw = ImGui::GetWindowDrawList();
-	auto const find = [&](csim::PoliceNode const node) -> ImplBoardNode const * {
+	auto const find = [&](
+		logic::PoliceNode const node
+	) -> ImplBoardNode const * {
 		auto const it = std::ranges::find_if(
 			nodes,
 			[&](ImplBoardNode const & other) { return other.node == node; }
 		);
 		return it == nodes.end() ? nullptr : &*it;
 	};
-	for (csim::PoliceLink const & link : policeCase.links) {
+	for (logic::PoliceLink const & link : policeCase.links) {
 		ImplBoardNode const * const from = find(link.from);
 		ImplBoardNode const * const to = find(link.to);
 		if (!from || !to) { continue; }
@@ -652,10 +684,10 @@ auto impl_police_board(
 		if (!lit) { continue; }
 		std::string const label = (
 			link.weight == 0
-			? std::string { csim::police_link_reason_name(link.reason) }
+			? std::string { logic::police_link_reason_name(link.reason) }
 			: std::format(
 				"{} {:+}",
-				csim::police_link_reason_name(link.reason),
+				logic::police_link_reason_name(link.reason),
 				link.weight
 			)
 		);
@@ -682,25 +714,25 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		return;
 	}
 	std::optional<u32> const selected = info.state.selectedCase;
-	if (!selected || *selected >= police_cases().size()) {
+	if (!selected || *selected >= logic::police_cases().size()) {
 		ImGui::TextDisabled("pick a case in the cases panel");
 		ImGui::End();
 		return;
 	}
-	PoliceCase const & policeCase = police_cases()[*selected];
+	logic::PoliceCase const & policeCase = logic::police_cases()[*selected];
 
 	// -- the case at a glance
 	ImGui::Text(
 		"case #%u, %s at %s",
 		policeCase.id,
 		policeCase.action == MemoryAction::BreakIn ? "break-in" : "theft",
-		impl_police_site_text(policeCase.site).c_str()
+		impl_police_site_text(policeCase.place).c_str()
 	);
 	ImGui::SameLine();
 	ImGui::TextColored(
 		impl_police_status_color(policeCase.status),
 		"%s",
-		police_case_status_name(policeCase.status)
+		logic::police_case_status_name(policeCase.status)
 	);
 	ImGui::TextDisabled(
 		"happened %s, reported %s%s",
@@ -710,30 +742,36 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 	);
 
 	// -- the verdict, for the player to give
-	if (policeCase.status == PoliceCaseStatus::Review) {
+	if (policeCase.status == logic::PoliceCaseStatus::Review) {
 		ImGui::SeparatorText("verdict");
 		ImGui::Text(
 			"the police say %s did it",
-			police_person_text(policeCase.accused).c_str()
+			logic::police_person_text(policeCase.accused).c_str()
 		);
+		PoliceBridgeInfo const bridge {
+			.registry = info.registry,
+			.timestamp = info.now,
+			.worldSeed = 0u,
+			.worker = 0u,
+		};
 		if (ImGui::Button("guilty")) {
-			police_case_judge(policeCase.id, PoliceVerdict::Guilty, info.now);
+			police_judge(bridge, policeCase.id, logic::PoliceVerdict::Guilty);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button("innocent")) {
-			police_case_judge(policeCase.id, PoliceVerdict::Innocent, info.now);
+			police_judge(bridge, policeCase.id, logic::PoliceVerdict::Innocent);
 		}
 		ImGui::SameLine();
 		ImGui::TextDisabled(
 			"guilty means %llu days in the cell",
 			static_cast<unsigned long long>(
-				skPoliceSentence.ticks / skCalendarTicksPerDay
+				logic::skPoliceSentence.ticks / skCalendarTicksPerDay
 			)
 		);
-	} else if (policeCase.accused != skPoliceNone) {
+	} else if (policeCase.accused != logic::skPoliceNone) {
 		ImGui::Text(
 			"made against %s",
-			police_person_text(policeCase.accused).c_str()
+			logic::police_person_text(policeCase.accused).c_str()
 		);
 	}
 	if (info.state.revealTruth) {
@@ -761,12 +799,15 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 	if (ImGui::BeginTabBar("details")) {
 		if (ImGui::BeginTabItem("radio")) {
 			ImGui::BeginChild("notes");
-			for (PoliceCaseNote const & note : policeCase.notes) {
+			for (logic::PoliceCaseNote const & note : policeCase.notes) {
 				CalendarDate const date = calendar_date(note.at);
 				std::string const who = (
-					note.officer == entt::null
-					? std::string { "station" }
-					: impl_police_real_name(info.registry, note.officer)
+					note.officer
+					? impl_police_real_name(
+						info.registry,
+						police_entity_of(*note.officer)
+					)
+					: std::string { "station" }
 				);
 				ImGui::TextDisabled("%02u:%02u", date.hour, date.minute);
 				ImGui::SameLine();
@@ -784,13 +825,13 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 			policeCase.leadsDone.size()
 		);
 		if (ImGui::BeginTabItem(leadsLabel.c_str())) {
-			auto const row = [](PoliceLead const & lead, bool const done) {
-				std::string text = police_lead_kind_name(lead.kind);
-				if (lead.person != skPoliceNone) {
-					text += " " + police_person_text(lead.person);
+			auto const row = [](logic::PoliceLead const & lead, bool const done) {
+				std::string text = logic::police_lead_kind_name(lead.kind);
+				if (lead.person != logic::skPoliceNone) {
+					text += " " + logic::police_person_text(lead.person);
 				}
-				if (lead.subject != skPoliceNone) {
-					text += " about " + police_person_text(lead.subject);
+				if (lead.subject != logic::skPoliceNone) {
+					text += " about " + logic::police_person_text(lead.subject);
 				}
 				if (lead.tries > 0u) {
 					text += std::format(" (tried {})", lead.tries);
@@ -801,8 +842,10 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 					ImGui::BulletText("%s", text.c_str());
 				}
 			};
-			for (PoliceLead const & lead : policeCase.leads) { row(lead, false); }
-			for (PoliceLead const & lead : policeCase.leadsDone) {
+			for (logic::PoliceLead const & lead : policeCase.leads) {
+				row(lead, false);
+			}
+			for (logic::PoliceLead const & lead : policeCase.leadsDone) {
 				row(lead, true);
 			}
 			ImGui::EndTabItem();
