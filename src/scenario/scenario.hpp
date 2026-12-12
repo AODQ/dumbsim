@@ -1,5 +1,6 @@
 #pragma once
 
+#include <city/city-plan.hpp>
 #include <sim/schedule.hpp>
 #include <sim/zone-region.hpp>
 #include <sim/zone.hpp>
@@ -9,6 +10,7 @@
 
 #include <entt/entity/registry.hpp>
 
+#include <optional>
 #include <source_location>
 #include <vector>
 
@@ -34,6 +36,10 @@ namespace csim
 		LargeTown,
 		// four thousand people in four districts
 		HugeTown,
+		// a generated town of two and a half thousand, with villages around it
+		City,
+		// a generated city of six thousand
+		Metropolis,
 	};
 
 	struct Scenario { u64 id; };
@@ -71,6 +77,12 @@ namespace csim
 	auto scenario_zone_regions(
 		Scenario const scenario
 	) -> srat::slice<ZoneRegion const>;
+
+	// returns the plan the town was generated from, if it was
+	[[nodiscard]]
+	auto scenario_city_plan(
+		Scenario const scenario
+	) -> std::optional<CityPlan>;
 
 	[[nodiscard]]
 	auto scenario_characters(

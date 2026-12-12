@@ -33,8 +33,8 @@ namespace csim
 	// tiles across a street and an avenue, and their sidewalks on each side
 	static constexpr i32 skCityStreetWidth = 8;
 	static constexpr i32 skCityStreetSidewalk = 2;
-	static constexpr i32 skCityAvenueWidth = 10;
-	static constexpr i32 skCityAvenueSidewalk = 3;
+	static constexpr i32 skCityAvenueWidth = 12;
+	static constexpr i32 skCityAvenueSidewalk = 4;
 
 	// a road that ends at no other road or edge
 	static constexpr u32 skCityRoadSentinel = UINT32_MAX;

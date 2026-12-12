@@ -6,6 +6,7 @@
 #include <sim/household.hpp>
 #include <sim/path.hpp>
 #include <sim/transit.hpp>
+#include <sim/match.hpp>
 #include <sim/venue.hpp>
 #include <sim/workplace.hpp>
 #include <sim/world-site.hpp>
@@ -140,6 +141,30 @@ TEST_CASE("scenario large town [every place can be walked to]") {
 
 TEST_CASE("scenario huge town [every place can be walked to]") {
 	test_places_reachable(csim::ScenarioKind::HugeTown);
+}
+
+TEST_CASE("scenario city [every place can be walked to]") {
+	test_places_reachable(csim::ScenarioKind::City);
+}
+
+TEST_CASE("scenario city [built from a plan, as many people as it was made for]") {
+	// arrange
+	TestMedium town;
+	test_medium_create(town, csim::ScenarioKind::City);
+
+	// check
+	std::optional<csim::CityPlan> const plan = (
+		csim::scenario_city_plan(town.scenario)
+	);
+	REQUIRE(plan.has_value());
+	usize const people = csim::scenario_characters(town.scenario).size();
+	CHECK(people > 1500u);
+	CHECK(people <= 2500u);
+	CHECK(csim::transit_lines().size() >= 2u);
+	CHECK(csim::match_fields().size() >= 1u);
+	CHECK(csim::workplaces().size() > 40u);
+
+	test_medium_destroy(town);
 }
 
 TEST_CASE("scenario large town [two thousand people, half in apartments]") {

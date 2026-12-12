@@ -256,7 +256,7 @@ auto impl_city_transit_plan(ImplCityPlanData & data) -> void
 				.name = street + " rail",
 				.kind = csim::CityTransitKind::Suspended,
 				.road = index,
-				.origin = road.vertical ? i32v2 { road.band - 1, 0 } : i32v2 { 0, road.band - 1 },
+				.origin = road.vertical ? i32v2 { road.band, 0 } : i32v2 { 0, road.band },
 				.length = length,
 				.down = road.vertical,
 				.stations = above,

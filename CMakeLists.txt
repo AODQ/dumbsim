@@ -236,6 +236,7 @@ add_library(
 	crime-sim-scenario
 	STATIC
 	src/scenario/scenario.cpp
+	src/scenario/scenario-city.cpp
 )
 target_link_libraries(
 	crime-sim-scenario

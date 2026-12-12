@@ -1,4 +1,5 @@
 #include <scenario/scenario.hpp>
+#include <scenario/scenario-impl.hpp>
 
 #include <shim/character-idle-region.hpp>
 #include <sim/character-agenda.hpp>
@@ -68,33 +69,6 @@
 // -- impl
 // -----------------------------------------------------------------------------
 
-struct ImplScenarioChurch {
-	csim::Faith faith;
-	csim::ZoneRegion region;
-};
-
-struct ImplScenarioData {
-	csim::ScenarioKind kind;
-	entt::registry * registry;
-	// the ground the scenario takes place on
-	csim::Zone zone;
-	// further zones, such as the upper floors of buildings
-	std::vector<csim::Zone> floors;
-	std::vector<csim::ZoneRegion> regions;
-	std::vector<entt::entity> characters;
-	std::vector<csim::CommsChannel> channels;
-	std::vector<csim::Household> households;
-	std::vector<csim::Workplace> workplaces;
-	std::vector<csim::WorldSite> sites;
-	std::vector<csim::Venue> venues;
-	// places to stroll between
-	std::vector<csim::ZoneRegion> strollSpots;
-	std::vector<csim::Crosswalk> crosswalks;
-	std::vector<csim::TransitLine> transitLines;
-	std::vector<ImplScenarioChurch> churches;
-	// buildings parcels are taken out from, staffed once everyone has a job
-	std::vector<csim::WorldSite> parcelDepots {};
-};
 
 static constexpr u32 skImplScenarioMaxCount = 16u;
 
@@ -294,7 +268,6 @@ static constexpr u32v2 skImplScenarioPlazaDim { 40u, 24u };
 static constexpr u32 skImplScenarioPlazaCharactersPerHome = 2u;
 
 // makes the region the single area of a new site
-static
 auto impl_scenario_site_create(
 	ImplScenarioData & data,
 	char const * const name,
@@ -788,7 +761,6 @@ auto impl_scenario_resident_create(
 
 // adds the systems of a town where people live in households, shop, and work
 //   when there are workplaces
-static
 auto impl_scenario_town_systems_add(
 	ImplScenarioData const & data,
 	csim::ScenarioCreateInfo const & createInfo
@@ -1089,12 +1061,11 @@ auto impl_scenario_town_house_create(
 
 // makes the region a venue with the hours and seats of its kind, with more
 //   seats the larger the size
-static
 auto impl_scenario_venue_create(
 	ImplScenarioData & data,
 	csim::VenueKind const kind,
 	csim::ZoneRegion const region,
-	u32 const size = 1u
+	u32 const size
 ) -> void
 {
 	// -- hours and seats
@@ -1160,7 +1131,6 @@ auto impl_scenario_lawn_create(
 }
 
 // makes part of a lawn a pitch, with room to watch from above it
-static
 auto impl_scenario_match_field_create(
 	ImplScenarioData & data,
 	i32bbox2 const lawn
@@ -1725,7 +1695,6 @@ static constexpr u32 skImplScenarioTownShiftStartHalfHours = 12u;
 
 // gives the resident a job at one of the workplaces, on the day or night
 //   shift
-static
 auto impl_scenario_town_job_assign(
 	entt::registry & registry,
 	u64 const worldSeed,
@@ -1789,7 +1758,6 @@ auto impl_scenario_town_job_assign(
 }
 
 // moves a household of new residents into the home
-static
 auto impl_scenario_town_household_create(
 	ImplScenarioData & data,
 	csim::ScenarioCreateInfo const & createInfo,
@@ -2151,7 +2119,6 @@ auto impl_scenario_feeling_add(
 }
 
 // gives every household a faith or none, and its members a church close by
-static
 auto impl_scenario_faiths_assign(
 	ImplScenarioData const & data,
 	entt::registry & registry,
@@ -2234,7 +2201,6 @@ static constexpr srat::array<char const *, 8> skImplScenarioCultNames {{
 
 // makes random believers the leaders of cults, two in each of the most common
 //   faiths
-static
 auto impl_scenario_cults_create(
 	ImplScenarioData const & data,
 	entt::registry & registry,
@@ -2318,7 +2284,6 @@ auto impl_scenario_cults_create(
 
 // founds teams out of the residents, who train on the field instead of having
 //   any other job, and gives them fans
-static
 auto impl_scenario_teams_create(
 	ImplScenarioData & data,
 	entt::registry & registry,
@@ -2613,7 +2578,6 @@ auto impl_scenario_tiles_fill(
 }
 
 // adds the crosswalk unless there is one just there
-static
 auto impl_scenario_crosswalk_add(
 	ImplScenarioData & data,
 	i32bbox2 const bounds
@@ -2631,7 +2595,6 @@ auto impl_scenario_crosswalk_add(
 }
 
 // turns the road within the box into a crosswalk
-static
 auto impl_scenario_crosswalk_create(
 	ImplScenarioData & data,
 	i32bbox2 const bounds
@@ -3748,28 +3711,7 @@ auto impl_scenario_line_create(
 	data.transitLines.emplace_back(csim::transit_line_create(line));
 }
 
-// how a kind of tram line is laid out, as if running across: a track along
-//   each side of the platforms, with stairs up or down to the ground
-struct ImplScenarioTramLayout {
-	csim::TransitKind kind;
-	i32 width;
-	// tops of the tracks, which trams go out on and come back on
-	i32 near;
-	i32 far;
-	// a station, from its left end
-	i32bbox2 platform;
-	i32bbox2 waiting;
-	// stairs on the platform, and where on the ground each comes out
-	std::vector<i32> stairRows;
-	std::vector<i32> groundRows;
-	// tunnels are dug out of solid ground, rails hang in the open
-	csim::Tile around;
-	csim::Tile track;
-	u32 cars;
-	u32 seats;
-};
 
-static
 auto impl_scenario_tram_underground() -> ImplScenarioTramLayout
 {
 	return ImplScenarioTramLayout {
@@ -3789,7 +3731,6 @@ auto impl_scenario_tram_underground() -> ImplScenarioTramLayout
 }
 
 // over the middle of a street, with stairs down to both of its sidewalks
-static
 auto impl_scenario_tram_suspended() -> ImplScenarioTramLayout
 {
 	return ImplScenarioTramLayout {
@@ -3821,24 +3762,9 @@ static constexpr csim::CalendarDuration skImplScenarioTramDwell { 2u };
 // tiles of route to each tram of the whole fleet
 static constexpr u32 skImplScenarioTramSpacing = 400u;
 
-struct ImplScenarioTramCreateInfo {
-	char const * name;
-	ImplScenarioTramLayout layout;
-	// top left tile in the world
-	i32v2 origin;
-	i32 level;
-	i32 length;
-	// runs down rather than across
-	bool down;
-	// where each station's stairs are, along the line from the origin
-	std::vector<i32> stations;
-	// where lap times are posted
-	csim::CommsChannel channel;
-};
 
 // lays a line with stations, and gives it trams that go out along one side of
 //   it and back along the other
-static
 auto impl_scenario_tram_line_create(
 	ImplScenarioData & data,
 	ImplScenarioTramCreateInfo const & tramInfo
@@ -4128,10 +4054,10 @@ auto impl_scenario_districts_transit_create(
 }
 
 // chance of working anywhere in town rather than in one's own district
-static constexpr f32 skImplScenarioCommuteChance = 0.3f;
+
 
 // people of a district to each further pair of teams it has
-static constexpr u32 skImplScenarioPeoplePerTeams = 400u;
+
 
 // builds a town out of districts, each like the one given
 static
@@ -4574,7 +4500,6 @@ auto impl_scenario_couriers_hire(
 
 // staffs every store, tavern, transit line and parcel depot, and gives
 //   everyone the keys to where they work, as far as they get one
-static
 auto impl_scenario_staff_create(ImplScenarioData & data) -> void
 {
 	if (data.workplaces.empty()) { return; }
@@ -4679,7 +4604,6 @@ auto impl_scenario_staff_create(ImplScenarioData & data) -> void
 }
 
 // finds where vans can go, and fills every parcel depot with them
-static
 auto impl_scenario_parcel_depots_create(ImplScenarioData & data) -> void
 {
 	if (data.parcelDepots.empty()) { return; }
@@ -4719,7 +4643,6 @@ auto impl_scenario_parcel_depots_create(ImplScenarioData & data) -> void
 }
 
 // has every store and tavern post its hours on a channel everyone reads
-static
 auto impl_scenario_hours_post(ImplScenarioData & data) -> void
 {
 	csim::CommsChannel const channel = (
@@ -4753,6 +4676,66 @@ auto impl_scenario_hours_post(ImplScenarioData & data) -> void
 			}
 		);
 	}
+}
+
+// returns how a generated town of the size is laid out, from the seed
+static
+auto impl_scenario_city_plan_info(
+	u64 const worldSeed,
+	bool const metropolis
+) -> csim::CityPlanCreateInfo
+{
+	// -- the map, and the middle of town a little off its center
+	u32v2 const dim = metropolis ? u32v2 { 1600u, 1280u } : u32v2 { 960u, 768u };
+	i32 const reach = metropolis ? 560 : 340;
+	csim::SampleStream stream = csim::SampleStream::create(
+		csim::SampleStreamCreateInfo {
+			.worldSeed = worldSeed,
+			.time = 0u,
+			.entity = 0u,
+			.tag = csim::hash_tag("scenario-city-layout"),
+		}
+	);
+	i32v2 const middle { static_cast<i32>(dim.x) / 2, static_cast<i32>(dim.y) / 2 };
+	i32v2 const center {
+		middle.x + static_cast<i32>(stream.nextU32Range(0u, 61u)) - 30,
+		middle.y + static_cast<i32>(stream.nextU32Range(0u, 41u)) - 20,
+	};
+
+	// -- villages out along the avenues, on a few of their sides
+	std::vector<csim::CityVillage> villages {};
+	srat::array<i32v2, 4> const sides {{ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }};
+	u32 const first = stream.nextU32Range(0u, 4u);
+	u32 const count = metropolis ? 4u : 2u;
+	for (u32 index = 0u; index < count; ++index) {
+		i32v2 const side = sides[(first + index) % 4u];
+		i32 const room = (
+			side.x != 0
+			? (side.x > 0 ? static_cast<i32>(dim.x) - center.x : center.x)
+			: (side.y > 0 ? static_cast<i32>(dim.y) - center.y : center.y)
+		);
+		i32 const radius = metropolis ? 120 : 90;
+		i32 const out = i32_min(reach + radius, room - radius / 2);
+		if (out <= reach) { continue; }
+		i32 const sway = static_cast<i32>(stream.nextU32Range(0u, 61u)) - 30;
+		villages.emplace_back(
+			csim::CityVillage {
+				.center = {
+					center.x + side.x * out + (side.x == 0 ? sway : 0),
+					center.y + side.y * out + (side.y == 0 ? sway : 0),
+				},
+				.radius = radius,
+			}
+		);
+	}
+	return csim::CityPlanCreateInfo {
+		.seed = worldSeed,
+		.dim = dim,
+		.center = center,
+		.reach = reach,
+		.villages = villages,
+		.peopleMax = metropolis ? 6000u : 2500u,
+	};
 }
 
 auto csim::scenario_create(
@@ -4803,6 +4786,20 @@ auto csim::scenario_create(
 			break;
 		case ScenarioKind::HugeTown:
 			impl_scenario_large_create(data, createInfo, { 2u, 2u });
+			break;
+		case ScenarioKind::City:
+			impl_scenario_city_create(
+				data,
+				createInfo,
+				impl_scenario_city_plan_info(createInfo.worldSeed, false)
+			);
+			break;
+		case ScenarioKind::Metropolis:
+			impl_scenario_city_create(
+				data,
+				createInfo,
+				impl_scenario_city_plan_info(createInfo.worldSeed, true)
+			);
 			break;
 	}
 
@@ -4877,6 +4874,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 		zone_destroy(floor);
 	}
 	zone_destroy(data.zone);
+	if (data.cityPlan) { city_plan_destroy(*data.cityPlan); }
 
 	// -- conversations left running
 	srat::slice<Conversation const> const activeSlice = conversations_active();
@@ -4926,6 +4924,13 @@ auto csim::scenario_zone_regions(
 	);
 	if (regions.empty()) { return {}; }
 	return { regions.data(), regions.size() };
+}
+
+auto csim::scenario_city_plan(
+	Scenario const scenario
+) -> std::optional<CityPlan>
+{
+	return impl_scenario_data(scenario).cityPlan;
 }
 
 auto csim::scenario_characters(

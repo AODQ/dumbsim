@@ -19,7 +19,8 @@
 // runs a scenario headless and prints where the time goes. skipped by default
 // as it is slow, run it with
 //   crime-sim-tests --no-skip -tc="perf*"
-// and tune it with CSIM_PERF_KIND (small, medium, large or huge),
+// and tune it with CSIM_PERF_KIND (small, medium, large, huge, city or
+// metropolis),
 // CSIM_PERF_TICKS, CSIM_PERF_HOUR (the hour to start at) and
 // CSIM_PERF_THREADS (0 for every core, 1 to run in series)
 
@@ -38,6 +39,8 @@ auto test_perf_kind() -> csim::ScenarioKind
 	if (kind == "small") { return csim::ScenarioKind::SmallTown; }
 	if (kind == "large") { return csim::ScenarioKind::LargeTown; }
 	if (kind == "huge") { return csim::ScenarioKind::HugeTown; }
+	if (kind == "city") { return csim::ScenarioKind::City; }
+	if (kind == "metropolis") { return csim::ScenarioKind::Metropolis; }
 	return csim::ScenarioKind::MediumTown;
 }
 
