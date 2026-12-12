@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <chrono>
 #include <cmath>
 #include <numbers>
 #include <cstdio>
@@ -61,14 +62,12 @@ layout(location = 3) in vec3 aWall;
 layout(location = 4) in float aIndoor;
 layout(location = 5) in float aBuilding;
 uniform mat4 uViewProj;
-uniform mat4 uLightViewProj;
 out vec3 vNormal;
 out vec3 vColor;
 out vec3 vWorld;
 out vec3 vWall;
 out float vIndoor;
 out float vBuilding;
-out vec4 vLight;
 void main()
 {
 	vBuilding = aBuilding;
@@ -77,7 +76,6 @@ void main()
 	vWorld = aPos;
 	vWall = aWall;
 	vIndoor = aIndoor;
-	vLight = uLightViewProj * vec4(aPos, 1.0);
 	gl_Position = uViewProj * vec4(aPos, 1.0);
 }
 )";
@@ -92,8 +90,10 @@ in vec3 vWorld;
 in vec3 vWall;
 in float vIndoor;
 in float vBuilding;
-in vec4 vLight;
-uniform sampler2DShadow uShadow;
+uniform sampler2DArrayShadow uShadow;
+uniform mat4 uLightViewProj[3];
+uniform float uCascadeBias[3];
+uniform int uCascades;
 uniform float uShadowTexel;
 uniform float uShadowBias;
 uniform int uShadowTaps;
@@ -119,7 +119,26 @@ uniform vec4 uAura;
 uniform int uSelfHide;
 uniform int uGlass;
 uniform float uGlassAlpha;
+uniform vec3 uEye;
+uniform float uWet;
 out vec4 oColor;
+
+float hash(vec2 p)
+{
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float valueNoise(vec2 p)
+{
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(
+		mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+		mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+		f.y
+	);
+}
 
 void main()
 {
@@ -127,7 +146,7 @@ void main()
 	if (uSelfHide == 1 && distance(vWorld.xz, uSelf.xy) < uSelf.z) {
 		discard;
 	}
-	if (uGlass == 1) {
+	if (uGlass != 0) {
 		// a pane takes the sun on its face, and glows from the lamps within
 		// at night
 		vec3 n = normalize(vNormal);
@@ -137,7 +156,17 @@ void main()
 		tint += vec3(1.0, 0.78, 0.5) * uNight * 0.45;
 		float low = exp(-max(vWorld.y, 0.0) * 0.35);
 		float fog = 1.0 - exp(-uFogDensity * uViewDepth * low);
-		oColor = vec4(mix(tint, uFogColor, fog), uGlassAlpha);
+		float alpha = uGlassAlpha;
+		// footprints fade out in the alpha they are given, outlines are flat
+		if (uGlass == 2) {
+			tint = vColor * (uAmbient + uSunColor * 0.35);
+			alpha = vIndoor * 0.5;
+		}
+		if (uGlass == 3) {
+			tint = vColor;
+			alpha = 1.0;
+		}
+		oColor = vec4(mix(tint, uFogColor, fog), alpha);
 		return;
 	}
 	if (uSilhouette == 1) {
@@ -156,9 +185,20 @@ void main()
 		}
 	}
 	else {
-		vec3 uvz = vLight.xyz / vLight.w * 0.5 + 0.5;
+		// the nearest cascade that holds the point is the sharpest one
+		vec3 uvz = vec3(0.0);
+		int layer = -1;
+		for (int c = 0; c < uCascades; c++) {
+			vec4 at = uLightViewProj[c] * vec4(vWorld, 1.0);
+			vec3 p = at.xyz / at.w * 0.5 + 0.5;
+			if (p.x > 0.03 && p.x < 0.97 && p.y > 0.03 && p.y < 0.97) {
+				uvz = p;
+				layer = c;
+				break;
+			}
+		}
 		float lit = 1.0;
-		if (uvz.x > 0.0 && uvz.x < 1.0 && uvz.y > 0.0 && uvz.y < 1.0) {
+		if (layer >= 0) {
 			// the taps spiral out and turn by blue noise per pixel, so the
 			// banding that is left is fine grained
 			ivec2 cell = ivec2(gl_FragCoord.xy) & 63;
@@ -169,7 +209,8 @@ void main()
 				float a = float(i) * 2.3999632 + turn;
 				vec2 off = vec2(cos(a), sin(a)) * r * uShadowRadius;
 				vec2 at = uvz.xy + off * uShadowTexel;
-				lit += texture(uShadow, vec3(at, uvz.z - uShadowBias));
+				float bias = uShadowBias * uCascadeBias[layer];
+				lit += texture(uShadow, vec4(at, float(layer), uvz.z - bias));
 			}
 			lit /= float(uShadowTaps);
 		}
@@ -198,6 +239,23 @@ void main()
 		float ring = 1.0 - smoothstep(0.0, 0.07, abs(away - 0.7));
 		float glow = clamp(disc * 0.45 + ring * 0.55, 0.0, 1.0);
 		color = mix(color, vec3(0.25, 0.95, 0.4), glow);
+	}
+	// wet streets darken, with puddles in the low spots that reflect the sky
+	if (uWet > 0.0 && vNormal.y > 0.9 && vWorld.y < 0.2 && vIndoor < 0.5) {
+		float v = (
+			valueNoise(vWorld.xz * 1.3) * 0.7
+			+ valueNoise(vWorld.xz * 4.1) * 0.3
+		);
+		float puddle = smoothstep(1.0 - uWet * 0.8, 1.0 - uWet * 0.8 + 0.1, v);
+		vec3 toEye = normalize(uEye - vWorld);
+		float fresnel = 0.04 + 0.96 * pow(1.0 - max(toEye.y, 0.0), 5.0);
+		vec3 mirrored = reflect(-toEye, vec3(0.0, 1.0, 0.0));
+		vec3 sky = (
+			uFogColor * (uAmbient * 0.5 + 0.5)
+			+ uSunColor * pow(max(dot(mirrored, uSunDir), 0.0), 96.0) * 0.6
+		);
+		color *= 1.0 - 0.2 * uWet;
+		color = mix(color * 0.6, sky, puddle * (0.25 + 0.6 * fresnel));
 	}
 	float low = exp(-max(vWorld.y, 0.0) * 0.35);
 	float fog = 1.0 - exp(-uFogDensity * uViewDepth * low);
@@ -269,12 +327,22 @@ static constexpr f32 skImplViewportTurnRate = 10.0f;
 static constexpr i32 skImplViewportNoiseSize = 64;
 // how the sky tints from the horizon up to the top of the view
 static constexpr f32v3 skImplViewportZenith = { 0.62f, 0.78f, 1.0f };
+// footprints, left every so far a person walks and fading after a while
+static constexpr f32 skImplViewportStride = 0.55f;
+static constexpr f32 skImplViewportPrintLife = 25.0f;
+static constexpr usize skImplViewportPrintMax = 600u;
+static constexpr f32 skImplViewportWetDefault = 0.3f;
+// how far the outline of a person stands off their body
+static constexpr f32 skImplViewportOutline = 0.03f;
 // how opaque a window pane is
 static constexpr f32 skImplViewportGlassAlpha = 0.28f;
 // side of the square shadow map in texels
 static constexpr i32 skImplViewportShadowSize = 2048;
 static constexpr i32 skImplViewportShadowSizeMin = 512;
-static constexpr i32 skImplViewportShadowSizeMax = 8192;
+static constexpr i32 skImplViewportShadowSizeMax = 4096;
+// the first person view splits the shadow map into cascades of growing reach
+static constexpr i32 skImplViewportCascades = 3;
+static constexpr f32 skImplViewportCascadeReach[] = { 6.0f, 18.0f, 40.0f };
 static constexpr f32 skImplViewportShadowBias = 0.0015f;
 // default angle the view looks down at, in radians, 45 degrees (true
 //   isometric would be atan(1 / sqrt(2)))
@@ -353,6 +421,18 @@ struct ImplViewportActorRange {
 	i32 count;
 };
 
+struct ImplViewportPrint {
+	f32v3 at;
+	f32v2 direction;
+	f32 born;
+};
+
+// where a person last left a footprint, and which foot is next
+struct ImplViewportStride {
+	f32v3 last;
+	bool right;
+};
+
 struct ImplViewportMesh {
 	u32 vao;
 	u32 vbo;
@@ -397,6 +477,7 @@ struct ImplViewportPass {
 	// the sun's shadow map is fitted around a point
 	f32v3 shadowCenter;
 	f32 shadowReach;
+	bool cascaded;
 	// how dark the rooms of other buildings are made, 1 for not at all
 	f32 dim;
 	// people behind walls show as silhouettes
@@ -450,6 +531,11 @@ struct csim::Viewport {
 	ImplViewportMesh bodies;
 	// the panes of windows, blended over the rest
 	ImplViewportMesh glass;
+	ImplViewportMesh printMesh;
+	ImplViewportMesh outlineMesh;
+	std::vector<ImplViewportPrint> prints;
+	std::unordered_map<u32, ImplViewportStride> strides;
+	f32 wet;
 	std::vector<csim::ViewportLabel> labels;
 	// set once the camera has been centered on a scene
 	bool hasScene;
@@ -1178,22 +1264,37 @@ auto impl_viewport_uniform_cut(
 	impl_viewport_uniform_v3(program, "uPivot", pass.pivot);
 }
 
+// one sun matrix for each layer of the shadow map
+struct ImplViewportCascades {
+	i32 count;
+	srat::array<f32m44, skImplViewportCascades> matrices;
+	// how much larger a texel is than the first one, for the bias
+	srat::array<f32, skImplViewportCascades> bias;
+};
+
 static
 auto impl_viewport_draw_shadow(
 	csim::Viewport const & viewport,
 	ImplViewportPass const & pass,
-	f32m44 const & lightViewProj
+	ImplViewportCascades const & cascades
 ) -> void
 {
 	glBindFramebuffer(GL_FRAMEBUFFER, viewport.shadowFbo);
 	glViewport(0, 0, viewport.shadowSize, viewport.shadowSize);
-	glClear(GL_DEPTH_BUFFER_BIT);
 	glUseProgram(viewport.depthProgram);
-	impl_viewport_uniform_m44(
-		viewport.depthProgram, "uLightViewProj", lightViewProj
-	);
 	impl_viewport_uniform_cut(pass, viewport.depthProgram);
-	impl_viewport_draw_meshes(viewport);
+	for (i32 layer = 0; layer < cascades.count; layer++) {
+		glFramebufferTextureLayer(
+			GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, viewport.shadowTexture, 0,
+			layer
+		);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		impl_viewport_uniform_m44(
+			viewport.depthProgram, "uLightViewProj",
+			cascades.matrices[static_cast<usize>(layer)]
+		);
+		impl_viewport_draw_meshes(viewport);
+	}
 }
 
 static
@@ -1201,7 +1302,7 @@ auto impl_viewport_draw_scene(
 	csim::Viewport const & viewport,
 	ImplViewportTarget const & target,
 	ImplViewportPass const & pass,
-	f32m44 const & lightViewProj,
+	ImplViewportCascades const & cascades,
 	ImplViewportLight const & light
 ) -> void
 {
@@ -1247,7 +1348,15 @@ auto impl_viewport_draw_scene(
 	}
 	glUseProgram(program);
 	impl_viewport_uniform_m44(program, "uViewProj", pass.camera.viewProj);
-	impl_viewport_uniform_m44(program, "uLightViewProj", lightViewProj);
+	glUniformMatrix4fv(
+		glGetUniformLocation(program, "uLightViewProj"), cascades.count,
+		GL_FALSE, cascades.matrices[0].m.ptr()
+	);
+	glUniform1fv(
+		glGetUniformLocation(program, "uCascadeBias"), cascades.count,
+		cascades.bias.ptr()
+	);
+	glUniform1i(glGetUniformLocation(program, "uCascades"), cascades.count);
 	impl_viewport_uniform_v3(program, "uSunDir", light.sunDir);
 	impl_viewport_uniform_v3(program, "uSunColor", light.sunColor);
 	impl_viewport_uniform_v3(program, "uAmbient", light.ambient);
@@ -1278,6 +1387,8 @@ auto impl_viewport_draw_scene(
 		? 0.0f : static_cast<f32>(found->second)
 	);
 	impl_viewport_uniform_f32(program, "uNight", light.night);
+	impl_viewport_uniform_f32(program, "uWet", viewport.wet);
+	impl_viewport_uniform_v3(program, "uEye", pass.camera.eye);
 	impl_viewport_uniform_f32(program, "uDim", pass.dim);
 	glUniform4f(
 		glGetUniformLocation(program, "uSpillRect"),
@@ -1288,7 +1399,7 @@ auto impl_viewport_draw_scene(
 	glBindTexture(GL_TEXTURE_2D, viewport.spillTexture);
 	glUniform1i(glGetUniformLocation(program, "uSpill"), 1);
 	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, viewport.shadowTexture);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, viewport.shadowTexture);
 	glUniform1i(glGetUniformLocation(program, "uShadow"), 0);
 	impl_viewport_uniform_f32(
 		program, "uShadowTexel", 1.0f / static_cast<f32>(viewport.shadowSize)
@@ -1359,17 +1470,32 @@ auto impl_viewport_draw_scene(
 	else {
 		impl_viewport_mesh_draw(viewport.actors);
 	}
-	glUniform1i(glGetUniformLocation(program, "uSelfHide"), 0);
 
-	// -- the panes of windows over everything solid, which shows through
-	if (viewport.glass.vertexCount > 0) {
+	// -- outlines, hulls a little larger than the people that only show the
+	//   back faces around them
+	glUniform1i(glGetUniformLocation(program, "uGlass"), 3);
+	glUniform1i(
+		glGetUniformLocation(program, "uSelfHide"), pass.hasSelf ? 1 : 0
+	);
+	glEnable(GL_CULL_FACE);
+	glCullFace(GL_FRONT);
+	impl_viewport_mesh_draw(viewport.outlineMesh);
+	glDisable(GL_CULL_FACE);
+	glUniform1i(glGetUniformLocation(program, "uSelfHide"), 0);
+	glUniform1i(glGetUniformLocation(program, "uGlass"), 0);
+
+	// -- footprints and the panes of windows over everything solid, which
+	//   shows through
+	if (viewport.glass.vertexCount > 0 || viewport.printMesh.vertexCount > 0) {
+		glDepthMask(GL_FALSE);
+		glEnable(GL_BLEND);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glUniform1i(glGetUniformLocation(program, "uGlass"), 2);
+		impl_viewport_mesh_draw(viewport.printMesh);
 		glUniform1i(glGetUniformLocation(program, "uGlass"), 1);
 		impl_viewport_uniform_f32(
 			program, "uGlassAlpha", skImplViewportGlassAlpha
 		);
-		glDepthMask(GL_FALSE);
-		glEnable(GL_BLEND);
-		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		impl_viewport_mesh_draw(viewport.glass);
 		glDisable(GL_BLEND);
 		glDepthMask(GL_TRUE);
@@ -1423,23 +1549,37 @@ auto impl_viewport_draw(
 
 	// -- sun, its shadow map is fitted around what the camera sees
 	ImplViewportLight const light = impl_viewport_light(viewport);
-	f32v3 const lightEye = (
-		pass.shadowCenter + light.sunDir * skImplViewportSunDistance
-	);
-	f32m44 const lightView = (
-		f32m44_lookat(lightEye, pass.shadowCenter, { 0.0f, 1.0f, 0.0f })
-	);
-	f32m44 const lightViewProj = (
-		f32m44_ortho(
-			{ pass.shadowReach, pass.shadowReach }, 1.0f,
-			skImplViewportSunClipFar
-		)
-		* lightView
-	);
-	if (viewport.shadowOn) {
-		impl_viewport_draw_shadow(viewport, pass, lightViewProj);
+	ImplViewportCascades cascades {};
+	cascades.count = pass.cascaded ? skImplViewportCascades : 1;
+	for (i32 c = 0; c < cascades.count; c++) {
+		usize const at = static_cast<usize>(c);
+		f32 const reach = (
+			pass.cascaded ? skImplViewportCascadeReach[at] : pass.shadowReach
+		);
+		// the cascades of the eyes lean toward where they look
+		f32v3 const center = (
+			pass.cascaded
+			? pass.camera.eye + pass.camera.forward * (reach * 0.6f)
+			: pass.shadowCenter
+		);
+		f32v3 const lightEye = (
+			center + light.sunDir * skImplViewportSunDistance
+		);
+		f32m44 const lightView = (
+			f32m44_lookat(lightEye, center, { 0.0f, 1.0f, 0.0f })
+		);
+		cascades.matrices[at] = (
+			f32m44_ortho({ reach, reach }, 1.0f, skImplViewportSunClipFar)
+			* lightView
+		);
+		cascades.bias[at] = (
+			pass.cascaded ? reach / skImplViewportCascadeReach[0] : 1.0f
+		);
 	}
-	impl_viewport_draw_scene(viewport, target, pass, lightViewProj, light);
+	if (viewport.shadowOn) {
+		impl_viewport_draw_shadow(viewport, pass, cascades);
+	}
+	impl_viewport_draw_scene(viewport, target, pass, cascades, light);
 	if (viewport.samples > 1) {
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, target.msFbo);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target.colorFbo);
@@ -2049,6 +2189,9 @@ auto csim::viewport_create(ViewportLoader const loader) -> Viewport *
 	viewport->actors = impl_viewport_mesh_create();
 	viewport->bodies = impl_viewport_mesh_create();
 	viewport->glass = impl_viewport_mesh_create();
+	viewport->printMesh = impl_viewport_mesh_create();
+	viewport->outlineMesh = impl_viewport_mesh_create();
+	viewport->wet = skImplViewportWetDefault;
 
 	// -- shadow target, nearest sampling keeps the edges sharp
 	glGenTextures(1, &viewport->minimapTexture);
@@ -2081,24 +2224,25 @@ auto csim::viewport_create(ViewportLoader const loader) -> Viewport *
 	}
 	viewport->shadowBias = skImplViewportShadowBias;
 	glGenTextures(1, &viewport->shadowTexture);
-	glBindTexture(GL_TEXTURE_2D, viewport->shadowTexture);
-	glTexImage2D(
-		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, viewport->shadowSize,
-		viewport->shadowSize, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr
+	glBindTexture(GL_TEXTURE_2D_ARRAY, viewport->shadowTexture);
+	glTexImage3D(
+		GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, viewport->shadowSize,
+		viewport->shadowSize, skImplViewportCascades, 0, GL_DEPTH_COMPONENT,
+		GL_FLOAT, nullptr
 	);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glTexParameteri(
-		GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE
+		GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_MODE,
+		GL_COMPARE_REF_TO_TEXTURE
 	);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
 	glGenFramebuffers(1, &viewport->shadowFbo);
 	glBindFramebuffer(GL_FRAMEBUFFER, viewport->shadowFbo);
-	glFramebufferTexture2D(
-		GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
-		viewport->shadowTexture, 0
+	glFramebufferTextureLayer(
+		GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, viewport->shadowTexture, 0, 0
 	);
 	glDrawBuffer(GL_NONE);
 	glReadBuffer(GL_NONE);
@@ -2121,6 +2265,8 @@ auto csim::viewport_destroy(Viewport * const viewport) -> void
 	impl_viewport_mesh_destroy(viewport->actors);
 	impl_viewport_mesh_destroy(viewport->bodies);
 	impl_viewport_mesh_destroy(viewport->glass);
+	impl_viewport_mesh_destroy(viewport->printMesh);
+	impl_viewport_mesh_destroy(viewport->outlineMesh);
 	glDeleteFramebuffers(1, &viewport->shadowFbo);
 	impl_viewport_target_destroy(viewport->iso);
 	impl_viewport_target_destroy(viewport->first);
@@ -2150,11 +2296,21 @@ auto csim::viewport_shadow_set(
 	);
 	if (size == viewport.shadowSize) { return; }
 	viewport.shadowSize = size;
-	glBindTexture(GL_TEXTURE_2D, viewport.shadowTexture);
-	glTexImage2D(
-		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, size, size, 0,
-		GL_DEPTH_COMPONENT, GL_FLOAT, nullptr
+	glBindTexture(GL_TEXTURE_2D_ARRAY, viewport.shadowTexture);
+	glTexImage3D(
+		GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, size, size,
+		skImplViewportCascades, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr
 	);
+}
+
+auto csim::viewport_wet_set(Viewport & viewport, f32 const wet) -> void
+{
+	viewport.wet = std::clamp(wet, 0.0f, 1.0f);
+}
+
+auto csim::viewport_wet(Viewport const & viewport) -> f32
+{
+	return viewport.wet;
 }
 
 auto csim::viewport_shadow(Viewport const & viewport) -> ViewportShadow
@@ -2244,6 +2400,149 @@ auto csim::viewport_scene_set(
 	}
 }
 
+// seconds since the first call, the age footprints fade with
+static
+auto impl_viewport_clock() -> f32
+{
+	static std::chrono::steady_clock::time_point const start = (
+		std::chrono::steady_clock::now()
+	);
+	std::chrono::duration<f32> const elapsed = (
+		std::chrono::steady_clock::now() - start
+	);
+	return elapsed.count();
+}
+
+// a hull around each person, green for the selected one, yellow for the one
+//   under the cursor
+static
+auto impl_viewport_outlines_set(
+	csim::Viewport & viewport,
+	srat::slice<csim::ViewportActor const> const actors
+) -> void
+{
+	std::vector<ImplViewportVertex> vertices;
+	f32 const grow = skImplViewportOutline;
+	f32 const half = skImplViewportActorWidth * 0.5f + grow;
+	f32 const headHalf = skImplViewportActorHead * 0.5f + grow;
+	for (csim::ViewportActor const & actor : actors) {
+		f32v3 color = { 0.04f, 0.04f, 0.05f };
+		if (viewport.hoverActor && *viewport.hoverActor == actor.id) {
+			color = { 1.0f, 0.85f, 0.2f };
+		}
+		if (
+			viewport.hasAura
+			&& std::abs(viewport.aura.x - actor.position.x) < 0.3f
+			&& std::abs(viewport.aura.z - actor.position.z) < 0.3f
+		) {
+			color = { 0.25f, 0.95f, 0.4f };
+		}
+		f32v3 const feet = actor.position;
+		f32 const body = skImplViewportActorBody;
+		f32 const head = skImplViewportActorHead;
+		impl_viewport_box(
+			vertices,
+			{ feet.x - half, feet.y + 0.02f, feet.z - half },
+			{ feet.x + half, feet.y + body + grow, feet.z + half },
+			color, csim::skViewportFacesAll
+		);
+		impl_viewport_box(
+			vertices,
+			{ feet.x - headHalf, feet.y + body - grow, feet.z - headHalf },
+			{
+				feet.x + headHalf, feet.y + body + head + grow,
+				feet.z + headHalf
+			},
+			color, csim::skViewportFacesAll
+		);
+	}
+	impl_viewport_mesh_set(viewport.outlineMesh, vertices);
+}
+
+// leaves a footprint every stride of walking, a foot to each side in turn,
+//   and builds the mesh of those that are left
+static
+auto impl_viewport_prints_set(
+	csim::Viewport & viewport,
+	srat::slice<csim::ViewportActor const> const actors
+) -> void
+{
+	f32 const now = impl_viewport_clock();
+	for (csim::ViewportActor const & actor : actors) {
+		auto const found = viewport.strides.find(actor.id);
+		if (found == viewport.strides.end()) {
+			viewport.strides[actor.id] = { actor.position, false };
+			continue;
+		}
+		ImplViewportStride & stride = found->second;
+		f32v2 const moved = {
+			actor.position.x - stride.last.x, actor.position.z - stride.last.z
+		};
+		f32 const distance = std::hypot(moved.x, moved.y);
+		if (distance >= 3.0f) {
+			stride.last = actor.position;
+			continue;
+		}
+		if (distance < skImplViewportStride) { continue; }
+		f32v2 const direction = moved / distance;
+		f32 const side = stride.right ? 1.0f : -1.0f;
+		f32v3 const at = {
+			actor.position.x - direction.y * 0.1f * side,
+			actor.position.y,
+			actor.position.z + direction.x * 0.1f * side,
+		};
+		viewport.prints.push_back({ at, direction, now });
+		stride.last = actor.position;
+		stride.right = !stride.right;
+	}
+	std::erase_if(
+		viewport.prints,
+		[now](ImplViewportPrint const & print) {
+			return now - print.born > skImplViewportPrintLife;
+		}
+	);
+	if (viewport.prints.size() > skImplViewportPrintMax) {
+		viewport.prints.erase(
+			viewport.prints.begin(),
+			viewport.prints.begin() + static_cast<std::ptrdiff_t>(
+				viewport.prints.size() - skImplViewportPrintMax
+			)
+		);
+	}
+
+	std::vector<ImplViewportVertex> vertices;
+	f32v3 const color = { 0.1f, 0.08f, 0.07f };
+	f32v3 const up = { 0.0f, 1.0f, 0.0f };
+	for (ImplViewportPrint const & print : viewport.prints) {
+		f32 const alpha = 1.0f - (now - print.born) / skImplViewportPrintLife;
+		f32v2 const ahead = print.direction * 0.13f;
+		f32v2 const across = (
+			f32v2 { -print.direction.y, print.direction.x } * 0.05f
+		);
+		f32 const y = print.at.y + 0.02f;
+		auto corner = [&](f32 const a, f32 const b) -> ImplViewportVertex {
+			return {
+				{
+					print.at.x + ahead.x * a + across.x * b, y,
+					print.at.z + ahead.y * a + across.y * b
+				},
+				up, color, {}, alpha, 0.0f
+			};
+		};
+		ImplViewportVertex const c0 = corner(-1.0f, -1.0f);
+		ImplViewportVertex const c1 = corner(1.0f, -1.0f);
+		ImplViewportVertex const c2 = corner(1.0f, 1.0f);
+		ImplViewportVertex const c3 = corner(-1.0f, 1.0f);
+		for (ImplViewportVertex const & v : { c0, c1, c2, c0, c2, c3 }) {
+			vertices.push_back(v);
+		}
+		for (ImplViewportVertex const & v : { c0, c2, c1, c0, c3, c2 }) {
+			vertices.push_back(v);
+		}
+	}
+	impl_viewport_mesh_set(viewport.printMesh, vertices);
+}
+
 auto csim::viewport_actors_set(
 	Viewport & viewport,
 	srat::slice<ViewportActor const> const actors
@@ -2264,6 +2563,8 @@ auto csim::viewport_actors_set(
 	}
 	impl_viewport_mesh_set(viewport.actors, vertices);
 	viewport.actorList.assign(actors.begin(), actors.end());
+	impl_viewport_outlines_set(viewport, actors);
+	impl_viewport_prints_set(viewport, actors);
 }
 
 auto csim::viewport_bodies_set(
@@ -2378,6 +2679,7 @@ auto impl_viewport_pass_iso(
 		.shadowReach = std::hypot(
 			camera.half.x, camera.half.y / std::sin(viewport.pitch)
 		),
+		.cascaded = false,
 		.dim = skImplViewportDim,
 		.silhouette = true,
 		.hover = true,
@@ -2483,6 +2785,7 @@ auto impl_viewport_pass_first(
 		.pivot = view.position,
 		.shadowCenter = head,
 		.shadowReach = skImplViewportFirstReach,
+		.cascaded = true,
 		.dim = 1.0f,
 		.silhouette = false,
 		.hover = false,

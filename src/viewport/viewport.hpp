@@ -178,6 +178,11 @@ namespace csim
 
 	auto viewport_shadow(Viewport const & viewport) -> ViewportShadow;
 
+	// how much of the ground is covered in puddles, 0 to 1
+	auto viewport_wet_set(Viewport & viewport, f32 const wet) -> void;
+	[[nodiscard]]
+	auto viewport_wet(Viewport const & viewport) -> f32;
+
 	// the feet of the selected person, drawn standing in a glow, or none
 	auto viewport_selected_set(
 		Viewport & viewport,

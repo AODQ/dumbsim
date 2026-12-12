@@ -6797,7 +6797,7 @@ auto impl_app_panel_graphics(csim::App & app) -> void
 	if (shadow.enabled) {
 		std::string const sizeText = std::format("{}", shadow.size);
 		if (ImGui::BeginCombo("Shadow resolution", sizeText.c_str())) {
-			for (i32 option = 512; option <= 8192; option *= 2) {
+			for (i32 option = 512; option <= 4096; option *= 2) {
 				std::string const text = std::format("{}", option);
 				if (ImGui::Selectable(text.c_str(), option == shadow.size)) {
 					shadow.size = option;
@@ -6826,6 +6826,12 @@ auto impl_app_panel_graphics(csim::App & app) -> void
 		);
 	}
 	csim::viewport_shadow_set(*app.viewport, shadow);
+
+	// -- wet ground
+	f32 wet = csim::viewport_wet(*app.viewport);
+	if (ImGui::SliderFloat("Wet ground", &wet, 0.0f, 1.0f, "%.2f")) {
+		csim::viewport_wet_set(*app.viewport, wet);
+	}
 	ImGui::End();
 }
 
