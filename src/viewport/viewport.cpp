@@ -1283,6 +1283,12 @@ auto impl_viewport_draw_shadow(
 	glViewport(0, 0, viewport.shadowSize, viewport.shadowSize);
 	glUseProgram(viewport.depthProgram);
 	impl_viewport_uniform_cut(pass, viewport.depthProgram);
+	// what the camera cuts away is not cut from the shadows, they would move
+	//   with the view
+	glUniform3f(
+		glGetUniformLocation(viewport.depthProgram, "uForward"), 0.0f, 0.0f,
+		0.0f
+	);
 	for (i32 layer = 0; layer < cascades.count; layer++) {
 		glFramebufferTextureLayer(
 			GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, viewport.shadowTexture, 0,
@@ -1556,11 +1562,22 @@ auto impl_viewport_draw(
 		f32 const reach = (
 			pass.cascaded ? skImplViewportCascadeReach[at] : pass.shadowReach
 		);
-		// the cascades of the eyes lean toward where they look
-		f32v3 const center = (
-			pass.cascaded
-			? pass.camera.eye + pass.camera.forward * (reach * 0.6f)
-			: pass.shadowCenter
+		// centered on the eyes so turning does not change which cascade
+		//   holds a point, and moved in whole texels so edges do not crawl
+		f32v3 center = pass.cascaded ? pass.camera.eye : pass.shadowCenter;
+		f32v3 const axisX = f32v3_normalize(
+			f32v3_cross({ 0.0f, 1.0f, 0.0f }, light.sunDir)
+		);
+		f32v3 const axisY = f32v3_cross(light.sunDir, axisX);
+		f32 const texel = (
+			2.0f * reach / static_cast<f32>(viewport.shadowSize)
+		);
+		f32 const gx = f32v3_dot(center, axisX);
+		f32 const gy = f32v3_dot(center, axisY);
+		center = (
+			center
+			+ axisX * (std::round(gx / texel) * texel - gx)
+			+ axisY * (std::round(gy / texel) * texel - gy)
 		);
 		f32v3 const lightEye = (
 			center + light.sunDir * skImplViewportSunDistance
