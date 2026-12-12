@@ -624,13 +624,13 @@ static
 auto impl_memory_opinion_sway(
 	i32 const strength,
 	i32 const tellerLiking,
-	u8 const loyalty,
+	u8 const allegiance,
 	i32 const part
 ) -> i32
 {
 	// -- towards those liked, and away from those disliked
 	i32 const swayed = strength * tellerLiking / csim::skMemoryTieStrengthMax;
-	return swayed * (50 + loyalty) / 100 / part;
+	return swayed * (50 + allegiance) / 100 / part;
 }
 
 auto csim::CharacterComponentMemory::hearOpinion(
@@ -793,7 +793,7 @@ auto csim::CharacterComponentMemory::hearOpinion(
 		sway += impl_memory_opinion_sway(
 			strength,
 			teller,
-			opinionInfo.personality.loyalty,
+			opinionInfo.personality.allegiance,
 			aboutPerson ? skImplMemoryOpinionSway : skImplMemoryOpinionSwayThing
 		);
 	}

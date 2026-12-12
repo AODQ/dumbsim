@@ -4404,15 +4404,20 @@ auto impl_app_panel_character(csim::App & app) -> void
 			personality.outspokenness
 		);
 		ImGui::Text(
-			"tolerance %u  forgiveness %u  loyalty %u",
+			"tolerance %u  forgiveness %u  allegiance %u",
 			personality.tolerance,
 			personality.forgiveness,
-			personality.loyalty
+			personality.allegiance
 		);
 		ImGui::Text(
 			"sociability %u  resistance %u",
 			personality.sociability,
 			personality.resistance
+		);
+		ImGui::Text(
+			"loyalty %u  romanticism %u",
+			personality.loyalty,
+			personality.romanticism
 		);
 		u32 const drunk = csim::character_intoxication(registry, character);
 		if (csim::character_hungover(registry, character)) {

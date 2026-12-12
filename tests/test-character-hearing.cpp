@@ -131,7 +131,7 @@ TEST_CASE("character personality [drink makes people bolder]") {
 	CHECK(drunk.forgiveness > sober.forgiveness);
 	CHECK(drunk.resistance < sober.resistance);
 	CHECK(drunk.patience < sober.patience);
-	CHECK(drunk.loyalty == sober.loyalty);
+	CHECK(drunk.allegiance == sober.allegiance);
 }
 
 // -----------------------------------------------------------------------------

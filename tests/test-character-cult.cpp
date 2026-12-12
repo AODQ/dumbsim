@@ -43,7 +43,7 @@ auto test_cult_person(TestCult & test, i32v2 const at) -> entt::entity
 
 	// -- someone who may well join
 	csim::CharacterPersonality personality {};
-	personality.loyalty = 70u;
+	personality.allegiance = 70u;
 	personality.bluntness = 30u;
 	test.registry.emplace<csim::CharacterComponentPersonality>(
 		character,

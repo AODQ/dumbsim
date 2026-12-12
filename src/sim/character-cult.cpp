@@ -105,7 +105,7 @@ static constexpr i32 skImplCultJoinLiking = 8;
 static constexpr u32 skImplCultJoinFamiliar = 10u;
 static constexpr i32 skImplCultHostileLiking = -8;
 
-// loyalty and shyness it takes to ever join
+// allegiance and shyness it takes to ever join
 static constexpr i32 skImplCultJoinNature = 85;
 
 static
@@ -508,7 +508,7 @@ auto csim::character_cult_invite(
 	CharacterPersonality const personality = (
 		character_personality_base(registry, target)
 	);
-	i32 const nature = personality.loyalty + 100 - personality.bluntness;
+	i32 const nature = personality.allegiance + 100 - personality.bluntness;
 	u32 const familiar = memory_persona_familiarity_percent(
 		memory.personas().data(*persona).familiarity
 	);
