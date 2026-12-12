@@ -54,6 +54,7 @@ auto csim::memory_action_category(
 		case MemoryAction::Invited:
 		case MemoryAction::Flirt:
 		case MemoryAction::Proposal:
+		case MemoryAction::BreakUp:
 		case MemoryAction::Rebuff:
 		case MemoryAction::Banter:
 		case MemoryAction::Taste:
@@ -111,6 +112,7 @@ auto csim::memory_action_valence(
 		case MemoryAction::Defeat:
 		case MemoryAction::StoodUp:
 		case MemoryAction::Lateness:
+		case MemoryAction::BreakUp:
 			return MemoryActionValence::Bad;
 		case MemoryAction::Argument:
 		case MemoryAction::Friction:
@@ -147,6 +149,7 @@ auto csim::memory_action_notability(MemoryAction const action) -> u8
 		case MemoryAction::Invited: return 10u;
 		case MemoryAction::Flirt: return 30u;
 		case MemoryAction::Proposal: return 50u;
+		case MemoryAction::BreakUp: return 60u;
 		case MemoryAction::Impression: return 5u;
 		case MemoryAction::Taste: return 5u;
 		case MemoryAction::Banter: return 5u;

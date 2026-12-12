@@ -167,6 +167,23 @@ namespace csim
 		entt::entity const flirter
 	) -> CommunicationKind;
 
+	// returns how content the character is with someone, from its respect
+	//   above all, liking and attraction, less how irritated it is
+	[[nodiscard]]
+	auto character_romance_satisfaction(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const other
+	) -> i32;
+
+	// returns whom in the conversation the speaker breaks up with, someone
+	//   past flirting it is so unhappy with that its loyalty no longer holds,
+	//   or entt::null
+	[[nodiscard]]
+	auto character_breakup_pick(
+		CharacterGossipPickInfo const & pickInfo
+	) -> entt::entity;
+
 	struct CharactersRomanceInfo {
 		entt::registry & registry;
 		CalendarTimestamp timestamp;
@@ -178,6 +195,12 @@ namespace csim
 		CharactersRomanceInfo const & romanceInfo
 	) -> void;
 
-	// adds settling flirts to the schedule
+	// ends flirting neither of the two wants anything more from after a few
+	//   days of it, once a night
+	auto characters_romance_fade(
+		CharactersRomanceInfo const & romanceInfo
+	) -> void;
+
+	// adds settling flirts and proposals, and fading, to the schedule
 	auto characters_romance_schedule_add(Schedule const schedule) -> void;
 }

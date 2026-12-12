@@ -5,6 +5,7 @@
 #include <sim/character-name.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/character-romance.hpp>
+#include <sim/character.hpp>
 #include <sim/conversation.hpp>
 #include <sim/executor.hpp>
 #include <sim/person.hpp>
@@ -13,6 +14,7 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
 #include <vector>
 
 TEST_CASE("character romance [people flirt, some flirt back, word gets out]") {
@@ -294,6 +296,212 @@ TEST_CASE("character romance [attraction makes flings, respect lasting love]") {
 			|| *tempted == Stage::Dating
 		)
 	);
+
+	csim::scenario_destroy(scenario);
+	csim::schedule_destroy(schedule);
+}
+
+TEST_CASE("character romance [the unhappy break up, the happy stay]") {
+	// arrange
+	entt::registry registry;
+	csim::Schedule const schedule = csim::schedule_create();
+	csim::Scenario const scenario = csim::scenario_create(
+		csim::ScenarioCreateInfo {
+			.kind = csim::ScenarioKind::SmallTown,
+			.registry = registry,
+			.schedule = schedule,
+			.worldSeed = 1u,
+		}
+	);
+
+	// -- a faithful couple
+	entt::entity a = entt::null;
+	entt::entity b = entt::null;
+	for (entt::entity const x : csim::scenario_characters(scenario)) {
+		csim::PersonId const self = csim::character_person(registry, x);
+		std::optional<csim::PersonId> const partner = (
+			csim::bond_partner(self)
+		);
+		bool const faithful = (
+			partner
+			&& !csim::bond_unfaithful(self)
+			&& !csim::bond_unfaithful(*partner)
+		);
+		if (!faithful) { continue; }
+		a = x;
+		b = csim::person_entity(*partner);
+		break;
+	}
+	REQUIRE(a != entt::entity { entt::null });
+	csim::PersonId const pa = csim::character_person(registry, a);
+	csim::PersonId const pb = csim::character_person(registry, b);
+	std::array<entt::entity, 2> const pair { a, b };
+	auto const picks = [&]() {
+		u32 count = 0u;
+		for (u64 tick = 0u; tick < 40u; ++tick) {
+			entt::entity const leaving = csim::character_breakup_pick(
+				csim::CharacterGossipPickInfo {
+					.registry = registry,
+					.speaker = a,
+					.participants = { pair.data(), pair.size() },
+					.timestamp = { tick },
+					.worldSeed = 1u,
+				}
+			);
+			count += leaving == b ? 1u : 0u;
+		}
+		return count;
+	};
+
+	// act, check
+	// -- happy together
+	CHECK(picks() == 0u);
+
+	// -- until there is nothing left to respect or like
+	auto & memory = registry.get<csim::CharacterComponentMemory>(a);
+	csim::MemoryPersona const toB = (
+		memory.personas().believedPersona(b).value()
+	);
+	for (auto const kind : {
+		csim::MemoryTieKind::Respect,
+		csim::MemoryTieKind::Liking,
+	}) {
+		memory.tiesMut().change(
+			csim::skMemoryPersonaSelf,
+			toB,
+			kind,
+			csim::MemoryTieReason {
+				.action = csim::MemoryAction::Argument,
+				.change = -100,
+				.source = csim::skMemoryPersonaSelf,
+				.timestamp = {},
+			}
+		);
+		memory.tiesMut().change(
+			csim::skMemoryPersonaSelf,
+			toB,
+			kind,
+			csim::MemoryTieReason {
+				.action = csim::MemoryAction::Argument,
+				.change = -100,
+				.source = csim::skMemoryPersonaSelf,
+				.timestamp = {},
+			}
+		);
+	}
+	CHECK(picks() > 0u);
+
+	// -- and it is over once said
+	auto const & left = registry.get<csim::CharacterComponentMemory>(b);
+	csim::MemoryPersona const toA = left.personas().believedPersona(a).value();
+	i32 const fondBefore = left.liking(toA);
+	csim::speech_post(
+		csim::SpeechPostInfo {
+			.action = csim::SpeechAction {
+				.content = { .kind = csim::CommunicationKind::BreakUp },
+				.speaker = a,
+				.addressee = b,
+				.conversation = {},
+				.position = (
+					registry.get<csim::CharacterComponentPosition>(a).value
+				),
+				.range = 4u,
+				.timestamp = { 100u },
+				.duration = { 12u },
+			},
+			.worker = 0u,
+		}
+	);
+	csim::speech_commit();
+	csim::characters_romance_settle(
+		csim::CharactersRomanceInfo {
+			.registry = registry,
+			.timestamp = { 101u },
+		}
+	);
+	std::optional<csim::Bond> const bond = (
+		csim::bond_find(pa, pb, csim::BondKind::Romance)
+	);
+	REQUIRE(bond);
+	CHECK(bond->stage == csim::RomanceStage::Ex);
+	CHECK(csim::romance_stage_committed(bond->peak));
+	CHECK(left.liking(toA) < fondBefore);
+	std::optional<csim::MemoryBondBelief> const believed = (
+		left.bonds().find(
+			csim::skMemoryPersonaSelf,
+			toA,
+			csim::BondKind::Romance
+		)
+	);
+	REQUIRE(believed);
+	CHECK(believed->stage == csim::RomanceStage::Ex);
+
+	csim::scenario_destroy(scenario);
+	csim::schedule_destroy(schedule);
+}
+
+TEST_CASE("character romance [flirting that goes nowhere is forgotten]") {
+	// arrange
+	entt::registry registry;
+	csim::Schedule const schedule = csim::schedule_create();
+	csim::Scenario const scenario = csim::scenario_create(
+		csim::ScenarioCreateInfo {
+			.kind = csim::ScenarioKind::SmallTown,
+			.registry = registry,
+			.schedule = schedule,
+			.worldSeed = 1u,
+		}
+	);
+
+	// -- a man and a woman who don't know each other, said to be flirting
+	entt::entity a = entt::null;
+	entt::entity b = entt::null;
+	for (entt::entity const x : csim::scenario_characters(scenario)) {
+		csim::PersonId const self = csim::character_person(registry, x);
+		if (!csim::bonds_of(self).empty()) { continue; }
+		if (a == entt::entity { entt::null }) {
+			a = x;
+			continue;
+		}
+		bool const other = (
+			csim::person_sex(self)
+			!= csim::person_sex(csim::character_person(registry, a))
+		);
+		if (other) {
+			b = x;
+			break;
+		}
+	}
+	REQUIRE(b != entt::entity { entt::null });
+	csim::PersonId const pa = csim::character_person(registry, a);
+	csim::PersonId const pb = csim::character_person(registry, b);
+	csim::bond_set(
+		csim::BondSetInfo {
+			.a = pa,
+			.b = pb,
+			.kind = csim::BondKind::Romance,
+			.stage = csim::RomanceStage::Flirting,
+			.timestamp = {},
+		}
+	);
+
+	// act
+	csim::CalendarTimestamp const soon = (
+		csim::calendar_timestamp_at(1u, 4u, 0u)
+	);
+	csim::characters_romance_fade(
+		csim::CharactersRomanceInfo { .registry = registry, .timestamp = soon }
+	);
+	CHECK(csim::bond_find(pa, pb, csim::BondKind::Romance));
+	csim::CalendarTimestamp const night = (
+		csim::calendar_timestamp_at(3u, 4u, 0u)
+	);
+	csim::characters_romance_fade(
+		csim::CharactersRomanceInfo { .registry = registry, .timestamp = night }
+	);
+
+	// check
+	CHECK(!csim::bond_find(pa, pb, csim::BondKind::Romance));
 
 	csim::scenario_destroy(scenario);
 	csim::schedule_destroy(schedule);

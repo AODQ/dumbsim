@@ -31,6 +31,7 @@ auto csim::render_speech_text(CommunicationKind const kind) -> std::string_view
 		case CommunicationKind::Propose: return "what are we?";
 		case CommunicationKind::ProposalYes: return "yes!";
 		case CommunicationKind::ProposalNo: return "i don't think so";
+		case CommunicationKind::BreakUp: return "it's over";
 		// -- no line yet
 		case CommunicationKind::Request:
 		case CommunicationKind::Offer:

@@ -168,6 +168,7 @@ auto csim::render_memory_action_text(
 		case MemoryAction::Invited: return "made plans with";
 		case MemoryAction::Flirt: return "flirted with";
 		case MemoryAction::Proposal: return "proposed to";
+		case MemoryAction::BreakUp: return "broke up with";
 		case MemoryAction::Drunk: return "was completely wasted";
 		case MemoryAction::PassedOut: return "passed out drunk";
 		case MemoryAction::Stare: return "stared at";
@@ -427,6 +428,7 @@ auto csim::render_memory_reason_text(
 		case MemoryAction::Invited: text = "made plans"; break;
 		case MemoryAction::Flirt: text = "flirting"; break;
 		case MemoryAction::Proposal: text = "a proposal"; break;
+		case MemoryAction::BreakUp: text = "a break-up"; break;
 		case MemoryAction::Drunk: text = "was wasted"; break;
 		case MemoryAction::PassedOut: text = "passed out"; break;
 		case MemoryAction::Stare: text = "kept staring"; break;

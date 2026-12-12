@@ -461,6 +461,7 @@ auto csim::memory_action_effects(
 		case MemoryAction::Invited:
 		case MemoryAction::Flirt:
 		case MemoryAction::Proposal:
+		case MemoryAction::BreakUp:
 		case MemoryAction::Victory:
 		case MemoryAction::Defeat:
 		case MemoryAction::Theft:

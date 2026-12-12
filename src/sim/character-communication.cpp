@@ -317,6 +317,7 @@ auto csim::character_communication_react(
 		case CommunicationKind::Propose:
 		case CommunicationKind::ProposalYes:
 		case CommunicationKind::ProposalNo:
+		case CommunicationKind::BreakUp:
 		case CommunicationKind::Request:
 		case CommunicationKind::Accept:
 		case CommunicationKind::Decline:

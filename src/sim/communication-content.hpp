@@ -59,6 +59,8 @@ namespace csim
 		ProposalYes,
 		// says no to whoever proposed
 		ProposalNo,
+		// ends things with the addressee
+		BreakUp,
 
 		// -- requests
 		// asks the addressee to step out of the sender's way

@@ -46,6 +46,8 @@ namespace csim
 		Flirt,
 		// asking to take things further, and the answer
 		Proposal,
+		// ending things
+		BreakUp,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing

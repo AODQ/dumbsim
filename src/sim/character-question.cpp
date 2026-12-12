@@ -370,6 +370,20 @@ auto csim::character_question_pick(
 		);
 	}
 
+	// -- or ends things with someone it can't stand being with any more, who
+	//   takes its leave
+	entt::entity const leaving = character_breakup_pick(pickInfo);
+	if (leaving != entt::null) {
+		return ConversationQuestion {
+			.asker = speaker,
+			.asked = leaving,
+			.content = {
+				.kind = CommunicationKind::BreakUp,
+				.plan = {},
+			},
+		};
+	}
+
 	// -- or asks someone to take things further, who answers it next
 	std::optional<CharacterProposalPick> const proposal = (
 		character_propose_pick(pickInfo)
@@ -620,6 +634,12 @@ auto csim::character_question_answer(
 			question.asked,
 			question.asker
 		);
+		return content;
+	}
+
+	// -- or left, which it walks away from
+	if (question.content.kind == CommunicationKind::BreakUp) {
+		content.kind = CommunicationKind::Farewell;
 		return content;
 	}
 
