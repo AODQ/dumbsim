@@ -2,6 +2,7 @@
 
 #include <sim/calendar.hpp>
 #include <sim/character-gossip.hpp>
+#include <sim/communication-content.hpp>
 #include <sim/comms.hpp>
 #include <sim/schedule.hpp>
 
@@ -16,8 +17,9 @@
 // -- threading
 // -----------------------------------------------------------------------------
 // writes
-//   CharacterComponentContacts, CharacterComponentMemory, CommsChannel, only
-//   in the exchange, which runs alone
+//   CharacterComponentContacts, CharacterComponentMemory, CommsChannel,
+//   CharacterComponentAgenda, Venue, CharacterAppointment and bonds, only in
+//   the exchange, meetings and friendships, which run alone
 // reads
 //   SpeechAction, CharacterComponentMemory, CharacterComponentPersonality
 
@@ -95,6 +97,30 @@ namespace csim
 		u64 const worldSeed
 	) -> std::optional<CharacterContact>;
 
+	struct CharacterContactInvite {
+		CharacterContact contact;
+		CommunicationPlan plan;
+	};
+
+	// returns a contact to invite out and when and where, if the character
+	//   feels like it and has nothing arranged, the better liked the likelier
+	[[nodiscard]]
+	auto character_contact_invite_pick(
+		entt::registry const & registry,
+		entt::entity const character,
+		CalendarTimestamp const timestamp,
+		u64 const worldSeed
+	) -> std::optional<CharacterContactInvite>;
+
+	// returns true if the character, being free, goes out with a contact
+	//   inviting it, the more readily the better it likes them
+	[[nodiscard]]
+	auto character_contact_accepts(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const inviter
+	) -> bool;
+
 	struct CharactersContactsInfo {
 		entt::registry & registry;
 		CalendarTimestamp timestamp;
@@ -107,6 +133,19 @@ namespace csim
 		CharactersContactsInfo const & contactsInfo
 	) -> void;
 
-	// adds the exchange to the schedule
+	// settles the plans contacts agreed to over the last tick, with seats for
+	//   them and the inviter expecting the other there, and lets an inviter
+	//   turned down mind
+	auto characters_contacts_meet(
+		CharactersContactsInfo const & contactsInfo
+	) -> void;
+
+	// makes friends of contacts who like each other enough and know each
+	//   other well, and ends friendships gone sour, once a day
+	auto characters_contacts_friendships(
+		CharactersContactsInfo const & contactsInfo
+	) -> void;
+
+	// adds the exchange, meetings and friendships to the schedule
 	auto characters_contacts_schedule_add(Schedule const schedule) -> void;
 }

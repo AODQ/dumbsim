@@ -165,6 +165,7 @@ auto csim::render_memory_action_text(
 		case MemoryAction::Upbringing: return "was raised with";
 		case MemoryAction::History: return "has a history with";
 		case MemoryAction::ContactShared: return "swapped numbers with";
+		case MemoryAction::Invited: return "made plans with";
 		case MemoryAction::Drunk: return "was completely wasted";
 		case MemoryAction::PassedOut: return "passed out drunk";
 		case MemoryAction::Stare: return "stared at";
@@ -421,6 +422,7 @@ auto csim::render_memory_reason_text(
 		case MemoryAction::Upbringing: text = "raised that way"; break;
 		case MemoryAction::History: text = "way back"; break;
 		case MemoryAction::ContactShared: text = "swapped numbers"; break;
+		case MemoryAction::Invited: text = "made plans"; break;
 		case MemoryAction::Drunk: text = "was wasted"; break;
 		case MemoryAction::PassedOut: text = "passed out"; break;
 		case MemoryAction::Stare: text = "kept staring"; break;

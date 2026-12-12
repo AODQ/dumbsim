@@ -40,6 +40,8 @@ namespace csim
 		History,
 		// giving someone a way to message directly
 		ContactShared,
+		// making plans to meet up, or turning them down
+		Invited,
 		// not wanting to talk
 		Rebuff,
 		// something said in passing

@@ -4,12 +4,14 @@
 #include <sim/character-agenda.hpp>
 #include <sim/character-contacts.hpp>
 #include <sim/character-conversation.hpp>
+#include <sim/character-household.hpp>
 #include <sim/character-intoxication.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-mood.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/character.hpp>
 #include <sim/sampler.hpp>
+#include <sim/venue.hpp>
 
 #include <srat/core-array.hpp>
 
@@ -165,9 +167,21 @@ auto impl_communication_react_invitation(
 		}
 	);
 	bool const free = !agenda->overlapsFirm(plan.start, plan.end);
-	bool const accept = (
-		free && stream.nextChance(skImplCommunicationInvitationAcceptChance)
+	bool const direct = csim::character_contacts_direct(
+		reactInfo.registry,
+		reactInfo.character,
+		reactInfo.channel
 	);
+	bool const wants = (
+		direct
+		? csim::character_contact_accepts(
+			reactInfo.registry,
+			reactInfo.character,
+			reactInfo.sender
+		)
+		: stream.nextChance(skImplCommunicationInvitationAcceptChance)
+	);
+	bool const accept = free && wants;
 	if (accept) {
 		agenda->clearCasual(plan.start, plan.end);
 		bool const added = agenda->add(
@@ -375,6 +389,34 @@ auto csim::characters_comms_read(
 						readInfo.worldSeed
 					)
 				);
+				// -- or invites one out
+				std::optional<CharacterContactInvite> const invite = (
+					contact
+					? std::nullopt
+					: character_contact_invite_pick(
+						registry,
+						character,
+						readInfo.timestamp,
+						readInfo.worldSeed
+					)
+				);
+				if (invite) {
+					comms_post(
+						CommsPostInfo {
+							.channel = invite->contact.channel,
+							.message = CommsMessage {
+								.content = {
+									.kind = CommunicationKind::Invitation,
+									.plan = invite->plan,
+								},
+								.sender = character,
+								.timestamp = readInfo.timestamp,
+								.replyTo = skCommsMessageSentinel,
+							},
+							.worker = worker,
+						}
+					);
+				}
 				if (contact) {
 					comms_post(
 						CommsPostInfo {
@@ -423,7 +465,11 @@ auto csim::characters_comms_schedule_add(
 {
 	// -- schedule sections
 	// channel read cursors live with the comms messages
-	srat::array<ScheduleSection, 10> const sections {{
+	srat::array<ScheduleSection, 14> const sections {{
+		schedule_section_read<Venue>(),
+		schedule_section_read<CharacterComponentPosition>(),
+		schedule_section_read<CharacterComponentMovement>(),
+		schedule_section_read<CharacterComponentHousehold>(),
 		schedule_section_read<CharacterComponentIntoxication>(),
 		schedule_section_read<CharacterComponentActivity>(),
 		schedule_section_read<CharacterComponentContacts>(),

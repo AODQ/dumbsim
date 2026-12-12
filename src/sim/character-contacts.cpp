@@ -1,15 +1,22 @@
 #include <sim/character-contacts.hpp>
 
+#include <sim/bond.hpp>
+#include <sim/character-agenda.hpp>
+#include <sim/character-appointment.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character-name.hpp>
+#include <sim/character-outing.hpp>
 #include <sim/character-personality.hpp>
 #include <sim/character-romance.hpp>
 #include <sim/communication-content.hpp>
+#include <sim/person.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
+#include <sim/venue.hpp>
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <string>
 
@@ -35,6 +42,30 @@ static constexpr i32 skImplContactWillingLeast = 15;
 //   sociability, and how well liked a contact has to be
 static constexpr f32 skImplContactChatChance = 1.0f / 8.0f;
 static constexpr i32 skImplContactChatLiking = 10;
+
+// how likely a check of the channels ends in inviting a contact out, at
+//   middling sociability, how well liked they have to be, and how long
+//   before inviting the same one again
+static constexpr f32 skImplContactInviteChance = 1.0f / 24.0f;
+static constexpr i32 skImplContactInviteLeast = 25;
+static constexpr u64 skImplContactInviteAgainDays = 1u;
+
+// how willing someone has to be to go out with a contact
+static constexpr i32 skImplContactAcceptLeast = 15;
+
+// what agreeing to meet does to both, and being turned down to the inviter,
+//   at its most tolerant
+static constexpr i32 skImplContactMeetLiking = 3;
+static constexpr i32 skImplContactDeclinedLiking = 2;
+
+// how much two contacts have to like each other, and how well they have to
+//   know each other, to be friends, and how little liking ends it
+static constexpr i32 skImplContactFriendLiking = 35;
+static constexpr u32 skImplContactFriendFamiliar = 20u;
+static constexpr i32 skImplContactFriendLost = 5;
+
+// hour of the night friendships are settled
+static constexpr u64 skImplContactFriendHour = 4u;
 
 // what being given a contact does, to the one asking and the one giving
 static constexpr i32 skImplContactGivenLiking = 6;
@@ -501,6 +532,123 @@ auto csim::character_contact_chat_pick(
 	return liked.back();
 }
 
+auto csim::character_contact_invite_pick(
+	entt::registry const & registry,
+	entt::entity const character,
+	CalendarTimestamp const timestamp,
+	u64 const worldSeed
+) -> std::optional<CharacterContactInvite>
+{
+	auto const * const contacts = (
+		registry.try_get<CharacterComponentContacts>(character)
+	);
+	auto const * const memory = (
+		registry.try_get<CharacterComponentMemory>(character)
+	);
+	if (!contacts || !memory || contacts->list.empty()) {
+		return std::nullopt;
+	}
+
+	// -- feels like it
+	SampleStream stream = SampleStream::create(
+		SampleStreamCreateInfo {
+			.worldSeed = worldSeed,
+			.time = timestamp.tick,
+			.entity = entt::to_integral(character),
+			.tag = hash_tag("contact-invite"),
+		}
+	);
+	f32 const sociable = (
+		static_cast<f32>(character_personality(registry, character).sociability)
+		/ 50.0f
+	);
+	if (!stream.nextChance(skImplContactInviteChance * sociable)) {
+		return std::nullopt;
+	}
+
+	// -- anyone liked enough, not invited lately, the better liked the likelier
+	u64 const today = calendar_day_index(timestamp);
+	std::vector<CharacterContact> liked {};
+	std::vector<u32> weights {};
+	u32 total = 0u;
+	for (CharacterContact const & contact : contacts->list) {
+		if (impl_contact_housemates(registry, character, contact.who)) {
+			continue;
+		}
+		std::optional<MemoryPersona> const persona = (
+			memory->personas().believedPersona(contact.who)
+		);
+		if (!persona) { continue; }
+		i32 const desire = (
+			impl_contact_desire(impl_contact_feelings(*memory, *persona))
+		);
+		if (desire < skImplContactInviteLeast) { continue; }
+		srat::slice<CommsMessage const> const said = (
+			comms_channel_messages(contact.channel)
+		);
+		bool const lately = std::ranges::any_of(
+			said,
+			[&](CommsMessage const & message) {
+				return (
+					message.sender == character
+					&& message.content.kind == CommunicationKind::Invitation
+					&& calendar_day_index(message.timestamp)
+						+ skImplContactInviteAgainDays > today
+				);
+			}
+		);
+		if (lately) { continue; }
+		liked.emplace_back(contact);
+		weights.emplace_back(static_cast<u32>(desire));
+		total += static_cast<u32>(desire);
+	}
+	if (liked.empty()) { return std::nullopt; }
+	u32 pick = stream.nextU32Range(0u, total);
+	usize chosen = liked.size() - 1u;
+	for (usize index = 0u; index < liked.size(); ++index) {
+		if (pick < weights[index]) {
+			chosen = index;
+			break;
+		}
+		pick -= weights[index];
+	}
+
+	// -- and somewhere to go together
+	std::optional<CommunicationPlan> const plan = character_outing_invite_pick(
+		CharacterOutingInvitePickInfo {
+			.registry = registry,
+			.speaker = character,
+			.participantCount = 2u,
+			.timestamp = timestamp,
+			.worldSeed = worldSeed,
+			.eager = true,
+		}
+	);
+	if (!plan) { return std::nullopt; }
+	return CharacterContactInvite { .contact = liked[chosen], .plan = *plan };
+}
+
+auto csim::character_contact_accepts(
+	entt::registry const & registry,
+	entt::entity const character,
+	entt::entity const inviter
+) -> bool
+{
+	auto const * const memory = (
+		registry.try_get<CharacterComponentMemory>(character)
+	);
+	if (!memory) { return false; }
+	std::optional<MemoryPersona> const persona = (
+		memory->personas().believedPersona(inviter)
+	);
+	if (!persona) { return false; }
+	i32 const willing = (
+		impl_contact_desire(impl_contact_feelings(*memory, *persona))
+		+ (character_personality(registry, character).sociability - 50) / 2
+	);
+	return willing >= skImplContactAcceptLeast;
+}
+
 auto csim::characters_contacts_exchange(
 	CharactersContactsInfo const & contactsInfo
 ) -> void
@@ -545,6 +693,351 @@ auto csim::characters_contacts_exchange(
 	}
 }
 
+// settles a meeting the invitee agreed to
+static
+auto impl_contact_meet_agreed(
+	entt::registry & registry,
+	entt::entity const inviter,
+	entt::entity const invitee,
+	csim::CommunicationPlan const & plan,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	// -- seats, if there are any left
+	srat::slice<csim::Venue const> const live = csim::venues();
+	auto const venue = std::ranges::find_if(
+		live,
+		[&](csim::Venue const candidate) {
+			return csim::venue_info(candidate).region == plan.region;
+		}
+	);
+	if (venue != live.end()) {
+		[[maybe_unused]] bool const booked = csim::venue_book(
+			*venue,
+			csim::VenueBooking {
+				.start = plan.start,
+				.end = plan.end,
+				.seats = 2u,
+			}
+		);
+	}
+
+	// -- the inviter goes unless something firm came up, and expects the
+	//   other there
+	csim::character_appointment_add(
+		csim::CharacterAppointment {
+			.region = plan.region,
+			.start = plan.start,
+			.length = plan.end - plan.start,
+			.people = { inviter, invitee },
+		}
+	);
+	auto & agenda = registry.get<csim::CharacterComponentAgenda>(inviter);
+	if (!agenda.overlapsFirm(plan.start, plan.end)) {
+		agenda.clearCasual(plan.start, plan.end);
+		bool const added = agenda.add(
+			csim::CharacterAgendaEntry {
+				.purpose = csim::CharacterAgendaPurpose::Meet,
+				.region = plan.region,
+				.start = plan.start,
+				.end = plan.end,
+			}
+		);
+		SRAT_ASSERT(added);
+	}
+
+	// -- glad of it, both of them
+	std::array<std::pair<entt::entity, entt::entity>, 2> const pairs {{
+		{ inviter, invitee },
+		{ invitee, inviter },
+	}};
+	for (auto const & [from, to] : pairs) {
+		auto * const memory = (
+			registry.try_get<csim::CharacterComponentMemory>(from)
+		);
+		if (!memory) { continue; }
+		std::optional<csim::MemoryPersona> const persona = (
+			memory->personas().believedPersona(to)
+		);
+		if (!persona) { continue; }
+		impl_contact_tie(
+			*memory,
+			*persona,
+			csim::MemoryTieKind::Liking,
+			skImplContactMeetLiking,
+			csim::MemoryAction::Invited,
+			now
+		);
+	}
+}
+
+// lets the inviter mind being turned down, the more so the less tolerant
+static
+auto impl_contact_meet_declined(
+	entt::registry & registry,
+	entt::entity const inviter,
+	entt::entity const invitee,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	auto * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(inviter)
+	);
+	if (!memory) { return; }
+	std::optional<csim::MemoryPersona> const persona = (
+		memory->personas().believedPersona(invitee)
+	);
+	if (!persona) { return; }
+	csim::CharacterPersonality const own = (
+		csim::character_personality_base(registry, inviter)
+	);
+	impl_contact_tie(
+		*memory,
+		*persona,
+		csim::MemoryTieKind::Liking,
+		-(skImplContactDeclinedLiking + (100 - own.tolerance) / 25),
+		csim::MemoryAction::Rebuff,
+		now
+	);
+}
+
+auto csim::characters_contacts_meet(
+	CharactersContactsInfo const & contactsInfo
+) -> void
+{
+	if (contactsInfo.timestamp.tick == 0u) { return; }
+	entt::registry & registry = contactsInfo.registry;
+	CalendarTimestamp const previous = (
+		contactsInfo.timestamp - CalendarDuration { 1u }
+	);
+
+	// -- every channel between contacts once, by whichever comes first
+	struct Reply {
+		entt::entity inviter;
+		entt::entity invitee;
+		CommunicationContent content;
+	};
+	std::vector<Reply> replies {};
+	auto const view = registry.view<CharacterComponentContacts const>();
+	for (auto const [character, contacts] : view.each()) {
+		for (CharacterContact const & contact : contacts.list) {
+			if (contact.who < character) { continue; }
+			srat::slice<CommsMessage const> const said = (
+				comms_channel_messages(contact.channel)
+			);
+
+			// -- last tick's replies, the newest messages being last
+			for (usize index = said.size(); index > 0u; --index) {
+				CommsMessage const & message = said[index - 1u];
+				if (message.timestamp < previous) { break; }
+				if (message.timestamp != previous) { continue; }
+				bool const reply = (
+					message.content.kind == CommunicationKind::Accept
+					|| message.content.kind == CommunicationKind::Decline
+				);
+				if (!reply) { continue; }
+				entt::entity const invitee = message.sender;
+				bool const mine = invitee == character;
+				replies.emplace_back(
+					Reply {
+						.inviter = mine ? contact.who : character,
+						.invitee = invitee,
+						.content = message.content,
+					}
+				);
+			}
+		}
+	}
+
+	// -- in a set order, so that seats go the same way every time
+	std::ranges::sort(
+		replies,
+		[](Reply const & a, Reply const & b) {
+			return (
+				std::pair { a.inviter, a.invitee }
+				< std::pair { b.inviter, b.invitee }
+			);
+		}
+	);
+	for (Reply const & reply : replies) {
+		bool const valid = (
+			registry.valid(reply.inviter) && registry.valid(reply.invitee)
+		);
+		if (!valid) { continue; }
+		if (reply.content.kind == CommunicationKind::Decline) {
+			impl_contact_meet_declined(
+				registry,
+				reply.inviter,
+				reply.invitee,
+				contactsInfo.timestamp
+			);
+			continue;
+		}
+		if (reply.content.plan.start <= contactsInfo.timestamp) { continue; }
+		impl_contact_meet_agreed(
+			registry,
+			reply.inviter,
+			reply.invitee,
+			reply.content.plan,
+			contactsInfo.timestamp
+		);
+	}
+}
+
+// returns true if the two are something closer than friends, family or
+//   lovers
+[[nodiscard]]
+static
+auto impl_contact_closer(
+	csim::PersonId const a,
+	csim::PersonId const b
+) -> bool
+{
+	std::optional<csim::Bond> const romance = (
+		csim::bond_find(a, b, csim::BondKind::Romance)
+	);
+	return (
+		csim::bond_find(a, b, csim::BondKind::Parent)
+		|| csim::bond_find(b, a, csim::BondKind::Parent)
+		|| csim::bond_find(a, b, csim::BondKind::Sibling)
+		|| (romance && csim::romance_stage_current(romance->stage))
+	);
+}
+
+// returns how much the one likes the other and how well it knows them, if
+//   it knows them at all
+[[nodiscard]]
+static
+auto impl_contact_regard(
+	entt::registry const & registry,
+	entt::entity const from,
+	entt::entity const to
+) -> std::optional<std::pair<i32, u32>>
+{
+	auto const * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(from)
+	);
+	if (!memory) { return std::nullopt; }
+	std::optional<csim::MemoryPersona> const persona = (
+		memory->personas().believedPersona(to)
+	);
+	if (!persona) { return std::nullopt; }
+	ImplContactFeelings const feelings = (
+		impl_contact_feelings(*memory, *persona)
+	);
+	return std::pair { feelings.liking, feelings.familiar };
+}
+
+// lets the one believe it is friends with the other, or no longer
+static
+auto impl_contact_friend_believe(
+	entt::registry & registry,
+	entt::entity const from,
+	entt::entity const to,
+	bool const friends,
+	csim::CalendarTimestamp const now
+) -> void
+{
+	auto * const memory = (
+		registry.try_get<csim::CharacterComponentMemory>(from)
+	);
+	if (!memory) { return; }
+	std::optional<csim::MemoryPersona> const persona = (
+		memory->personas().believedPersona(to)
+	);
+	if (!persona) { return; }
+	if (!friends) {
+		memory->bondsMut().disbelieve(
+			csim::skMemoryPersonaSelf,
+			*persona,
+			csim::BondKind::Friend
+		);
+		return;
+	}
+	memory->bondsMut().believe(
+		csim::MemoryBondBelief {
+			.a = csim::skMemoryPersonaSelf,
+			.b = *persona,
+			.kind = csim::BondKind::Friend,
+			.source = csim::skMemoryPersonaSelf,
+			.confidence = 100u,
+			.timestamp = now,
+		}
+	);
+}
+
+auto csim::characters_contacts_friendships(
+	CharactersContactsInfo const & contactsInfo
+) -> void
+{
+	// -- once a night
+	CalendarTimestamp const now = contactsInfo.timestamp;
+	u64 const hour = calendar_hours(skImplContactFriendHour).ticks;
+	if (now.tick % skCalendarTicksPerDay != hour) { return; }
+	entt::registry & registry = contactsInfo.registry;
+
+	// -- every pair of contacts once
+	auto const view = registry.view<CharacterComponentContacts const>();
+	for (auto const [character, contacts] : view.each()) {
+		PersonId const self = character_person(registry, character);
+		if (!person_valid(self)) { continue; }
+		for (CharacterContact const & contact : contacts.list) {
+			if (contact.who < character) { continue; }
+			PersonId const other = character_person(registry, contact.who);
+			if (!person_valid(other)) { continue; }
+			std::optional<std::pair<i32, u32>> const mine = (
+				impl_contact_regard(registry, character, contact.who)
+			);
+			std::optional<std::pair<i32, u32>> const theirs = (
+				impl_contact_regard(registry, contact.who, character)
+			);
+			if (!mine || !theirs) { continue; }
+			i32 const liking = std::min(mine->first, theirs->first);
+			u32 const familiar = std::min(mine->second, theirs->second);
+			bool const already = (
+				bond_find(self, other, BondKind::Friend).has_value()
+			);
+
+			// -- close enough now, unless they are family or lovers already
+			bool const become = (
+				!already
+				&& !impl_contact_closer(self, other)
+				&& liking >= skImplContactFriendLiking
+				&& familiar >= skImplContactFriendFamiliar
+			);
+			if (become) {
+				bond_set(
+					BondSetInfo {
+						.a = self,
+						.b = other,
+						.kind = BondKind::Friend,
+						.timestamp = now,
+					}
+				);
+			}
+
+			// -- or not any more
+			bool const lost = already && liking < skImplContactFriendLost;
+			if (lost) { bond_end(self, other, BondKind::Friend); }
+			if (!become && !lost) { continue; }
+			impl_contact_friend_believe(
+				registry,
+				character,
+				contact.who,
+				become,
+				now
+			);
+			impl_contact_friend_believe(
+				registry,
+				contact.who,
+				character,
+				become,
+				now
+			);
+		}
+	}
+}
+
 auto csim::characters_contacts_schedule_add(Schedule const schedule) -> void
 {
 	// -- schedule sections
@@ -565,6 +1058,56 @@ auto csim::characters_contacts_schedule_add(Schedule const schedule) -> void
 			.sections = { sections.ptr(), sections.size() },
 			.fn = [](ScheduleSystemContext const & context) {
 				characters_contacts_exchange(
+					CharactersContactsInfo {
+						.registry = context.registry,
+						.timestamp = context.timestamp,
+					}
+				);
+			},
+		}
+	);
+
+	// -- meetings agreed over messages
+	srat::array<ScheduleSection, 8> const meetSections {{
+		schedule_section_read<CommsChannel>(),
+		schedule_section_read<CommsMessage>(),
+		schedule_section_read<CharacterComponentContacts>(),
+		schedule_section_read<CharacterComponentPersonality>(),
+		schedule_section_write<CharacterComponentMemory>(),
+		schedule_section_write<CharacterComponentAgenda>(),
+		schedule_section_write<CharacterAppointment>(),
+		schedule_section_write<Venue>(),
+	}};
+	schedule_system_add(
+		schedule,
+		ScheduleSystemCreateInfo {
+			.name = "character-contacts-meet",
+			.sections = { meetSections.ptr(), meetSections.size() },
+			.fn = [](ScheduleSystemContext const & context) {
+				characters_contacts_meet(
+					CharactersContactsInfo {
+						.registry = context.registry,
+						.timestamp = context.timestamp,
+					}
+				);
+			},
+		}
+	);
+
+	// -- friendships, once a night
+	srat::array<ScheduleSection, 4> const friendSections {{
+		schedule_section_read<CharacterComponentContacts>(),
+		schedule_section_read<CharacterComponentPerson>(),
+		schedule_section_write<CharacterComponentMemory>(),
+		schedule_section_write<Bond>(),
+	}};
+	schedule_system_add(
+		schedule,
+		ScheduleSystemCreateInfo {
+			.name = "character-contacts-friendships",
+			.sections = { friendSections.ptr(), friendSections.size() },
+			.fn = [](ScheduleSystemContext const & context) {
+				characters_contacts_friendships(
 					CharactersContactsInfo {
 						.registry = context.registry,
 						.timestamp = context.timestamp,
