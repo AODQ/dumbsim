@@ -11,6 +11,7 @@
 #include <render/speech-text.hpp>
 #include <render/transit.hpp>
 #include <render/vehicle.hpp>
+#include <app/stats.hpp>
 #include <shim/character-idle-region.hpp>
 #include <sim/bond.hpp>
 #include <sim/character-delivery.hpp>
@@ -264,6 +265,7 @@ auto impl_app_scenario_start(
 		}
 	);
 	app.timestamp = csim::CalendarTimestamp {} + skImplAppStart;
+	csim::stats_clear();
 	app.selected.reset();
 	app.selectedEvent = {};
 	app.cameraGoToPlace.reset();
@@ -367,6 +369,14 @@ auto impl_app_step(csim::App & app, u32 const tickCount) -> void
 			app.timestamp + csim::CalendarDuration { 1u }
 		);
 		impl_app_heat_update(app);
+		if (app.timestamp.tick % csim::skStatsInterval == 0u) {
+			csim::stats_sample(
+				csim::StatsSampleInfo {
+					.registry = app.registry,
+					.timestamp = app.timestamp,
+				}
+			);
+		}
 	}
 	std::chrono::duration<f64, std::milli> const elapsed = (
 		std::chrono::steady_clock::now() - start
@@ -3468,6 +3478,23 @@ auto impl_app_shift_text(csim::WorkShift const & shift) -> std::string
 		end.hour,
 		end.minute
 	);
+}
+
+// numbers about the whole world, and what looks wrong among them
+static
+auto impl_app_panel_stats(csim::App & app) -> void
+{
+	std::optional<entt::entity> select {};
+	csim::stats_panel(
+		csim::StatsPanelInfo {
+			.registry = app.registry,
+			.timestamp = app.timestamp,
+			.entityButton = [&](entt::entity const character) {
+				impl_app_entity_button(app, character, select);
+			},
+		}
+	);
+	if (select) { app.selected = select; }
 }
 
 // returns what a kind of workplace is called, many of them
@@ -8624,6 +8651,7 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_layers(app);
 	impl_app_panel_workplaces(app);
 	impl_app_panel_jobs(app);
+	impl_app_panel_stats(app);
 	impl_app_panel_play(app);
 	impl_app_panel_graphics(app);
 }

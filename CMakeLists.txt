@@ -272,6 +272,7 @@ if(CRIME_SIM_BUILD_APP)
 		src/app/main.cpp
 		src/app/app.cpp
 		src/app/play.cpp
+		src/app/stats.cpp
 	)
 	target_link_libraries(
 		crime-sim

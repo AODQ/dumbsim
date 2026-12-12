@@ -394,6 +394,56 @@ auto impl_play_buildings(
 	return result;
 }
 
+// steps in a flight of stairs, and how much of a tile wide it is
+static constexpr u32 skImplPlayStairSteps = 6u;
+static constexpr f32 skImplPlayStairWidth = 0.5f;
+
+// adds a narrow see through flight of steps over every stair tile of the zone
+//   that leads up, rising to the floor above
+static
+auto impl_play_stairs(
+	std::vector<csim::ViewportBox> & out,
+	csim::Zone const zone
+) -> void
+{
+	i32 const level = csim::zone_level(zone);
+	f32 const base = static_cast<f32>(level) * skImplPlayLevelHeight;
+	f32 const size = csim::skTileSizeMeters;
+	f32 const rise = skImplPlayLevelHeight / static_cast<f32>(
+		skImplPlayStairSteps
+	);
+	f32 const tread = size / static_cast<f32>(skImplPlayStairSteps);
+	f32 const inset = size * (1.0f - skImplPlayStairWidth) * 0.5f;
+	i32v2 const origin = csim::zone_world_origin(zone);
+	for (csim::ZoneLink const & link : csim::zone_links(zone)) {
+		bool const up = (
+			link.kind == csim::ZoneLinkKind::Stairs
+			&& csim::zone_level(link.target) > level
+		);
+		if (!up) { continue; }
+		f32 const x = static_cast<f32>(origin.x + link.position.x) * size;
+		f32 const z = static_cast<f32>(origin.y + link.position.y) * size;
+		for (u32 step = 0u; step < skImplPlayStairSteps; ++step) {
+			f32 const along = static_cast<f32>(step) * tread;
+			f32 const top = static_cast<f32>(step + 1u) * rise;
+			out.push_back(
+				csim::ViewportBox {
+					.min = { x + along, base + top - rise * 0.5f, z + inset },
+					.max = { x + along + tread, base + top, z + size - inset },
+					.color = { 0.85f, 0.80f, 0.70f },
+					.faces = csim::skViewportFacesAll,
+					.wall = false,
+					.outward = {},
+					.indoor = csim::skViewportFacesAll,
+					.building = 0u,
+					.emit = 0.0f,
+					.glass = true,
+				}
+			);
+		}
+	}
+}
+
 // -----------------------------------------------------------------------------
 // -- public
 // -----------------------------------------------------------------------------
@@ -461,6 +511,7 @@ auto csim::play_boxes_compose(
 			}
 		}
 		impl_play_roofs(boxes, zones, zone);
+		impl_play_stairs(boxes, zone);
 	}
 
 	// -- the building of each box is the one over its tile
