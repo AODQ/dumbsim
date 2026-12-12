@@ -63,6 +63,8 @@
 #include <sim/transit.hpp>
 #include <scenario/scenario.hpp>
 #include <sim/schedule.hpp>
+#include <sim/police.hpp>
+#include <app/police-panel.hpp>
 #include <sim/speech.hpp>
 
 #include <imgui.h>
@@ -172,8 +174,12 @@ struct csim::App {
 	bool commsShowHomes = true;
 	bool commsShowServices = true;
 	bool commsShowDirect = true;
+	bool commsShowRadio = true;
 	// zero when no event is selected
 	MemoryEvent selectedEvent;
+
+	// -- police
+	AppPoliceState police {};
 
 	// -- lore
 	// years of history to play out when a scenario next starts
@@ -3526,6 +3532,7 @@ auto impl_app_workplace_kind_name(
 		case csim::WorkplaceKind::Tavern: return "taverns";
 		case csim::WorkplaceKind::TramDepot: return "tram depots";
 		case csim::WorkplaceKind::ParcelDepot: return "parcel depots";
+		case csim::WorkplaceKind::PoliceStation: return "police stations";
 	}
 	return "?";
 }
@@ -3541,6 +3548,7 @@ auto impl_app_job_role_name(csim::JobRole const role) -> std::string_view
 		case csim::JobRole::Bartender: return "bartenders";
 		case csim::JobRole::TramDriver: return "drivers";
 		case csim::JobRole::Courier: return "couriers";
+		case csim::JobRole::Officer: return "officers";
 	}
 	return "?";
 }
@@ -3571,20 +3579,22 @@ auto impl_app_panel_jobs(csim::App & app) -> void
 
 	// -- each kind of workplace, then each role in it
 	std::optional<entt::entity> select;
-	srat::array<csim::WorkplaceKind, 5> const kinds {{
+	srat::array<csim::WorkplaceKind, 6> const kinds {{
 		csim::WorkplaceKind::Office,
 		csim::WorkplaceKind::Store,
 		csim::WorkplaceKind::Tavern,
 		csim::WorkplaceKind::TramDepot,
 		csim::WorkplaceKind::ParcelDepot,
+		csim::WorkplaceKind::PoliceStation,
 	}};
-	srat::array<csim::JobRole, 6> const roles {{
+	srat::array<csim::JobRole, 7> const roles {{
 		csim::JobRole::Manager,
 		csim::JobRole::Worker,
 		csim::JobRole::Clerk,
 		csim::JobRole::Bartender,
 		csim::JobRole::TramDriver,
 		csim::JobRole::Courier,
+		csim::JobRole::Officer,
 	}};
 	for (csim::WorkplaceKind const kind : kinds) {
 		auto const ofKind = [&](entt::entity const worker) {
@@ -4548,6 +4558,8 @@ auto impl_app_purpose_name(
 		case Purpose::Peek: return "peek";
 		case Purpose::Deliver: return "deliver";
 		case Purpose::Fetch: return "fetch";
+		case Purpose::Investigate: return "investigate";
+		case Purpose::Jail: return "jail";
 	}
 	return "?";
 }
@@ -5759,6 +5771,13 @@ auto impl_app_comms_message_text(
 		);
 	}
 
+	// -- police
+	bool const police = (
+		content.kind == csim::CommunicationKind::PoliceReport
+		|| content.kind == csim::CommunicationKind::Radio
+	);
+	if (police) { return csim::police_message_text(content); }
+
 	// -- order
 	if (content.kind == csim::CommunicationKind::Order) {
 		if (content.site.id == 0u) { return "order"; }
@@ -5928,11 +5947,14 @@ auto impl_app_panel_comms(csim::App & app) -> void
 	ImGui::Checkbox("Services", &app.commsShowServices);
 	ImGui::SameLine();
 	ImGui::Checkbox("DMs", &app.commsShowDirect);
+	ImGui::SameLine();
+	ImGui::Checkbox("Radio", &app.commsShowRadio);
 	auto const shown = [&app](csim::CommsChannel const channel) -> bool {
 		switch (csim::comms_channel_kind(channel)) {
 			case csim::CommsChannelKind::Home: return app.commsShowHomes;
 			case csim::CommsChannelKind::Service: return app.commsShowServices;
 			case csim::CommsChannelKind::Direct: return app.commsShowDirect;
+			case csim::CommsChannelKind::Radio: return app.commsShowRadio;
 		}
 		return true;
 	};
@@ -8595,6 +8617,22 @@ auto impl_app_panel_play(csim::App & app) -> void
 	}
 }
 
+// the case list and the evidence board
+static
+auto impl_app_panel_police(csim::App & app) -> void
+{
+	std::optional<entt::entity> select {};
+	csim::AppPolicePanelInfo const info {
+		.registry = app.registry,
+		.now = app.timestamp,
+		.state = app.police,
+		.select = select,
+	};
+	csim::app_panel_cases(info);
+	csim::app_panel_evidence(info);
+	if (select) { app.selected = select; }
+}
+
 auto csim::app_frame(App & app) -> void
 {
 	// -- real time passed since the last frame
@@ -8662,6 +8700,7 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_cults(app);
 	impl_app_panel_stalking(app);
 	impl_app_panel_crimes(app);
+	impl_app_panel_police(app);
 	impl_app_panel_comms(app);
 	impl_app_panel_households(app);
 	impl_app_panel_lore(app);

@@ -64,10 +64,10 @@ TEST_CASE("public hours [stores and taverns post them and characters read]") {
 	);
 	usize posting = 0u;
 	for (csim::Workplace const workplace : csim::workplaces()) {
-		bool const office = (
-			csim::workplace_kind(workplace) == csim::WorkplaceKind::Office
-		);
-		posting += office ? 0u : 1u;
+		bool const posts = csim::public_hours_of_site(
+			csim::workplace_site(workplace)
+		).has_value();
+		posting += posts ? 1u : 0u;
 	}
 
 	// act

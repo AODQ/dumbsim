@@ -37,6 +37,8 @@ auto csim::render_speech_text(CommunicationKind const kind) -> std::string_view
 		case CommunicationKind::Deny: return "what? no!";
 		case CommunicationKind::Admit: return "yes, and i'm leaving you";
 		case CommunicationKind::Confess: return "yes... i'm so sorry";
+		case CommunicationKind::PoliceReport: return "i need to report a crime";
+		case CommunicationKind::Radio: return "copy that";
 		// -- no line yet
 		case CommunicationKind::Request:
 		case CommunicationKind::Offer:

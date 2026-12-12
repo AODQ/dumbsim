@@ -123,6 +123,8 @@ auto impl_conversation_line_duration(
 		case csim::CommunicationKind::Response:
 		case csim::CommunicationKind::TransitLap:
 		case csim::CommunicationKind::Hours:
+		case csim::CommunicationKind::PoliceReport:
+		case csim::CommunicationKind::Radio:
 			break;
 	}
 	SRAT_ASSERT(false && "no duration for this kind");

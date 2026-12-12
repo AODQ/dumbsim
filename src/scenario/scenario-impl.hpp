@@ -27,6 +27,14 @@ struct ImplScenarioChurch {
 	csim::ZoneRegion region;
 };
 
+// where the police station stands, and the rooms in it
+struct ImplScenarioPolice {
+	csim::WorldSite site;
+	csim::ZoneRegion desks;
+	csim::ZoneRegion cell;
+	csim::ZoneRegion release;
+};
+
 struct ImplScenarioData {
 	csim::ScenarioKind kind;
 	entt::registry * registry;
@@ -50,6 +58,8 @@ struct ImplScenarioData {
 	std::vector<csim::WorldSite> parcelDepots {};
 	// the plan a generated town was built from
 	std::optional<csim::CityPlan> cityPlan {};
+	// the police station, staffed once everyone has a job
+	std::optional<ImplScenarioPolice> police {};
 };
 
 // how a kind of tram line is laid out, as if running across: a track along

@@ -100,6 +100,12 @@ namespace csim
 		TransitLap,
 		// when a building is open to the public
 		Hours,
+
+		// -- police
+		// tells the police about a crime, over the tip line
+		PoliceReport,
+		// one officer telling its partner something over the radio
+		Radio,
 	};
 
 	// a place and a window of time, for plans
@@ -150,6 +156,32 @@ namespace csim
 		auto operator<=>(CommunicationQuestion const &) const = default;
 	};
 
+	enum struct CommunicationPoliceKind : u8 {
+		// seen happening right now
+		Live,
+		// found out about afterwards
+		Past,
+		// naming who the teller thinks did it
+		Accusation,
+		// between officers
+		Radio,
+	};
+
+	// what the police are told, and what officers tell each other
+	struct CommunicationPolice {
+		CommunicationPoliceKind kind {};
+		// the case it is about, for the radio
+		u32 caseId { UINT32_MAX };
+		// the note on the case that was said, for the radio
+		u32 note { UINT32_MAX };
+		// the crime it is really about, only for debugging
+		u32 debugCrime { UINT32_MAX };
+		// the teller won't give a name
+		bool anonymous { false };
+
+		auto operator<=>(CommunicationPolice const &) const = default;
+	};
+
 	struct CommunicationContent {
 		CommunicationKind kind;
 		// only for plan kinds, empty otherwise
@@ -169,6 +201,8 @@ namespace csim
 		RomanceStage romance {};
 		// only for orders, where to deliver
 		WorldSite site {};
+		// only for police reports and the radio
+		CommunicationPolice police {};
 
 		auto operator<=>(CommunicationContent const &) const = default;
 	};

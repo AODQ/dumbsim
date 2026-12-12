@@ -33,6 +33,8 @@ namespace csim
 		Home,
 		// a direct conversation between two characters
 		Direct,
+		// two officers talking in each other's ear
+		Radio,
 	};
 
 	struct CommsChannelCreateInfo {

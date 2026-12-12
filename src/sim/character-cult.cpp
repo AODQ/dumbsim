@@ -785,6 +785,8 @@ auto impl_cult_meeting_decide(
 		if (!inWay) { continue; }
 		switch (entry.purpose) {
 			case csim::CharacterAgendaPurpose::Work:
+			case csim::CharacterAgendaPurpose::Investigate:
+			case csim::CharacterAgendaPurpose::Jail:
 				needed = std::max(needed, skImplCultDropsWork);
 				work = true;
 				break;

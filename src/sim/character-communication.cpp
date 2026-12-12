@@ -320,6 +320,8 @@ auto csim::character_communication_react(
 		case CommunicationKind::SmallTalk:
 			return impl_communication_react_direct(reactInfo);
 		// -- no reaction yet
+		case CommunicationKind::PoliceReport:
+		case CommunicationKind::Radio:
 		case CommunicationKind::Greet:
 		case CommunicationKind::Gossip:
 		case CommunicationKind::Opinion:

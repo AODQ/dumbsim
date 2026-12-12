@@ -53,6 +53,8 @@ namespace csim
 		TramDepot,
 		// where orders are taken out from in vans
 		ParcelDepot,
+		// where officers work cases from, and people are held
+		PoliceStation,
 	};
 
 	struct WorkplaceCreateInfo {

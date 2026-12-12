@@ -42,6 +42,8 @@ auto csim::character_agenda_purpose_casual(
 		case CharacterAgendaPurpose::Peek:
 		case CharacterAgendaPurpose::Deliver:
 		case CharacterAgendaPurpose::Fetch:
+		case CharacterAgendaPurpose::Investigate:
+		case CharacterAgendaPurpose::Jail:
 			return false;
 	}
 	return false;

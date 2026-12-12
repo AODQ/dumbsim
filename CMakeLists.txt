@@ -110,6 +110,8 @@ add_library(
 	src/sim/crime-investigation.cpp
 	src/sim/crime-plan.cpp
 	src/sim/crime-log.cpp
+	src/sim/police.cpp
+	src/sim/character-police.cpp
 	src/sim/door.cpp
 	src/sim/parcel.cpp
 	src/sim/delivery.cpp
@@ -302,6 +304,7 @@ if(CRIME_SIM_BUILD_APP)
 		src/app/play.cpp
 		src/app/stats.cpp
 		src/app/city-lab.cpp
+		src/app/police-panel.cpp
 	)
 	target_link_libraries(
 		crime-sim
@@ -391,6 +394,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-traffic.cpp
 		tests/test-delivery.cpp
 		tests/test-crime-plan.cpp
+		tests/test-police.cpp
 		tests/test-character-memory.cpp
 		tests/test-world-site.cpp
 		tests/test-scenario-town.cpp

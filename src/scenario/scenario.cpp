@@ -12,8 +12,10 @@
 #include <sim/character-facing.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-inventory.hpp>
+#include <sim/character-police.hpp>
 #include <sim/character-routine.hpp>
 #include <sim/address.hpp>
+#include <sim/police.hpp>
 #include <sim/delivery.hpp>
 #include <sim/door.hpp>
 #include <sim/parcel.hpp>
@@ -752,6 +754,7 @@ auto impl_scenario_resident_create(
 	);
 	registry.emplace<csim::CharacterComponentContacts>(character);
 	registry.emplace<csim::CharacterComponentRomance>(character);
+	registry.emplace<csim::CharacterComponentReporter>(character);
 	registry.emplace<csim::shim::CharacterComponentIdleRegion>(
 		character,
 		csim::shim::CharacterComponentIdleRegion { .region = home }
@@ -820,6 +823,13 @@ auto impl_scenario_town_systems_add(
 	);
 	if (!data.workplaces.empty()) {
 		csim::characters_crime_schedule_add(
+			createInfo.schedule,
+			createInfo.worldSeed
+		);
+		// made ahead, as nobody may have one when systems first look for it
+		(void)createInfo.registry.storage<csim::CharacterComponentOfficer>();
+		(void)createInfo.registry.storage<csim::CharacterComponentJailed>();
+		csim::characters_police_schedule_add(
 			createInfo.schedule,
 			createInfo.worldSeed
 		);
@@ -2405,12 +2415,106 @@ auto impl_scenario_teams_create(
 	}
 }
 
+// size of the police station, walls included
+static constexpr i32v2 skImplScenarioPoliceDim { 12, 10 };
+// where it stands in the small town
+static constexpr i32v2 skImplScenarioTownPolice { 113, 97 };
+
+// builds the police station with its door to the street above or below, a
+//   room of desks and a cell walled off in the far corner with no way in
+static
+auto impl_scenario_police_create(
+	ImplScenarioData & data,
+	csim::Zone const zone,
+	i32v2 const min,
+	bool const doorUp,
+	std::string const & name
+) -> void
+{
+	i32v2 const max = min + skImplScenarioPoliceDim - i32v2 { 1, 1 };
+	i32 const doorY = doorUp ? min.y : max.y;
+	srat::array<i32v2, 2> const doors {{
+		{ min.x + 3, doorY },
+		{ min.x + 4, doorY },
+	}};
+	impl_scenario_walls_build(zone, { min, max }, { doors.ptr(), 2u });
+
+	// -- the cell, away from the door
+	i32bbox2 const cell {
+		{ max.x - 4, doorUp ? max.y - 4 : min.y },
+		{ max.x, doorUp ? max.y : min.y + 4 },
+	};
+	impl_scenario_walls_build(zone, cell, {});
+
+	// -- paved out to the street, where anyone let go is put
+	i32 const out = doorUp ? -1 : 1;
+	for (i32v2 const door : doors) {
+		for (i32 step = 1; step <= 2; ++step) {
+			csim::zone_tile_set(
+				zone,
+				door + i32v2 { 0, out * step },
+				skImplScenarioConcrete
+			);
+		}
+	}
+	i32v2 const stepsA = doors[0] + i32v2 { 0, out };
+	i32v2 const stepsB = doors[1] + i32v2 { 0, out * 2 };
+	std::string const stepsName = name + " steps";
+	csim::ZoneRegion const release = csim::zone_region_create(
+		csim::ZoneRegionCreateInfo {
+			.name = stepsName.c_str(),
+			.zone = zone,
+			.bounds = {
+				{ std::min(stepsA.x, stepsB.x), std::min(stepsA.y, stepsB.y) },
+				{ std::max(stepsA.x, stepsB.x), std::max(stepsA.y, stepsB.y) },
+			},
+		}
+	);
+	data.regions.emplace_back(release);
+
+	// -- the site, its desks and its cell
+	csim::WorldSite const site = csim::world_site_create(
+		csim::WorldSiteCreateInfo {
+			.name = name.c_str(),
+			.kind = csim::WorldSiteKind::Workplace,
+		}
+	);
+	data.sites.emplace_back(site);
+	csim::ZoneRegion const desks = impl_scenario_area_create(
+		data,
+		ImplScenarioAreaCreateInfo {
+			.zone = zone,
+			.name = name + " desks",
+			.bounds = { min + i32v2 { 1, 1 }, { max.x - 5, max.y - 1 } },
+			.site = site,
+			.role = csim::WorldSiteAreaRole::Desks,
+		}
+	);
+	// not an area of the site, as nobody can walk in
+	std::string const cellName = name + " cell";
+	csim::ZoneRegion const room = csim::zone_region_create(
+		csim::ZoneRegionCreateInfo {
+			.name = cellName.c_str(),
+			.zone = zone,
+			.bounds = { cell.min + i32v2 { 1, 1 }, cell.max - i32v2 { 1, 1 } },
+		}
+	);
+	data.regions.emplace_back(room);
+	data.police = ImplScenarioPolice {
+		.site = site,
+		.desks = desks,
+		.cell = room,
+		.release = release,
+	};
+}
+
 static
 auto impl_scenario_town_create(
 	ImplScenarioData & data,
 	csim::ScenarioCreateInfo const & createInfo
 ) -> void
 {
+
 	data.zone = csim::zone_create(
 		csim::ZoneCreateInfo {
 			.debugName = "town",
@@ -2424,6 +2528,15 @@ auto impl_scenario_town_create(
 	impl_scenario_town_leisure_create(data);
 	impl_scenario_town_stroll_spots_create(data);
 	impl_scenario_town_offices_create(data);
+
+	// -- the police station, past the churches
+	impl_scenario_police_create(
+		data,
+		data.zone,
+		skImplScenarioTownPolice,
+		true,
+		"police station"
+	);
 
 	// -- rows of houses along the streets
 	entt::registry & registry = createInfo.registry;
@@ -2551,6 +2664,8 @@ struct ImplScenarioDistrict {
 	u32 venueSize;
 	// whether a parcel depot stands on one of its lots
 	bool parcelDepot;
+	// whether the police station stands on one of its lots
+	bool police { false };
 };
 
 // how far apart districts are, so that they share the streets between them
@@ -3055,6 +3170,35 @@ auto impl_scenario_medium_houses_create(
 				lot.facesUp,
 				district.prefix + "parcel depot"
 			)
+		);
+	}
+
+	// -- and another for the police station
+	bool const station = (
+		district.police
+		&& !data.police
+		&& (lots.size() - 1u) * skImplScenarioMediumHouseResidentsMax
+			>= district.houseResidents
+	);
+	if (station) {
+		Lot const lot = lots.back();
+		lots.pop_back();
+		i32 const gap = 2;
+		i32v2 const dim = skImplScenarioPoliceDim;
+		i32v2 const min {
+			lot.position.x + (skImplScenarioMediumLot - dim.x) / 2,
+			(
+				lot.facesUp
+				? lot.position.y + gap
+				: lot.position.y + skImplScenarioMediumLot - gap - dim.y
+			),
+		};
+		impl_scenario_police_create(
+			data,
+			data.zone,
+			min,
+			lot.facesUp,
+			district.prefix + "police station"
 		);
 	}
 
@@ -4107,6 +4251,7 @@ auto impl_scenario_districts_create(
 		);
 		// one depot, and another in the far corner of the largest town
 		district.parcelDepot = index == 0u || index == 3u;
+		district.police = index == 0u;
 		residents.emplace_back(
 			Residents {
 				.first = data.characters.size(),
@@ -4499,6 +4644,129 @@ auto impl_scenario_couriers_hire(
 	}
 }
 
+// officers at the station, in pairs, and when each pair's shift starts
+static constexpr srat::array<csim::CalendarDuration, 4>
+skImplScenarioPoliceStarts {{
+	csim::calendar_hours(6u),
+	csim::calendar_hours(10u),
+	csim::calendar_hours(14u),
+	csim::calendar_hours(22u),
+}};
+static constexpr csim::CalendarDuration skImplScenarioPoliceShift = (
+	csim::calendar_hours(8u)
+);
+
+// opens the police station, with its tip line, and officers taken in pairs
+//   from those working in offices
+static
+auto impl_scenario_police_hire(ImplScenarioData & data, usize & next) -> void
+{
+	if (!data.police) { return; }
+	entt::registry & registry = *data.registry;
+	ImplScenarioPolice const & police = *data.police;
+	std::string const name { csim::world_site_name(police.site) };
+	csim::Workplace const station = (
+		csim::workplace_create(
+			csim::WorkplaceCreateInfo {
+				.name = name.c_str(),
+				.site = police.site,
+				.kind = csim::WorkplaceKind::PoliceStation,
+			}
+		)
+	);
+	data.workplaces.emplace_back(station);
+
+	// -- anyone may call it, only the station reads it
+	std::string const tipName = name + " tip line";
+	csim::CommsChannel const tipLine = (
+		csim::comms_channel_create(
+			csim::CommsChannelCreateInfo {
+				.name = tipName.c_str(),
+				.kind = csim::CommsChannelKind::Service,
+				.open = true,
+			}
+		)
+	);
+	data.channels.emplace_back(tipLine);
+	csim::police_station_create(
+		csim::PoliceStationCreateInfo {
+			.workplace = station,
+			.desks = police.desks,
+			.cell = police.cell,
+			.release = police.release,
+			.tipLine = tipLine,
+		}
+	);
+
+	// -- two by two
+	std::vector<entt::entity> officers {};
+	usize const wanted = skImplScenarioPoliceStarts.size() * 2u;
+	for (; next < data.characters.size() && officers.size() < wanted; ++next) {
+		entt::entity const character = data.characters[next];
+		if (!impl_scenario_staff_candidate(registry, character, next)) {
+			continue;
+		}
+		auto & job = registry.get<csim::CharacterComponentJob>(character);
+		csim::workplace_worker_remove(job.workplace, character);
+		csim::workplace_worker_add(station, character);
+		job = csim::CharacterComponentJob {
+			.workplace = station,
+			.desks = police.desks,
+			.shift = {
+				.weekdays = 0b111111u,
+				.start = skImplScenarioPoliceStarts[officers.size() / 2u],
+				.length = skImplScenarioPoliceShift,
+			},
+			.role = csim::JobRole::Officer,
+		};
+		officers.emplace_back(character);
+	}
+	for (usize index = 0u; index + 1u < officers.size(); index += 2u) {
+		std::string const radioName = std::format(
+			"{} radio {}",
+			name,
+			index / 2u + 1u
+		);
+		csim::CommsChannel const radio = (
+			csim::comms_channel_create(
+				csim::CommsChannelCreateInfo {
+					.name = radioName.c_str(),
+					.kind = csim::CommsChannelKind::Radio,
+				}
+			)
+		);
+		data.channels.emplace_back(radio);
+		u32 const pair = csim::police_pair_add(
+			csim::PolicePair {
+				.field = officers[index],
+				.desk = officers[index + 1u],
+				.radio = radio,
+			}
+		);
+		for (usize partner = 0u; partner < 2u; ++partner) {
+			// heard in the ear, rather than read off a phone
+			entt::entity const officer = officers[index + partner];
+			registry.emplace<csim::CharacterComponentOfficer>(
+				officer,
+				csim::CharacterComponentOfficer {
+					.pair = pair,
+					.desk = partner == 1u,
+				}
+			);
+		}
+	}
+	for (entt::entity const officer : officers) {
+		csim::PolicePerson & person = csim::police_person_mut(
+			csim::police_person_of_entity(
+				officer,
+				registry.get<csim::CharacterComponentName>(officer).value,
+				{}
+			)
+		);
+		person.officer = true;
+	}
+}
+
 // staffs every store, tavern, transit line and parcel depot, and gives
 //   everyone the keys to where they work, as far as they get one
 auto impl_scenario_staff_create(ImplScenarioData & data) -> void
@@ -4559,6 +4827,9 @@ auto impl_scenario_staff_create(ImplScenarioData & data) -> void
 		impl_scenario_couriers_hire(data, site, next);
 	}
 
+	// -- the police
+	impl_scenario_police_hire(data, next);
+
 	// -- what is left of each office spread over its desks again
 	for (csim::Workplace const workplace : data.workplaces) {
 		if (csim::workplace_kind(workplace) != csim::WorkplaceKind::Office) {
@@ -4593,6 +4864,7 @@ auto impl_scenario_staff_create(ImplScenarioData & data) -> void
 		bool const keyed = (
 			job->role == csim::JobRole::Manager
 			|| job->role == csim::JobRole::Courier
+			|| job->role == csim::JobRole::Officer
 			|| csim::workplace_kind(job->workplace) == csim::WorkplaceKind::Office
 		);
 		if (!keyed) { continue; }
@@ -4770,6 +5042,7 @@ auto csim::scenario_create(
 		.transitLines = {},
 		.churches = {},
 		.parcelDepots = {},
+		.police = std::nullopt,
 	};
 	switch (createInfo.kind) {
 		case ScenarioKind::Doorway:
@@ -4855,6 +5128,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	faith_churches_clear();
 	cults_clear();
 	crimes_clear();
+	police_clear();
 	houses_clear();
 	doors_clear();
 	character_appointments_clear();

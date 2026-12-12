@@ -57,6 +57,10 @@ namespace csim
 		// taking things to people's doors, and fetching one left at the door
 		Deliver,
 		Fetch,
+		// an officer going somewhere for a case
+		Investigate,
+		// held in a cell
+		Jail,
 	};
 
 	// returns true if it is easily dropped for something better

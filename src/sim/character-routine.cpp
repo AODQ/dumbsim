@@ -251,8 +251,10 @@ auto impl_routine_activity_of(
 	switch (purpose) {
 		case csim::CharacterAgendaPurpose::Work:
 		case csim::CharacterAgendaPurpose::Deliver:
+		case csim::CharacterAgendaPurpose::Investigate:
 			return csim::CharacterActivityKind::Working;
 		case csim::CharacterAgendaPurpose::Sleep:
+		case csim::CharacterAgendaPurpose::Jail:
 			return csim::CharacterActivityKind::Sleeping;
 		// -- not part of the routine
 		case csim::CharacterAgendaPurpose::Meet:

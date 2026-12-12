@@ -24,6 +24,8 @@ namespace csim
 		TramDriver,
 		// takes orders out from a parcel depot
 		Courier,
+		// works cases out of the police station
+		Officer,
 	};
 
 	struct CharacterComponentJob {
