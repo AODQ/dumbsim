@@ -25,6 +25,11 @@ static constexpr csim::CalendarDuration skImplPoliceDoorPatience = (
 	csim::calendar_minutes(20u)
 );
 
+// how many traits the persona needs before anyone at the scene is asked
+//   whether they saw someone like it, and how sure a name given then is
+static constexpr u32 skImplPoliceSceneLikeLeast = 2u;
+static constexpr u8 skImplPoliceSceneLikeNamed = 15u;
+
 // how many traits of someone's looks a description has to share, without
 //   any against, to be taken for them
 static constexpr u32 skImplPoliceSeenLikeShared = 4u;
@@ -684,6 +689,38 @@ auto impl_police_wanted(
 	}
 }
 
+// asks the person whether it saw anyone around the scene then who looks like
+//   the persona, and returns what it describes as a sighting if it did
+static
+auto impl_police_seen_like_scene(
+	PoliceCase const & policeCase,
+	api::Officer & officer,
+	api::Seen const & seen
+) -> std::optional<api::SightingAnswer>
+{
+	csim::CharacterTraits const looks = policeCase.persona.looks();
+	if (looks.count() < skImplPoliceSceneLikeLeast) { return std::nullopt; }
+	api::SeenLikeAnswer const like = officer.askSawSomeoneLike(
+		seen,
+		looks,
+		policeCase.place,
+		policeCase.happened
+	);
+	if (like.answered != api::Answered::Told) { return std::nullopt; }
+	return api::SightingAnswer {
+		.answered = api::Answered::Told,
+		.who = {
+			.looks = like.looks,
+			.looksConfidence = like.confidence,
+			.suspected = like.name,
+			.suspectedConfidence = like.name ? skImplPoliceSceneLikeNamed : u8 {},
+			.faceSeen = false,
+		},
+		.inside = false,
+		.at = like.at,
+	};
+}
+
 // talks to the person about the case, once it showed its id
 static
 auto impl_police_interview(
@@ -695,13 +732,25 @@ auto impl_police_interview(
 ) -> void
 {
 	// -- what it saw
-	api::SightingAnswer const answer = (
+	api::SightingAnswer answer = (
 		officer.askWhatSeen(seen, policeCase.place, policeCase.happened)
 	);
-	bool const saw = (
+	bool saw = (
 		answer.answered == api::Answered::Told
 		&& (answer.who.looks.count() > 0u || answer.who.suspected)
 	);
+
+	// -- or, when it has nothing to tell, whether it saw anyone like who
+	//   others did
+	if (!saw && answer.answered != api::Answered::Unable) {
+		std::optional<api::SightingAnswer> const like = (
+			impl_police_seen_like_scene(policeCase, officer, seen)
+		);
+		if (like) {
+			answer = *like;
+			saw = true;
+		}
+	}
 	if (saw) {
 		impl_police_sighting(work, policeCase, officer, person, answer);
 	} else if (answer.answered != api::Answered::Unable) {

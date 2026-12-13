@@ -10,8 +10,11 @@
 #include <sim/character-romance.hpp>
 #include <sim/character-routine.hpp>
 #include <sim/character.hpp>
+#include <sim/crime-investigation.hpp>
+#include <sim/crime.hpp>
 #include <sim/faith.hpp>
 #include <sim/match.hpp>
+#include <sim/police.hpp>
 #include <sim/sampler.hpp>
 #include <sim/transit.hpp>
 #include <sim/venue.hpp>
@@ -920,23 +923,65 @@ auto csim::character_question_seen_like(
 		true
 	);
 	if (!open) { return std::nullopt; }
+	auto const around = [&](
+		CalendarTimestamp const from,
+		CalendarTimestamp const to
+	) {
+		return (
+			from <= at + skImplQuestionSeenAround
+			&& at <= to + skImplQuestionSeenAround
+		);
+	};
+	auto const fitting = [&](CharacterTraits const & seen) -> u32 {
+		u32 const shared = seen.shared(looks);
+		bool const fits = (
+			shared >= std::min(looks.count(), skImplQuestionSeenShared)
+			&& seen.agrees(looks)
+		);
+		return fits ? shared : 0u;
+	};
 
-	// -- whoever it saw there around then who fits best
+	// -- anyone it noticed about a house while it was broken into, even only
+	//   passing by
+	auto const * const witness = (
+		registry.try_get<CharacterComponentWitness>(character)
+	);
+	CrimeNotice const * noticed = nullptr;
+	u32 noticedShared = 0u;
+	if (witness) {
+		for (CrimeNotice const & notice : witness->notices) {
+			bool const there = (
+				notice.crime < crimes().size()
+				&& crimes()[notice.crime].home == site
+				&& around(notice.timestamp, notice.last)
+			);
+			if (!there) { continue; }
+			u32 const shared = fitting(notice.traits);
+			if (shared <= noticedShared) { continue; }
+			noticed = &notice;
+			noticedShared = shared;
+		}
+	}
+	if (noticed) {
+		api::Description const said = police_notice_description(*noticed);
+		return CharacterSeenLike {
+			.looks = said.looks,
+			.confidence = said.looksConfidence,
+			.name = said.suspected,
+			.at = noticed->timestamp,
+		};
+	}
+
+	// -- or whoever it saw there around then who fits best
 	MemoryGlimpse const * best = nullptr;
 	u32 bestShared = 0u;
 	for (MemoryGlimpse const & glimpse : memory->whereabouts().glimpses()) {
 		bool const then = (
-			glimpse.site == site
-			&& glimpse.from <= at + skImplQuestionSeenAround
-			&& at <= glimpse.to + skImplQuestionSeenAround
+			glimpse.site == site && around(glimpse.from, glimpse.to)
 		);
 		if (!then) { continue; }
-		u32 const shared = glimpse.looks.shared(looks);
-		bool const fits = (
-			shared >= std::min(looks.count(), skImplQuestionSeenShared)
-			&& glimpse.looks.agrees(looks)
-		);
-		if (!fits || shared <= bestShared) { continue; }
+		u32 const shared = fitting(glimpse.looks);
+		if (shared <= bestShared) { continue; }
 		best = &glimpse;
 		bestShared = shared;
 	}

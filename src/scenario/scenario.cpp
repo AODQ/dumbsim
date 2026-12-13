@@ -4826,6 +4826,24 @@ static constexpr csim::CalendarDuration skImplScenarioPoliceShift = (
 	csim::calendar_hours(8u)
 );
 
+// how many people one pair of officers is there for, and the fewest and most
+//   pairs a town has
+static constexpr usize skImplScenarioPolicePeoplePerPair = 100u;
+static constexpr usize skImplScenarioPolicePairsLeast = 4u;
+static constexpr usize skImplScenarioPolicePairsMost = 32u;
+
+// returns how many pairs of officers the town has, going by how many live
+//   in it
+static
+auto impl_scenario_police_pairs(ImplScenarioData const & data) -> usize
+{
+	return std::clamp(
+		data.characters.size() / skImplScenarioPolicePeoplePerPair,
+		skImplScenarioPolicePairsLeast,
+		skImplScenarioPolicePairsMost
+	);
+}
+
 // opens the police station, with its tip line, and officers taken in pairs
 //   from those working in offices
 static
@@ -4868,9 +4886,9 @@ auto impl_scenario_police_hire(ImplScenarioData & data, usize & next) -> void
 		}
 	);
 
-	// -- two by two
+	// -- two by two, the pairs' shifts taken in turn
 	std::vector<entt::entity> officers {};
-	usize const wanted = skImplScenarioPoliceStarts.size() * 2u;
+	usize const wanted = impl_scenario_police_pairs(data) * 2u;
 	for (; next < data.characters.size() && officers.size() < wanted; ++next) {
 		entt::entity const character = data.characters[next];
 		if (!impl_scenario_staff_candidate(registry, character, next)) {
@@ -4884,7 +4902,9 @@ auto impl_scenario_police_hire(ImplScenarioData & data, usize & next) -> void
 			.desks = police.desks,
 			.shift = {
 				.weekdays = 0b111111u,
-				.start = skImplScenarioPoliceStarts[officers.size() / 2u],
+				.start = skImplScenarioPoliceStarts[
+					(officers.size() / 2u) % skImplScenarioPoliceStarts.size()
+				],
 				.length = skImplScenarioPoliceShift,
 			},
 			.role = csim::JobRole::Officer,
@@ -4928,7 +4948,10 @@ auto impl_scenario_police_hire(ImplScenarioData & data, usize & next) -> void
 }
 
 // admins at city hall, the hours they keep, and the days they work
-static constexpr usize skImplScenarioCityAdmins = 2u;
+// admins at city hall: at least a few, and one for so many pairs of officers
+//   asking it things
+static constexpr usize skImplScenarioCityAdminsLeast = 2u;
+static constexpr usize skImplScenarioCityAdminPairs = 4u;
 static constexpr csim::CalendarDuration skImplScenarioCityHallOpens = (
 	csim::calendar_hours(8u)
 );
@@ -4977,10 +5000,14 @@ auto impl_scenario_city_hall_hire(ImplScenarioData & data, usize & next) -> void
 	);
 
 	// -- weekdays, office hours
+	usize const admins = std::max(
+		skImplScenarioCityAdminsLeast,
+		impl_scenario_police_pairs(data) / skImplScenarioCityAdminPairs
+	);
 	usize hired = 0u;
 	for (
 		;
-		next < data.characters.size() && hired < skImplScenarioCityAdmins;
+		next < data.characters.size() && hired < admins;
 		++next
 	) {
 		entt::entity const character = data.characters[next];

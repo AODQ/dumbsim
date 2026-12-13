@@ -235,7 +235,10 @@ TEST_CASE(
 	// check
 	csim::PoliceStationCreateInfo const * const station = csim::police_station();
 	REQUIRE(station);
-	CHECK(csim::police_pairs().size() == 4u);
+	// -- a pair for every hundred or so living there: more than a small
+	//   town's four, never more than the most
+	CHECK(csim::police_pairs().size() > 4u);
+	CHECK(csim::police_pairs().size() <= 32u);
 	std::unordered_map<u64, std::vector<bool>> const reached = test_flood(
 		test_free_tile(station->release)
 	);
