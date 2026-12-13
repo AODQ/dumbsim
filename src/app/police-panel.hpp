@@ -66,8 +66,8 @@ namespace csim
 		bool revealTruth { false };
 		// the evidence board was asked to come to the front
 		bool focusBoard { false };
-		// the timeline window is open
-		bool timelineOpen { true };
+		// the evidence board window is open
+		bool boardOpen { true };
 		// each case's board, by case
 		std::unordered_map<u32, AppPoliceBoardState> boards {};
 	};
@@ -86,7 +86,4 @@ namespace csim
 	// shows the selected case's people, statements and places, and lets the
 	//   player decide it
 	auto app_panel_evidence(AppPolicePanelInfo const & info) -> void;
-
-	// shows the selected case's timeline, in its own window, while open
-	auto app_panel_timeline(AppPolicePanelInfo const & info) -> void;
 }

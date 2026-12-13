@@ -156,6 +156,7 @@ auto impl_police_case_table(
 		bool const selected = info.state.selectedCase == policeCase.id;
 		if (ImGui::Selectable(label.c_str(), selected)) {
 			info.state.selectedCase = policeCase.id;
+			info.state.boardOpen = true;
 			info.state.focusBoard = true;
 		}
 		ImGui::TableNextColumn();
@@ -235,8 +236,9 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 		return;
 	}
 
-	if (!info.state.timelineOpen && ImGui::SmallButton("timeline")) {
-		info.state.timelineOpen = true;
+	if (!info.state.boardOpen && ImGui::SmallButton("evidence board")) {
+		info.state.boardOpen = true;
+		info.state.focusBoard = true;
 	}
 
 	// -- how it is going
@@ -486,7 +488,8 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		ImGui::SetNextWindowFocus();
 		info.state.focusBoard = false;
 	}
-	if (!ImGui::Begin("Evidence board")) {
+	if (!info.state.boardOpen) { return; }
+	if (!ImGui::Begin("Evidence board", &info.state.boardOpen)) {
 		ImGui::End();
 		return;
 	}
@@ -506,36 +509,39 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 	}
 
 	// -- the case
-	ImGui::SeparatorText("case info");
-	std::string const place = (
-		app_police_place_label(info.registry, policeCase.place)
-	);
-	char const * const action = (
-		policeCase.action == MemoryAction::BreakIn ? "break-in" : "theft"
-	);
-	ImGui::Text("type: %s at %s", action, place.c_str());
-	std::string const happened = impl_police_time_text(policeCase.happened);
-	ImGui::Text("happened: %s", happened.c_str());
-	ImGui::Text("location: %s", place.c_str());
-	ImGui::Text(
-		"original report: %s",
-		impl_police_time_text(policeCase.reported).c_str()
-	);
-	ImGui::Text("status:");
-	ImGui::SameLine();
-	ImGui::TextColored(
-		impl_police_status_color(policeCase.status),
-		"%s",
-		logic::police_case_status_name(policeCase.status)
-	);
-	if (info.state.revealTruth) {
-		entt::entity const thief = impl_police_truth(policeCase);
-		std::string const real = impl_police_real_name(info.registry, thief);
-		ImVec4 const pink { 1.0f, 0.5f, 1.0f, 1.0f };
-		ImGui::TextColored(pink, "really: %s", real.c_str());
-		if (thief != entt::null && info.registry.valid(thief)) {
-			ImGui::SameLine();
-			if (ImGui::SmallButton("select")) { info.select = thief; }
+	if (ImGui::CollapsingHeader("case info", ImGuiTreeNodeFlags_DefaultOpen)) {
+		std::string const place = (
+			app_police_place_label(info.registry, policeCase.place)
+		);
+		char const * const action = (
+			policeCase.action == MemoryAction::BreakIn ? "break-in" : "theft"
+		);
+		ImGui::Text("type: %s at %s", action, place.c_str());
+		std::string const happened = impl_police_time_text(policeCase.happened);
+		ImGui::Text("happened: %s", happened.c_str());
+		ImGui::Text("location: %s", place.c_str());
+		ImGui::Text(
+			"original report: %s",
+			impl_police_time_text(policeCase.reported).c_str()
+		);
+		ImGui::Text("status:");
+		ImGui::SameLine();
+		ImGui::TextColored(
+			impl_police_status_color(policeCase.status),
+			"%s",
+			logic::police_case_status_name(policeCase.status)
+		);
+		if (info.state.revealTruth) {
+			entt::entity const thief = impl_police_truth(policeCase);
+			std::string const real = (
+				impl_police_real_name(info.registry, thief)
+			);
+			ImVec4 const pink { 1.0f, 0.5f, 1.0f, 1.0f };
+			ImGui::TextColored(pink, "really: %s", real.c_str());
+			if (thief != entt::null && info.registry.valid(thief)) {
+				ImGui::SameLine();
+				if (ImGui::SmallButton("select")) { info.select = thief; }
+			}
 		}
 	}
 
@@ -664,6 +670,7 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		policeCase,
 		ImVec2(0.0f, ImGui::GetContentRegionAvail().y * 0.6f)
 	);
+	app_police_timeline(info, policeCase);
 
 	// -- what is left to do, and what was said
 	// -- the radio lines said when the clicked node's statements were taken
@@ -768,19 +775,5 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		ImGui::EndTabBar();
 	}
 	board.showOnRadio = false;
-	ImGui::End();
-}
-
-auto csim::app_panel_timeline(AppPolicePanelInfo const & info) -> void
-{
-	if (!info.state.timelineOpen) { return; }
-	if (!ImGui::Begin("Timeline", &info.state.timelineOpen)) {
-		ImGui::End();
-		return;
-	}
-	std::optional<u32> const selected = info.state.selectedCase;
-	if (selected && *selected < logic::police_cases().size()) {
-		app_police_timeline(info, logic::police_cases()[*selected]);
-	}
 	ImGui::End();
 }
