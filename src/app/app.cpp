@@ -100,6 +100,10 @@ struct csim::App {
 	entt::registry registry;
 	Scenario scenario;
 	Schedule schedule;
+	// the scenario being built, a little each frame, while there is one
+	ScenarioBuild * scenarioBuild = nullptr;
+	// frames spent building it
+	u64 scenarioBuildFrames = 0u;
 	Executor serial;
 	Executor parallel;
 	CalendarTimestamp timestamp;
@@ -264,7 +268,8 @@ static constexpr csim::CalendarDuration skImplAppStart = (
 	csim::calendar_hours(5u)
 );
 
-// creates the scenario along with a schedule of its systems
+// begins building the scenario, a little each frame, along with a schedule of
+//   its systems
 static
 auto impl_app_scenario_start(
 	csim::App & app,
@@ -272,7 +277,7 @@ auto impl_app_scenario_start(
 ) -> void
 {
 	app.schedule = csim::schedule_create();
-	app.scenario = csim::scenario_create(
+	app.scenarioBuild = csim::scenario_build_begin(
 		csim::ScenarioCreateInfo {
 			.kind = kind,
 			.registry = app.registry,
@@ -281,6 +286,15 @@ auto impl_app_scenario_start(
 			.historyYears = static_cast<u32>(app.historyYears),
 		}
 	);
+	app.scenarioBuildFrames = 0u;
+}
+
+// once the scenario is built, starts the game in it
+static
+auto impl_app_scenario_built(csim::App & app) -> void
+{
+	app.scenario = csim::scenario_build_end(app.scenarioBuild);
+	app.scenarioBuild = nullptr;
 	app.timestamp = csim::CalendarTimestamp {} + skImplAppStart;
 	csim::stats_clear();
 	app.selected.reset();
@@ -371,7 +385,12 @@ auto impl_app_perf_update(csim::App & app, f64 const frameSeconds) -> void
 static
 auto impl_app_scenario_stop(csim::App & app) -> void
 {
-	csim::scenario_destroy(app.scenario);
+	if (app.scenarioBuild) {
+		csim::scenario_build_cancel(app.scenarioBuild);
+		app.scenarioBuild = nullptr;
+	} else {
+		csim::scenario_destroy(app.scenario);
+	}
 	csim::schedule_destroy(app.schedule);
 	app.registry.clear();
 
@@ -608,6 +627,124 @@ auto impl_app_step_budgeted(csim::App & app, u64 const tickCount) -> u32
 	app.lastStepMilliseconds = app.frameTickMilliseconds;
 	app.lastStepTicks = ran;
 	return ran;
+}
+
+// -----------------------------------------------------------------------------
+// -- loading
+// -----------------------------------------------------------------------------
+
+// share of the screen the loading window covers
+static constexpr f32 skImplAppLoadingCover = 0.92f;
+
+// the spinner: its size, its dots, and frames for a full turn
+static constexpr f32 skImplAppSpinnerRadius = 28.0f;
+static constexpr u32 skImplAppSpinnerDots = 12u;
+static constexpr u32 skImplAppSpinnerFrames = 60u;
+
+// draws a ring of dots, the brightest one turning a step each frame, so it
+//   stops when frames do
+static
+auto impl_app_spinner(u64 const frame) -> void
+{
+	ImDrawList * const draw = ImGui::GetWindowDrawList();
+	ImVec2 const cursor = ImGui::GetCursorScreenPos();
+	f32 const width = ImGui::GetContentRegionAvail().x;
+	ImVec2 const center {
+		cursor.x + width * 0.5f,
+		cursor.y + skImplAppSpinnerRadius,
+	};
+	f32 const turn = (
+		static_cast<f32>(frame % skImplAppSpinnerFrames)
+		/ static_cast<f32>(skImplAppSpinnerFrames)
+	);
+	f32 const step = 1.0f / static_cast<f32>(skImplAppSpinnerDots);
+	for (u32 dot = 0u; dot < skImplAppSpinnerDots; ++dot) {
+		f32 const place = static_cast<f32>(dot) * step;
+		f32 const angle = place * 2.0f * std::numbers::pi_v<f32>;
+		// brightest at the head, fading behind it
+		f32 const behind = std::fmod(turn - place + 1.0f, 1.0f);
+		f32 const light = 1.0f - behind;
+		draw->AddCircleFilled(
+			ImVec2 {
+				center.x + std::cos(angle) * skImplAppSpinnerRadius,
+				center.y + std::sin(angle) * skImplAppSpinnerRadius,
+			},
+			2.0f + 3.0f * light,
+			IM_COL32(220, 220, 230, static_cast<u8>(40.0f + 215.0f * light))
+		);
+	}
+	ImGui::Dummy(ImVec2 { width, skImplAppSpinnerRadius * 2.0f });
+}
+
+// builds as much of the scenario as fits in a frame, and shows how far along
+//   it is over most of the screen
+static
+auto impl_app_scenario_build(csim::App & app) -> void
+{
+	// -- as much as a frame allows
+	bool const done = csim::scenario_build_step(
+		*app.scenarioBuild,
+		skImplAppFrameMilliseconds - skImplAppFrameSpareMilliseconds
+	);
+	app.scenarioBuildFrames += 1u;
+	if (done) {
+		impl_app_scenario_built(app);
+		return;
+	}
+
+	// -- a bare window over most of the screen
+	csim::ScenarioBuildProgress const progress = (
+		csim::scenario_build_progress(*app.scenarioBuild)
+	);
+	ImGuiViewport const * const screen = ImGui::GetMainViewport();
+	ImGui::SetNextWindowViewport(screen->ID);
+	ImGui::SetNextWindowPos(
+		ImVec2 {
+			screen->WorkPos.x + screen->WorkSize.x * 0.5f,
+			screen->WorkPos.y + screen->WorkSize.y * 0.5f,
+		},
+		ImGuiCond_Always,
+		ImVec2 { 0.5f, 0.5f }
+	);
+	ImGui::SetNextWindowSize(
+		ImVec2 {
+			screen->WorkSize.x * skImplAppLoadingCover,
+			screen->WorkSize.y * skImplAppLoadingCover,
+		},
+		ImGuiCond_Always
+	);
+	ImGuiWindowFlags const flags = (
+		ImGuiWindowFlags_NoDecoration
+		| ImGuiWindowFlags_NoMove
+		| ImGuiWindowFlags_NoSavedSettings
+		| ImGuiWindowFlags_NoDocking
+		| ImGuiWindowFlags_NoNav
+	);
+	ImGui::SetNextWindowFocus();
+	if (ImGui::Begin("##loading", nullptr, flags)) {
+		// -- in the middle: the spinner, the bar, and what is being built
+		f32 const line = ImGui::GetTextLineHeightWithSpacing();
+		f32 const height = skImplAppSpinnerRadius * 2.0f + line * 4.0f;
+		ImGui::SetCursorPosY(
+			std::max((ImGui::GetWindowHeight() - height) * 0.5f, 0.0f)
+		);
+		impl_app_spinner(app.scenarioBuildFrames);
+		ImGui::Dummy(ImVec2 { 0.0f, line });
+		f32 const width = ImGui::GetContentRegionAvail().x;
+		ImGui::SetCursorPosX(ImGui::GetCursorPosX() + width * 0.15f);
+		ImGui::ProgressBar(progress.fraction, ImVec2 { width * 0.7f, 0.0f });
+		std::string const text = std::format(
+			"{}  -  frame {}",
+			progress.stage,
+			app.scenarioBuildFrames
+		);
+		f32 const textWidth = ImGui::CalcTextSize(text.c_str()).x;
+		ImGui::SetCursorPosX(
+			ImGui::GetCursorPosX() + std::max((width - textWidth) * 0.5f, 0.0f)
+		);
+		ImGui::TextUnformatted(text.c_str());
+	}
+	ImGui::End();
 }
 
 // -----------------------------------------------------------------------------
@@ -8893,6 +9030,12 @@ auto csim::app_frame(App & app) -> void
 	auto const now = std::chrono::steady_clock::now();
 	std::chrono::duration<f64> const elapsed = now - app.lastFrame;
 	app.lastFrame = now;
+
+	// -- nothing but the build while the scenario is being built
+	if (app.scenarioBuild) {
+		impl_app_scenario_build(app);
+		return;
+	}
 	impl_app_keys(app);
 
 	// -- perf of the previous frame's ticks
