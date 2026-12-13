@@ -1,8 +1,10 @@
 #include <sim/footage.hpp>
 
 #include <sim/character-facing.hpp>
+#include <sim/character-hearing.hpp>
 #include <sim/character-memory.hpp>
 #include <sim/character.hpp>
+#include <sim/speech.hpp>
 #include <sim/zone.hpp>
 
 #include <algorithm>
@@ -19,6 +21,8 @@ struct ImplCameraFootage {
 	// who is being followed now, and on which track
 	std::unordered_map<entt::entity, u32> active {};
 	u32 next { 1u };
+	// oldest first
+	std::vector<csim::FootageLine> lines {};
 };
 
 struct ImplFootage {
@@ -26,6 +30,9 @@ struct ImplFootage {
 	std::vector<ImplCameraFootage> cameras {};
 	csim::CalendarDuration retention { csim::skFootageRetention };
 	u64 tracksStarted { 0u };
+	u64 linesClear { 0u };
+	u64 linesGarbled { 0u };
+	u64 linesTalking { 0u };
 	std::vector<entt::entity> inView {};
 };
 
@@ -120,6 +127,10 @@ auto impl_prune(
 	if (now.tick < retention.ticks) { return; }
 	u64 const cutoff = now.tick - retention.ticks;
 	std::erase_if(
+		footage.lines,
+		[&](csim::FootageLine const & line) { return line.at.tick < cutoff; }
+	);
+	std::erase_if(
 		footage.tracks,
 		[&](csim::FootageTrack const & track) {
 			return track.last.tick < cutoff;
@@ -160,6 +171,31 @@ auto csim::footage_features_seen(FootageSeeInfo const & seeInfo) -> u32
 	return features;
 }
 
+auto csim::footage_heard(
+	FootageHearInfo const & hearInfo
+) -> std::optional<FootageHeard>
+{
+	f32 const quality = std::clamp(hearInfo.quality, 0.0f, 1.0f);
+	if (hearInfo.audible) {
+		if (hearInfo.distance <= skFootageClearRange * quality) {
+			return FootageHeard::Clear;
+		}
+		if (hearInfo.distance <= skFootageGarbledRange * quality) {
+			return FootageHeard::Garbled;
+		}
+	}
+	if (hearInfo.onCamera) { return FootageHeard::Talking; }
+	return std::nullopt;
+}
+
+// what a camera stands in for when speech is made out partly, so it is the
+//   same every time for the same camera and line
+static
+auto impl_camera_listener(csim::Camera const camera) -> entt::entity
+{
+	return static_cast<entt::entity>(0x7f000000u + camera.id);
+}
+
 // -----------------------------------------------------------------------------
 // -- recording
 // -----------------------------------------------------------------------------
@@ -187,6 +223,10 @@ auto csim::footage_record(
 		);
 		buckets[key].emplace_back(character);
 	}
+
+	// -- what was said this tick, and where in the log it is
+	srat::slice<SpeechAction const> const said = speech_log_at(timestamp);
+	SpeechAction const * const logStart = speech_log().ptr();
 
 	// -- each camera, whoever it sees
 	bool const prune = timestamp.tick % skCalendarTicksPerHour == 0u;
@@ -283,6 +323,66 @@ auto csim::footage_record(
 			}
 		}
 
+		// -- what it picked up of what was said
+		for (SpeechAction const & action : said) {
+			if (action.position.zone.id != zone.id) { continue; }
+			i32v2 const offset = action.position.position - mount;
+			f32 const distance = std::sqrt(
+				static_cast<f32>(offset.x * offset.x + offset.y * offset.y)
+			);
+			bool const onCamera = std::ranges::binary_search(
+				seen,
+				action.speaker
+			);
+			bool const near = distance <= skFootageGarbledRange;
+			if (!near && !onCamera) { continue; }
+			std::optional<FootageHeard> const heard = footage_heard(
+				FootageHearInfo {
+					.distance = distance,
+					.audible = near && speech_audible(action, data.position),
+					.onCamera = onCamera,
+					.quality = data.quality,
+				}
+			);
+			if (!heard) { continue; }
+			u32 track = 0u;
+			if (onCamera) {
+				auto const found = held.active.find(action.speaker);
+				if (found != held.active.end()) { track = found->second; }
+			}
+			CommunicationContent content {};
+			switch (*heard) {
+				case FootageHeard::Clear:
+					content = action.content;
+					footage.linesClear += 1u;
+					if (FootageTrack * const voice = impl_track(held, track)) {
+						voice->features |= skFootageEarMask;
+					}
+					break;
+				case FootageHeard::Garbled:
+					content = character_hearing_distort(
+						action.content,
+						impl_camera_listener(camera),
+						static_cast<u32>(&action - logStart)
+					);
+					footage.linesGarbled += 1u;
+					break;
+				case FootageHeard::Talking:
+					footage.linesTalking += 1u;
+					break;
+			}
+			held.lines.emplace_back(
+				FootageLine {
+					.at = timestamp,
+					.track = track,
+					.from = action.position.position,
+					.heard = *heard,
+					.content = content,
+					.truth = action.speaker,
+				}
+			);
+		}
+
 		// -- anyone gone out of view ends their track
 		std::erase_if(
 			held.active,
@@ -319,6 +419,37 @@ auto csim::footage_tracks(
 	ImplCameraFootage const * const held = impl_camera_footage(camera);
 	if (!held) { return {}; }
 	return { held->tracks.data(), held->tracks.size() };
+}
+
+auto csim::footage_lines(Camera const camera) -> srat::slice<FootageLine const>
+{
+	ImplCameraFootage const * const held = impl_camera_footage(camera);
+	if (!held) { return {}; }
+	return { held->lines.data(), held->lines.size() };
+}
+
+// returns roughly how many bytes the footage takes
+static
+auto impl_bytes(ImplCameraFootage const & held) -> u64
+{
+	u64 bytes = (
+		sizeof(ImplCameraFootage)
+		+ held.lines.capacity() * sizeof(csim::FootageLine)
+		+ held.active.size() * (sizeof(entt::entity) + sizeof(u32) * 2u)
+	);
+	for (csim::FootageTrack const & track : held.tracks) {
+		bytes += (
+			sizeof(csim::FootageTrack)
+			+ track.samples.capacity() * sizeof(csim::FootageSample)
+		);
+	}
+	return bytes;
+}
+
+auto csim::footage_bytes(Camera const camera) -> u64
+{
+	ImplCameraFootage const * const held = impl_camera_footage(camera);
+	return held ? impl_bytes(*held) : 0u;
 }
 
 auto csim::footage_track(
@@ -387,6 +518,11 @@ auto csim::footage_totals() -> FootageTotals
 	ImplFootage const & footage = impl_footage();
 	FootageTotals totals {
 		.tracksStarted = footage.tracksStarted,
+		.linesClear = footage.linesClear,
+		.linesGarbled = footage.linesGarbled,
+		.linesTalking = footage.linesTalking,
+		.lines = 0u,
+		.cameras = footage.cameras.size(),
 		.tracks = 0u,
 		.samples = 0u,
 		.bytes = 0u,
@@ -394,12 +530,10 @@ auto csim::footage_totals() -> FootageTotals
 	};
 	for (ImplCameraFootage const & held : footage.cameras) {
 		totals.tracks += held.tracks.size();
+		totals.lines += held.lines.size();
+		totals.bytes += impl_bytes(held);
 		for (FootageTrack const & track : held.tracks) {
 			totals.samples += track.samples.size();
-			totals.bytes += (
-				sizeof(FootageTrack)
-				+ track.samples.capacity() * sizeof(FootageSample)
-			);
 		}
 	}
 	return totals;
@@ -411,8 +545,9 @@ auto csim::footage_totals() -> FootageTotals
 
 auto csim::footage_schedule_add(Schedule const schedule) -> void
 {
-	srat::array<ScheduleSection, 5> const sections {{
+	srat::array<ScheduleSection, 6> const sections {{
 		schedule_section_write<FootageTrack>(),
+		schedule_section_read<SpeechAction>(),
 		schedule_section_read<Tile>(),
 		schedule_section_read<CharacterComponentPosition>(),
 		schedule_section_read<CharacterComponentFacing>(),

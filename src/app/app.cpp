@@ -3369,6 +3369,32 @@ auto impl_app_cctv_figure_color(u32 const features) -> ColorRgba8
 	return { 80, 80, 80, 255 };
 }
 
+// returns a line a camera picked up as text, and the color it is shown in
+static
+auto impl_app_cctv_line_text(
+	csim::FootageLine const & line
+) -> std::pair<std::string, ImU32>
+{
+	switch (line.heard) {
+		case csim::FootageHeard::Clear:
+			return {
+				impl_app_speech_plain_text(line.content),
+				IM_COL32(235, 235, 235, 255),
+			};
+		case csim::FootageHeard::Garbled:
+			return {
+				impl_app_speech_plain_text(line.content),
+				IM_COL32(240, 170, 80, 255),
+			};
+		case csim::FootageHeard::Talking:
+			break;
+	}
+	return { "garble garble", IM_COL32(140, 140, 140, 255) };
+}
+
+// how long a line shows over whoever said it, in ticks
+static constexpr u64 skImplAppCctvLineTicks = 3u;
+
 // draws what the camera saw at the scrubbed moment: dark where it doesn't see,
 //   and the figures it recorded where they stood
 static
@@ -3480,6 +3506,32 @@ auto impl_app_world_cctv_draw(
 				label.c_str()
 			);
 		}
+	}
+
+	// -- what was just said, over where it was said from
+	u64 const at = app.computers.at;
+	f32 const font = std::max(ImGui::GetFontSize() * 0.85f, cellSize * 0.7f);
+	for (csim::FootageLine const & line : csim::footage_lines(camera)) {
+		if (line.at.tick > at || line.at.tick + skImplAppCctvLineTicks <= at) {
+			continue;
+		}
+		auto [text, color] = impl_app_cctv_line_text(line);
+		if (text.size() > 40u) { text = text.substr(0u, 38u) + ".."; }
+		i32v2 const cell = impl_app_view_cell(app, { zone, line.from });
+		ImVec2 const above = origin + ImVec2(
+			static_cast<f32>(cell.x),
+			static_cast<f32>(cell.y)
+		) * cellSize + ImVec2(0.0f, -font - cellSize * 0.4f);
+		ImVec2 const size = ImGui::GetFont()->CalcTextSizeA(
+			font, FLT_MAX, 0.0f, text.c_str()
+		);
+		drawList->AddRectFilled(
+			above - ImVec2(2.0f, 1.0f),
+			above + size + ImVec2(2.0f, 1.0f),
+			IM_COL32(0, 0, 0, 200),
+			2.0f
+		);
+		drawList->AddText(ImGui::GetFont(), font, above, color, text.c_str());
 	}
 }
 
@@ -3963,6 +4015,19 @@ auto impl_app_panel_perf(csim::App const & app) -> void
 					/ 1024.0
 			);
 		}
+	}
+
+	// -- cctv footage, in all and for a camera on average
+	csim::FootageTotals const footage = csim::footage_totals();
+	if (footage.cameras > 0u) {
+		ImGui::Text(
+			"footage %.2f MB over %llu cameras, %.1f KB a camera",
+			static_cast<f64>(footage.bytes) / megabyte,
+			static_cast<unsigned long long>(footage.cameras),
+			static_cast<f64>(footage.bytes)
+				/ static_cast<f64>(footage.cameras)
+				/ 1024.0
+		);
 	}
 
 	// -- one row per system
@@ -9716,7 +9781,8 @@ auto impl_app_cctv_features(u32 const now, u32 const ever) -> void
 	f32 const size = ImGui::GetFontSize() * 0.7f;
 	for (u32 index = 0u; index < csim::skCharacterTraitCount; ++index) {
 		u32 const bit = 1u << index;
-		if ((csim::skFootageVisualMask & bit) == 0u) { continue; }
+		u32 const shown = csim::skFootageVisualMask | csim::skFootageEarMask;
+		if ((shown & bit) == 0u) { continue; }
 		if (index > 0u) { ImGui::SameLine(0.0f, 2.0f); }
 		ImGui::PushID(static_cast<int>(index));
 		ImGui::InvisibleButton("feature", ImVec2(size, size));
@@ -9790,9 +9856,10 @@ auto impl_app_panel_cctv(csim::App & app) -> void
 
 	// -- the camera
 	ImGui::Text(
-		"quality %.0f%%, sees %d tiles",
+		"quality %.0f%%, sees %d tiles, footage takes %.1f KB",
 		data.quality * 100.0f,
-		data.range
+		data.range,
+		static_cast<f64>(csim::footage_bytes(camera)) / 1024.0
 	);
 	ImGui::Checkbox("view through camera", &cctv.lockView);
 	ImGui::SameLine();
@@ -9859,6 +9926,15 @@ auto impl_app_panel_cctv(csim::App & app) -> void
 			{ x(track.first.tick), stripMin.y + 3.0f },
 			{ std::max(x(track.last.tick + 1u), x(track.first.tick) + 1.0f),
 				stripMax.y - 3.0f },
+			color
+		);
+	}
+	for (csim::FootageLine const & line : csim::footage_lines(camera)) {
+		ImU32 const color = impl_app_cctv_line_text(line).second;
+		f32 const at = x(line.at.tick);
+		draw->AddLine(
+			{ at, stripMax.y - 5.0f },
+			{ at, stripMax.y },
 			color
 		);
 	}
@@ -9957,6 +10033,34 @@ auto impl_app_panel_cctv(csim::App & app) -> void
 		}
 		ImGui::EndTable();
 	}
+
+	// -- what it picked up, latest first, up to the moment shown
+	srat::slice<csim::FootageLine const> const lines = (
+		csim::footage_lines(camera)
+	);
+	ImGui::SeparatorText("heard");
+	usize shown = 0u;
+	for (usize index = lines.size(); index > 0u && shown < 12u; --index) {
+		csim::FootageLine const & line = lines[index - 1u];
+		if (line.at.tick > cctv.at) { continue; }
+		shown += 1u;
+		auto const [text, color] = impl_app_cctv_line_text(line);
+		std::string const who = (
+			line.track != 0u
+			? std::format("#{}", line.track)
+			: std::string { "off camera" }
+		);
+		std::string const time = impl_app_time_text(line.at);
+		ImGui::TextDisabled("%s %s", time.c_str(), who.c_str());
+		ImGui::SameLine();
+		ImGui::PushStyleColor(ImGuiCol_Text, color);
+		ImGui::TextWrapped("%s", text.c_str());
+		ImGui::PopStyleColor();
+		if (ImGui::IsItemClicked() && line.track != 0u) {
+			cctv.highlight = line.track;
+		}
+	}
+	if (shown == 0u) { ImGui::TextDisabled("nothing"); }
 	ImGui::End();
 	if (!open) { cctv.camera.reset(); }
 }

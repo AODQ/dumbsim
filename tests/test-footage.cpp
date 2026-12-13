@@ -8,6 +8,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <bit>
 #include <vector>
 
@@ -46,6 +47,35 @@ TEST_CASE("footage [features made out by distance, facing and quality]") {
 	CHECK((csim::skFootageVisualMask & (0b11u << 17u)) == 0u);
 }
 
+TEST_CASE("footage [speech heard clearly up close, garbled further, or not]") {
+	auto const heard = [](
+		f32 const distance,
+		bool const audible,
+		bool const onCamera,
+		f32 const quality
+	) {
+		return csim::footage_heard(
+			csim::FootageHearInfo {
+				.distance = distance,
+				.audible = audible,
+				.onCamera = onCamera,
+				.quality = quality,
+			}
+		);
+	};
+	using Heard = csim::FootageHeard;
+	CHECK(heard(1.0f, true, true, 1.0f) == Heard::Clear);
+	CHECK(heard(4.0f, true, true, 1.0f) == Heard::Garbled);
+	CHECK(heard(4.0f, true, false, 1.0f) == Heard::Garbled);
+	// -- too far, or behind a wall: only seen talking, if seen at all
+	CHECK(heard(8.0f, true, true, 1.0f) == Heard::Talking);
+	CHECK(heard(1.0f, false, true, 1.0f) == Heard::Talking);
+	CHECK(!heard(8.0f, true, false, 1.0f));
+	CHECK(!heard(1.0f, false, false, 1.0f));
+	// -- a broken camera hears next to nothing
+	CHECK(heard(1.0f, true, true, 0.1f) == Heard::Talking);
+}
+
 TEST_CASE("footage [cameras keep everyone in view, where they really were]") {
 	// arrange
 	entt::registry registry;
@@ -65,12 +95,13 @@ TEST_CASE("footage [cameras keep everyone in view, where they really were]") {
 	REQUIRE(!csim::cameras().empty());
 
 	// act
-	// -- the half hour up to nine in the morning, and a tick past it
-	csim::CalendarTimestamp const nine = (
-		csim::calendar_timestamp_at(0u, 9u, 0u)
+	// -- the half hour up to one in the afternoon, and a tick past it
+	csim::CalendarTimestamp const hour = (
+		csim::calendar_timestamp_at(0u, 13u, 0u)
 	);
 	u64 figures = 0u;
-	for (u64 tick = nine.tick - 60u; tick <= nine.tick + 1u; ++tick) {
+	u64 lines = 0u;
+	for (u64 tick = hour.tick - 60u; tick <= hour.tick + 1u; ++tick) {
 		csim::CalendarTimestamp const now { tick };
 		csim::schedule_run(
 			csim::ScheduleRunInfo {
@@ -108,6 +139,34 @@ TEST_CASE("footage [cameras keep everyone in view, where they really were]") {
 				CHECK((track->features & figure.sample.features)
 					== figure.sample.features);
 			}
+
+			// -- each line picked up this tick from as close as it says
+			for (csim::FootageLine const & line : csim::footage_lines(camera)) {
+				if (line.at.tick != tick) { continue; }
+				lines += 1u;
+				i32v2 const offset = line.from - data.position.position;
+				f32 const distance = std::sqrt(
+					static_cast<f32>(offset.x * offset.x + offset.y * offset.y)
+				);
+				switch (line.heard) {
+					case csim::FootageHeard::Clear:
+						CHECK(distance <= csim::skFootageClearRange);
+						break;
+					case csim::FootageHeard::Garbled:
+						CHECK(distance <= csim::skFootageGarbledRange);
+						break;
+					case csim::FootageHeard::Talking:
+						CHECK(line.track != 0u);
+						break;
+				}
+				if (line.track != 0u) {
+					csim::FootageTrack const * const speaker = (
+						csim::footage_track(camera, line.track)
+					);
+					REQUIRE(speaker != nullptr);
+					CHECK(speaker->truth == line.truth);
+				}
+			}
 		}
 	}
 
@@ -116,14 +175,16 @@ TEST_CASE("footage [cameras keep everyone in view, where they really were]") {
 	csim::FootageTotals const totals = csim::footage_totals();
 	MESSAGE(
 		"figures ", figures,
+		" lines ", lines,
 		" tracks started ", totals.tracksStarted,
 		" held ", totals.tracks,
 		" samples ", totals.samples,
 		" bytes ", totals.bytes
 	);
 	CHECK(figures > 0u);
+	CHECK(lines > 0u);
 	CHECK(totals.tracksStarted > 0u);
-	u64 const cutoff = nine.tick - 20u;
+	u64 const cutoff = hour.tick - 20u;
 	for (csim::Camera const camera : csim::cameras()) {
 		u32 number = 0u;
 		for (csim::FootageTrack const & track : csim::footage_tracks(camera)) {

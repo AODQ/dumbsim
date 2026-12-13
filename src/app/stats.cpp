@@ -1102,6 +1102,35 @@ auto impl_stats_computers(ImplStatsRecorder & record) -> void
 		static_cast<f32>(totals.bytes) / 1024.0f,
 		{ .unit = "KiB" }
 	);
+
+	// -- what the microphones picked up, and how
+	record.counter(
+		"computers", "lines heard clearly",
+		static_cast<f64>(totals.linesClear)
+	);
+	record.counter(
+		"computers", "lines heard garbled",
+		static_cast<f64>(totals.linesGarbled)
+	);
+	record.counter(
+		"computers", "lines only seen said",
+		static_cast<f64>(totals.linesTalking)
+	);
+	record.gauge("computers", "lines kept", static_cast<f32>(totals.lines));
+
+	// -- each camera's footage, to spot one that holds far too much
+	std::vector<std::pair<f32, entt::entity>> perCamera {};
+	for (csim::Camera const camera : csim::cameras()) {
+		perCamera.emplace_back(
+			static_cast<f32>(csim::footage_bytes(camera)) / 1024.0f,
+			entt::null
+		);
+	}
+	record.spread(
+		"computers", "footage per camera",
+		std::move(perCamera),
+		{ .unit = "KiB" }
+	);
 }
 
 auto csim::stats_sample(StatsSampleInfo const & sampleInfo) -> void

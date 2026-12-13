@@ -2,6 +2,7 @@
 
 #include <sim/calendar.hpp>
 #include <sim/character-activity.hpp>
+#include <sim/communication-content.hpp>
 #include <sim/computer.hpp>
 #include <sim/schedule.hpp>
 
@@ -43,6 +44,55 @@ namespace csim
 	static constexpr u32 skFootageVisualMask = (
 		skFootageFarMask | skFootageFrontMask | skFootageCloseMask
 	);
+
+	// voices, which the microphone makes out from clear speech
+	static constexpr u32 skFootageEarMask = 0b11u << 17u;
+
+	// distances in tiles within which a camera at full quality hears speech
+	//   clearly, and makes out some of it
+	static constexpr f32 skFootageClearRange = 2.0f;
+	static constexpr f32 skFootageGarbledRange = 5.0f;
+
+	// how speech came across on a camera
+	enum struct FootageHeard : u8 {
+		// every word
+		Clear,
+		// some of it, the rest missing or wrong
+		Garbled,
+		// seen talking, too far to hear: garble garble
+		Talking,
+	};
+
+	struct FootageHearInfo {
+		// in tiles
+		f32 distance;
+		// carries to the camera, with nothing solid in between
+		bool audible;
+		// the speaker is in view
+		bool onCamera;
+		// the camera's, from 0 to 1
+		f32 quality;
+	};
+
+	// returns how speech comes across on the camera, nothing if not at all
+	[[nodiscard]]
+	auto footage_heard(
+		FootageHearInfo const & hearInfo
+	) -> std::optional<FootageHeard>;
+
+	// a line of speech a camera picked up
+	struct FootageLine {
+		CalendarTimestamp at;
+		// the track of whoever said it, 0 when off camera
+		u32 track;
+		// where it was said from
+		i32v2 from;
+		FootageHeard heard;
+		// as it came across, unused when only seen talking
+		CommunicationContent content;
+		// debug truth: who really said it
+		entt::entity truth;
+	};
 
 	struct FootageSeeInfo {
 		// in tiles
@@ -113,6 +163,14 @@ namespace csim
 		u32 const number
 	) -> FootageTrack const *;
 
+	// every line the camera still holds, oldest first
+	[[nodiscard]]
+	auto footage_lines(Camera const camera) -> srat::slice<FootageLine const>;
+
+	// returns roughly how many bytes the camera's footage takes
+	[[nodiscard]]
+	auto footage_bytes(Camera const camera) -> u64;
+
 	// returns everyone the camera had in view at the moment, as they were
 	[[nodiscard]]
 	auto footage_frame(
@@ -129,7 +187,13 @@ namespace csim
 	struct FootageTotals {
 		// tracks started since the footage was cleared
 		u64 tracksStarted;
+		// lines picked up since, by how they came across
+		u64 linesClear;
+		u64 linesGarbled;
+		u64 linesTalking;
 		// held now, across every camera
+		u64 lines;
+		u64 cameras;
 		u64 tracks;
 		u64 samples;
 		// roughly, in bytes
