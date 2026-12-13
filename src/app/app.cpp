@@ -81,6 +81,7 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <fstream>
 #include <numbers>
 #include <optional>
 #include <string>
@@ -228,6 +229,11 @@ struct csim::App {
 	f64 perfTicksPerSecond;
 	// ticks run since the last perf update
 	u32 perfFrameTicks;
+	// memory the process holds now, and the most it ever held, in bytes, read
+	//   now and then, zero when it can't be told
+	u64 perfMemory = 0u;
+	u64 perfMemoryPeak = 0u;
+	u32 perfMemoryFrames = 0u;
 };
 
 // weight of the latest frame in smoothed perf numbers
@@ -302,9 +308,38 @@ auto impl_app_scenario_start(
 }
 
 // folds the time spent since the last frame into the smoothed perf numbers
+// frames between reading how much memory the process holds
+static constexpr u32 skImplAppMemoryFrames = 30u;
+
+// returns a line of /proc/self/status, such as VmRSS, in bytes, or zero where
+//   there is no such file
+static
+auto impl_app_memory_read(std::string_view const key) -> u64
+{
+	std::ifstream status { "/proc/self/status" };
+	std::string line {};
+	while (std::getline(status, line)) {
+		if (!line.starts_with(key) || line.size() <= key.size()) { continue; }
+		if (line[key.size()] != ':') { continue; }
+		// given in kilobytes
+		return std::strtoull(line.c_str() + key.size() + 1u, nullptr, 10) * 1024u;
+	}
+	return 0u;
+}
+
 static
 auto impl_app_perf_update(csim::App & app, f64 const frameSeconds) -> void
 {
+	// -- memory, now and then
+	if (app.perfMemoryFrames == 0u) {
+		app.perfMemory = impl_app_memory_read("VmRSS");
+		app.perfMemoryPeak = std::max(
+			impl_app_memory_read("VmHWM"),
+			app.perfMemory
+		);
+	}
+	app.perfMemoryFrames = (app.perfMemoryFrames + 1u) % skImplAppMemoryFrames;
+
 	// -- per system
 	u32 const count = csim::schedule_system_count(app.schedule);
 	for (u32 index = 0u; index < count; ++index) {
@@ -3384,6 +3419,27 @@ auto impl_app_panel_perf(csim::App const & app) -> void
 		app.registry.view<csim::CharacterComponentPosition const>().size()
 	);
 	ImGui::Text("characters %zu", characterCount);
+
+	// -- memory
+	f64 const megabyte = 1024.0 * 1024.0;
+	if (app.perfMemory == 0u) {
+		ImGui::TextDisabled("memory unknown on this system");
+	} else {
+		ImGui::Text(
+			"memory %.1f MB, at most %.1f MB",
+			static_cast<f64>(app.perfMemory) / megabyte,
+			static_cast<f64>(app.perfMemoryPeak) / megabyte
+		);
+		if (characterCount > 0u) {
+			ImGui::SameLine();
+			ImGui::TextDisabled(
+				"(%.1f KB a character)",
+				static_cast<f64>(app.perfMemory)
+					/ static_cast<f64>(characterCount)
+					/ 1024.0
+			);
+		}
+	}
 
 	// -- one row per system
 	if (ImGui::BeginTable("perf", 3, skImplAppTableFlags)) {
