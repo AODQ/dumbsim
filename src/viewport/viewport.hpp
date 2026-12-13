@@ -99,6 +99,8 @@ namespace csim
 		// nothing to look through
 		None,
 		Person,
+		// a camera fixed high on a wall, looking the way it faces, tilted down
+		Camera,
 	};
 
 	// what the first person view looks through, set again every frame. a
@@ -113,6 +115,12 @@ namespace csim
 		i32 level { 0 };
 		// the actor drawn as this person, which is left out of their view
 		std::optional<u32> actor {};
+		// for a camera: how high above the floor it hangs in meters, how far
+		//   it tilts down in radians, and its vertical field of view in
+		//   degrees
+		f32 height { 0.0f };
+		f32 tilt { 0.0f };
+		std::optional<f32> fov {};
 	};
 
 	// needs a current opengl 3.3 core context, null if the loader fails

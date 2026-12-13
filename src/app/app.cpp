@@ -785,7 +785,12 @@ auto impl_app_scenario_build(csim::App & app) -> void
 auto csim::app_create() -> App *
 {
 	App * const app = new App {};
-	impl_app_scenario_start(*app, ScenarioKind::Plaza);
+	// a still through a cctv camera needs a town with cameras in it
+	bool const cctv = std::getenv("CSIM_VIEWPORT_CCTV") != nullptr;
+	impl_app_scenario_start(
+		*app,
+		cctv ? ScenarioKind::SmallTown : ScenarioKind::Plaza
+	);
 	app->serial = (
 		executor_create(
 			ExecutorCreateInfo { .workerCount = 1u, .minChunkSize = 16u }
@@ -3391,6 +3396,15 @@ auto impl_app_cctv_line_text(
 	}
 	return { "garble garble", IM_COL32(140, 140, 140, 255) };
 }
+
+// how far the first person view through a camera tilts down, in radians,
+//   and how tall its view is, in degrees
+static constexpr f32 skImplAppCctvTilt = 0.45f;
+static constexpr f32 skImplAppCctvFov = 60.0f;
+
+// marks the ids of figures drawn from footage, so they are never taken for
+//   anyone's entity
+static constexpr u32 skImplAppCctvActorBit = 0x80000000u;
 
 // how long a line shows over whoever said it, in ticks
 static constexpr u64 skImplAppCctvLineTicks = 3u;
@@ -9413,11 +9427,40 @@ auto impl_app_panel_play(csim::App & app) -> void
 				app.cameraLock = *walkers.begin();
 			}
 		}
+		// -- through the numbered cctv camera, at lunch when shops are busy
+		char const * const cctvIndex = std::getenv("CSIM_VIEWPORT_CCTV");
+		srat::slice<csim::Camera const> const cameras = csim::cameras();
+		if (cctvIndex != nullptr && !app.computers.camera && !cameras.empty()) {
+			u64 const lunch = csim::calendar_timestamp_at(0u, 12u, 30u).tick;
+			if (app.timestamp.tick < lunch) {
+				impl_app_step(
+					app,
+					static_cast<u32>(lunch - app.timestamp.tick)
+				);
+			}
+			// a number, or busy for the one with the most people in view
+			usize index = std::strtoul(cctvIndex, nullptr, 10) % cameras.size();
+			if (std::string_view { cctvIndex } == "busy") {
+				usize most = 0u;
+				u64 const now = impl_app_cctv_now(app);
+				for (usize each = 0u; each < cameras.size(); ++each) {
+					usize const count = (
+						csim::footage_frame(cameras[each], { now }).size()
+					);
+					if (count > most) {
+						most = count;
+						index = each;
+					}
+				}
+			}
+			impl_app_cctv_open(app, cameras[index]);
+		}
 		app.viewportDumpFrames += 1u;
 		if (app.viewportDumpFrames == 60u) {
 			csim::viewport_capture_request(
 				*app.viewport, dumpPath,
 				std::getenv("CSIM_VIEWPORT_FIRST") != nullptr
+					|| cctvIndex != nullptr
 			);
 		}
 		if (csim::viewport_capture_done(*app.viewport)) { std::exit(0); }
@@ -9523,9 +9566,103 @@ auto impl_app_panel_play(csim::App & app) -> void
 	csim::viewport_selected_set(*app.viewport, selectedFeet);
 	csim::viewport_panel_isometric(*app.viewport);
 
-	// -- the first person view looks through whoever the camera is locked to
+	// -- the first person view looks through the cctv camera open, or else
+	//   whoever the camera is locked to
 	csim::ViewportView view;
-	if (app.cameraLock && app.registry.valid(*app.cameraLock)) {
+	std::optional<csim::Camera> const cctv = impl_app_cctv_locked(app);
+	std::vector<csim::ViewportActor> recorded {};
+	std::vector<csim::ViewportLabel> recordedLabels {};
+	if (cctv) {
+		csim::CameraData const & data = csim::camera_data(*cctv);
+		csim::Zone const zone = data.position.zone;
+		f32 const level = (
+			static_cast<f32>(csim::zone_level(zone)) * csim::skPlayLevelHeight
+		);
+		auto const ground = [&](i32v2 const position) {
+			i32v2 const world = csim::zone_local_to_world(zone, position);
+			return f32v3 {
+				(static_cast<f32>(world.x) + 0.5f) * tile,
+				level,
+				(static_cast<f32>(world.y) + 0.5f) * tile,
+			};
+		};
+		view = csim::ViewportView {
+			.kind = csim::ViewportViewKind::Camera,
+			.position = ground(data.position.position),
+			.facing = data.facing,
+			.level = csim::zone_level(zone),
+			.actor = std::nullopt,
+			.height = std::min(2.3f, csim::skPlayLevelHeight - 0.25f),
+			.tilt = skImplAppCctvTilt,
+			.fov = skImplAppCctvFov,
+		};
+
+		// -- what it recorded, in the place of everyone as they are
+		for (
+			csim::FootageFrameFigure const & figure
+			: csim::footage_frame(*cctv, { app.computers.at })
+		) {
+			ColorRgba8 const color = (
+				impl_app_cctv_figure_color(figure.sample.features)
+			);
+			recorded.emplace_back(
+				csim::ViewportActor {
+					.position = ground(figure.sample.position),
+					.facing = {
+						static_cast<f32>(figure.sample.facingX),
+						static_cast<f32>(figure.sample.facingY),
+					},
+					.color = {
+						static_cast<f32>(color.r) / 255.0f,
+						static_cast<f32>(color.g) / 255.0f,
+						static_cast<f32>(color.b) / 255.0f,
+					},
+					.id = skImplAppCctvActorBit | figure.track,
+				}
+			);
+			recordedLabels.emplace_back(
+				csim::ViewportLabel {
+					.position = ground(figure.sample.position),
+					.lift = 2.0f,
+					.text = std::format("#{}", figure.track),
+					.radius = 0.0f,
+					.alpha = (
+						app.computers.highlight == figure.track ? 1.0f : 0.6f
+					),
+					.tint = static_cast<u8>(
+						app.computers.highlight == figure.track ? 2u : 0u
+					),
+				}
+			);
+		}
+
+		// -- and what was just said, over where it was said from
+		u64 const at = app.computers.at;
+		for (csim::FootageLine const & line : csim::footage_lines(*cctv)) {
+			bool const recent = (
+				line.at.tick <= at
+				&& line.at.tick + skImplAppCctvLineTicks > at
+			);
+			if (!recent) { continue; }
+			recordedLabels.emplace_back(
+				csim::ViewportLabel {
+					.position = ground(line.from),
+					.lift = 2.4f,
+					.text = impl_app_cctv_line_text(line).first,
+					.radius = 0.0f,
+					.alpha = 1.0f,
+				}
+			);
+		}
+		csim::viewport_actors_set(
+			*app.viewport, { recorded.data(), recorded.size() }
+		);
+		csim::viewport_bodies_set(*app.viewport, {});
+		csim::viewport_labels_first_set(
+			*app.viewport, { recordedLabels.data(), recordedLabels.size() }
+		);
+	}
+	else if (app.cameraLock && app.registry.valid(*app.cameraLock)) {
 		csim::ViewportActor const actor = csim::play_actor_compose(
 			app.registry, *app.cameraLock, app.tickFraction
 		);

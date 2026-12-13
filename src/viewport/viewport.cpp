@@ -3153,6 +3153,9 @@ auto impl_viewport_pass_first(
 ) -> ImplViewportPass
 {
 	csim::ViewportView const & view = viewport.view;
+	bool const fixed = view.kind == csim::ViewportViewKind::Camera;
+	// a camera is only ever looked through, never from behind
+	bool const third = viewport.thirdPerson && !fixed;
 
 	// -- where the head points
 	f32v2 const facing = view.facing;
@@ -3163,7 +3166,7 @@ auto impl_viewport_pass_first(
 		f32 const full = 2.0f * std::numbers::pi_v<f32>;
 		f32 const rate = ImGui::GetIO().DeltaTime * skImplViewportTurnRate;
 		f32 const fraction = (
-			viewport.hasFaceYaw ? 1.0f - std::exp(-rate) : 1.0f
+			viewport.hasFaceYaw && !fixed ? 1.0f - std::exp(-rate) : 1.0f
 		);
 		viewport.faceYaw += std::remainder(target - viewport.faceYaw, full) * (
 			fraction
@@ -3171,20 +3174,19 @@ auto impl_viewport_pass_first(
 		viewport.hasFaceYaw = true;
 	}
 	f32 const yaw = viewport.faceYaw + viewport.lookYaw;
-	f32 const pitch = viewport.lookPitch;
+	f32 const pitch = viewport.lookPitch - (fixed ? view.tilt : 0.0f);
 	f32v3 const look = {
 		std::sin(yaw) * std::cos(pitch),
 		std::sin(pitch),
 		std::cos(yaw) * std::cos(pitch),
 	};
-	f32v3 const head = (
-		view.position + f32v3 { 0.0f, skImplViewportEyeHeight, 0.0f }
-	);
+	f32 const height = fixed ? view.height : skImplViewportEyeHeight;
+	f32v3 const head = view.position + f32v3 { 0.0f, height, 0.0f };
 
 	// -- eyes, or behind and above
 	f32v3 eye = head;
 	f32v3 forward = look;
-	if (viewport.thirdPerson) {
+	if (third) {
 		f32v3 const back = { std::sin(yaw), 0.0f, std::cos(yaw) };
 		eye = {
 			head.x - back.x * viewport.thirdDistance,
@@ -3195,7 +3197,9 @@ auto impl_viewport_pass_first(
 	}
 	f32v3 const up { 0.0f, 1.0f, 0.0f };
 	f32v3 const right = f32v3_normalize(f32v3_cross(forward, up));
-	f32 const fovY = viewport.fov * (std::numbers::pi_v<f32> / 180.0f);
+	f32 const fovY = (
+		view.fov.value_or(viewport.fov) * (std::numbers::pi_v<f32> / 180.0f)
+	);
 	f32m44 const proj = impl_viewport_perspective(
 		fovY, aspect, skImplViewportNear, skImplViewportClipFar,
 		viewport.reverseZ
@@ -3225,11 +3229,11 @@ auto impl_viewport_pass_first(
 		.dim = 1.0f,
 		.silhouette = false,
 		.hover = false,
-		.hasSelf = !viewport.thirdPerson,
+		.hasSelf = !third && !fixed,
 		.selfActor = view.actor,
 		.selfAt = { view.position.x, view.position.z },
 	};
-	if (viewport.thirdPerson) {
+	if (third) {
 		f32 const above = static_cast<f32>(view.level + 1);
 		pass.cutY = above * viewport.levelHeight - skImplViewportSlabCut;
 		pass.floorY = static_cast<f32>(view.level) * viewport.levelHeight;
@@ -3363,8 +3367,8 @@ auto csim::viewport_panel_firstperson(Viewport & viewport) -> void
 		return;
 	}
 
-	// -- only a person can be looked through, for now
-	if (viewport.view.kind != ViewportViewKind::Person) {
+	// -- only a person or a camera can be looked through, for now
+	if (viewport.view.kind == ViewportViewKind::None) {
 		ImGui::SetCursorPos(ImVec2(8.0f, 8.0f));
 		ImGui::TextUnformatted("no compatible view");
 		ImGui::End();
