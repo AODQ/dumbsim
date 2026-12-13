@@ -1198,6 +1198,9 @@ auto impl_app_speech_line_text(
 		|| content.kind == csim::CommunicationKind::Account
 	);
 	if (question) { return csim::render_memory_question_text(content); }
+	if (content.kind == csim::CommunicationKind::Police) {
+		return csim::police_talk_text(content);
+	}
 	return impl_app_speech_plain_text(content);
 }
 
@@ -5563,6 +5566,12 @@ auto impl_app_action_summary(
 		agenda ? agenda->agendaAtTimestamp(app.timestamp) : std::nullopt
 	);
 	text = current ? impl_app_agenda_text(*current) : "nothing planned";
+
+	// -- an officer says what it is doing right now, over its errand
+	std::optional<std::string> const doing = (
+		csim::character_officer_doing_text(registry, character, app.timestamp)
+	);
+	if (doing) { return *doing; }
 	if (csim::character_following(registry, character)) {
 		text += ", following someone";
 	}
@@ -5595,7 +5604,12 @@ auto impl_app_character_action(
 			names[static_cast<u32>(activity->kind)], until.hour, until.minute
 		);
 	}
-	if (csim::character_following(registry, character)) {
+	std::optional<std::string> const doing = (
+		csim::character_officer_doing_text(registry, character, app.timestamp)
+	);
+	if (doing) {
+		ImGui::Text("doing: %s", doing->c_str());
+	} else if (csim::character_following(registry, character)) {
 		ImGui::TextUnformatted("following someone");
 	}
 

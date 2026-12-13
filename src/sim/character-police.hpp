@@ -11,6 +11,7 @@
 #include <entt/entity/registry.hpp>
 
 #include <optional>
+#include <string>
 #include <vector>
 
 // -----------------------------------------------------------------------------
@@ -40,6 +41,15 @@ namespace csim
 
 namespace csim
 {
+	// what an officer is doing right now, for showing
+	enum struct OfficerDoing : u8 {
+		Nothing,
+		Knocking,
+		Talking,
+		Approaching,
+		LookingAround,
+	};
+
 	// someone on the force; what it decides to do is police logic's
 	struct CharacterComponentOfficer {
 		u32 pair;
@@ -49,7 +59,28 @@ namespace csim
 		std::optional<WorldSite> headed {};
 		// turning to see all about it until then
 		CalendarTimestamp lookingAround {};
+		// what it is doing right now, with whom or where, until when
+		OfficerDoing doing { OfficerDoing::Nothing };
+		entt::entity with { entt::null };
+		std::optional<WorldSite> doingAt {};
+		CalendarTimestamp doingUntil {};
+		// whoever is coming to the door it knocked at, until when it waits
+		//   for them, when it last knocked, where, and how many times there
+		std::vector<entt::entity> answering {};
+		CalendarTimestamp answeringUntil {};
+		CalendarTimestamp knockedAt {};
+		std::optional<WorldSite> knockedSite {};
+		u32 knocks { 0u };
 	};
+
+	// returns what the officer is doing right now, such as "knocking at 12
+	//   elm street", if anything in particular
+	[[nodiscard]]
+	auto character_officer_doing_text(
+		entt::registry const & registry,
+		entt::entity const officer,
+		CalendarTimestamp const now
+	) -> std::optional<std::string>;
 
 	// returns true if the officer's shift is on now
 	[[nodiscard]]

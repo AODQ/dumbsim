@@ -612,3 +612,33 @@ TEST_CASE("city hall [admins answer the records line in office hours]") {
 	}
 	CHECK(csim::city_hall_answers_take(77u).empty());
 }
+
+TEST_CASE("police [what officers and witnesses say out loud]") {
+	auto const line = [](csim::CommunicationPoliceKind const kind) {
+		csim::CommunicationContent content {
+			.kind = csim::CommunicationKind::Police,
+			.plan = {},
+		};
+		content.police.kind = kind;
+		return content;
+	};
+	using Kind = csim::CommunicationPoliceKind;
+	CHECK(csim::police_talk_text(line(Kind::Knock)) == "*knock knock* police!");
+
+	// -- the time asked about
+	csim::CommunicationContent asked = line(Kind::AskSeen);
+	asked.report.timestamp = csim::calendar_timestamp_at(0u, 14u, 30u);
+	CHECK(
+		csim::police_talk_text(asked) == "did you see anything around 14:30?"
+	);
+
+	// -- a description in words, the most telling traits first
+	csim::CommunicationContent saw = line(Kind::Saw);
+	saw.police.looks.set(csim::CharacterTrait::HairColor, 4u);
+	saw.police.looks.set(csim::CharacterTrait::Height, 4u);
+	saw.police.looks.set(csim::CharacterTrait::Top, 6u);
+	CHECK(
+		csim::police_talk_text(saw)
+		== "someone tall, with red hair and a blue top"
+	);
+}

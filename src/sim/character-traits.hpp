@@ -5,6 +5,7 @@
 
 #include <srat/core-types.hpp>
 
+#include <string>
 #include <string_view>
 
 // -----------------------------------------------------------------------------
@@ -32,6 +33,14 @@ namespace csim
 		CharacterTrait const trait,
 		u32 const value
 	) -> std::string_view;
+
+	// returns the value as said of someone, such as "red hair" or "a blue
+	//   top"
+	[[nodiscard]]
+	auto character_trait_phrase(
+		CharacterTrait const trait,
+		u32 const value
+	) -> std::string;
 
 	// returns how many values the trait has
 	[[nodiscard]]

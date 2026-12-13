@@ -324,6 +324,7 @@ auto csim::character_communication_react(
 		case CommunicationKind::Radio:
 		case CommunicationKind::RecordsRequest:
 		case CommunicationKind::RecordsAnswer:
+		case CommunicationKind::Police:
 		case CommunicationKind::Greet:
 		case CommunicationKind::Gossip:
 		case CommunicationKind::Opinion:

@@ -445,6 +445,45 @@ auto csim::character_officer_on_shift(
 	return character_on_shift(registry, officer, now);
 }
 
+auto csim::character_officer_doing_text(
+	entt::registry const & registry,
+	entt::entity const officer,
+	CalendarTimestamp const now
+) -> std::optional<std::string>
+{
+	auto const * const state = (
+		registry.try_get<CharacterComponentOfficer>(officer)
+	);
+	if (!state || now >= state->doingUntil) { return std::nullopt; }
+	auto const name = [&]() -> std::string {
+		bool const known = (
+			registry.valid(state->with)
+			&& registry.all_of<CharacterComponentName>(state->with)
+		);
+		if (!known) { return "someone"; }
+		return character_name_text(
+			registry.get<CharacterComponentName>(state->with).value
+		);
+	};
+	switch (state->doing) {
+		case OfficerDoing::Nothing: return std::nullopt;
+		case OfficerDoing::Knocking: {
+			bool const there = state->doingAt && world_site_valid(*state->doingAt);
+			if (!there) { return "knocking"; }
+			return std::format(
+				"knocking at {}",
+				world_site_name(*state->doingAt)
+			);
+		}
+		case OfficerDoing::Talking:
+			return std::format("talking to {}", name());
+		case OfficerDoing::Approaching:
+			return std::format("walking up to {}", name());
+		case OfficerDoing::LookingAround: return "looking around";
+	}
+	return std::nullopt;
+}
+
 // -----------------------------------------------------------------------------
 // -- custody
 // -----------------------------------------------------------------------------

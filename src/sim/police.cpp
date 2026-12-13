@@ -11,6 +11,7 @@
 #include <sim/character-police.hpp>
 #include <sim/character-question.hpp>
 #include <sim/character-routine.hpp>
+#include <sim/character-traits.hpp>
 #include <sim/character-watch.hpp>
 #include <sim/city-hall.hpp>
 #include <sim/character.hpp>
@@ -19,6 +20,7 @@
 #include <sim/crime-investigation.hpp>
 #include <sim/household.hpp>
 #include <sim/house.hpp>
+#include <sim/speech.hpp>
 
 #include <algorithm>
 #include <format>
@@ -32,6 +34,38 @@ namespace api = csim::api;
 
 // how far officers can talk to anyone they see
 static constexpr i32 skImplPoliceTalkRange = 8;
+
+// ticks between the lines of a talk, how long each takes to say, and how far
+//   off it is heard
+static constexpr u64 skImplPoliceLineGap = 1u;
+static constexpr csim::CalendarDuration skImplPoliceLineLength { 2u };
+static constexpr u32 skImplPoliceLineRange = 8u;
+
+// how long an officer is shown doing something after it last did it
+static constexpr csim::CalendarDuration skImplPoliceDoing = (
+	csim::calendar_minutes(2u)
+);
+
+// how often an officer knocks while nobody comes, and how long it waits for
+//   whoever does
+static constexpr csim::CalendarDuration skImplPoliceKnockEvery = (
+	csim::calendar_minutes(1u)
+);
+static constexpr csim::CalendarDuration skImplPoliceAnswering = (
+	csim::calendar_minutes(5u)
+);
+
+// how long before it stops waiting it talks to whoever came, without the rest
+static constexpr csim::CalendarDuration skImplPoliceAnsweringRest = (
+	csim::calendar_minutes(2u)
+);
+
+// how far from the officer whoever comes to the door can be, anywhere on the
+//   doorstep
+static constexpr i32 skImplPoliceDoorRange = 12;
+
+// knocks it takes to wake someone asleep, when nobody else is up
+static constexpr u32 skImplPoliceKnocksWake = 3u;
 
 // how long an officer turns about, to see all around it
 static constexpr csim::CalendarDuration skImplPoliceLookAround = (
@@ -54,8 +88,23 @@ static constexpr csim::CalendarDuration skImplPoliceTravelMost = (
 	csim::calendar_hours(2u)
 );
 
+// a line said out loud by an officer, or by whoever it talks to, waiting its
+//   turn so a talk is said a line at a time
+struct ImplPoliceLine {
+	// whose talk it is part of
+	entt::entity officer;
+	entt::entity speaker;
+	entt::entity addressee;
+	csim::CommunicationContent content;
+	u64 due;
+};
+
 struct ImplPoliceState {
 	std::optional<csim::PoliceStationCreateInfo> station {};
+	// lines not said yet, and the next tick each officer's talk is free to
+	//   go on
+	std::vector<ImplPoliceLine> lines {};
+	std::unordered_map<entt::entity, u64> talkFree {};
 	std::vector<csim::PolicePair> pairs {};
 	std::vector<csim::PoliceCustody> custody {};
 	// how many of the tip line's messages were read
@@ -168,6 +217,138 @@ static constexpr u8 skImplPoliceLooksLoitering = 35u;
 static constexpr u8 skImplPoliceNameGuess = 15u;
 static constexpr u8 skImplPoliceNameFace = 40u;
 static constexpr u8 skImplPoliceNameMost = 95u;
+
+// traits said of someone, the most telling first, and how many at most
+static constexpr srat::array<csim::CharacterTrait, 10> skImplPoliceTold {{
+	csim::CharacterTrait::Height,
+	csim::CharacterTrait::HairColor,
+	csim::CharacterTrait::Top,
+	csim::CharacterTrait::Hat,
+	csim::CharacterTrait::Beard,
+	csim::CharacterTrait::Glasses,
+	csim::CharacterTrait::Scar,
+	csim::CharacterTrait::Age,
+	csim::CharacterTrait::Weight,
+	csim::CharacterTrait::Bottom,
+}};
+static constexpr usize skImplPoliceToldMost = 3u;
+
+// returns the phrases joined as said, such as "a, b and c"
+static
+auto impl_police_joined(std::vector<std::string> const & said) -> std::string
+{
+	std::string text {};
+	for (usize index = 0u; index < said.size(); ++index) {
+		if (index > 0u) { text += index + 1u == said.size() ? " and " : ", "; }
+		text += said[index];
+	}
+	return text;
+}
+
+// returns looks as said, such as "someone tall, with red hair and a blue
+//   top": what they are like first, then what they have
+static
+auto impl_police_looks_text(csim::CharacterTraits const & looks) -> std::string
+{
+	std::vector<std::string> like {};
+	std::vector<std::string> with {};
+	for (csim::CharacterTrait const trait : skImplPoliceTold) {
+		if (like.size() + with.size() >= skImplPoliceToldMost) { break; }
+		u32 const value = looks.get(trait);
+		if (value == 0u) { continue; }
+		std::string const phrase = csim::character_trait_phrase(trait, value);
+		// -- nobody says what someone doesn't have, such as no hat
+		if (phrase.starts_with("no ")) { continue; }
+		bool const describes = (
+			trait == csim::CharacterTrait::Height
+			|| trait == csim::CharacterTrait::Weight
+			|| trait == csim::CharacterTrait::Age
+		);
+		if (describes) {
+			like.emplace_back(phrase);
+		} else {
+			with.emplace_back(phrase);
+		}
+	}
+	std::string text = "someone";
+	if (!like.empty()) { text += " " + impl_police_joined(like); }
+	if (!with.empty()) {
+		text += like.empty() ? " with " : ", with ";
+		text += impl_police_joined(with);
+	}
+	return text;
+}
+
+auto csim::police_talk_text(CommunicationContent const & content) -> std::string
+{
+	CommunicationPolice const & police = content.police;
+	CalendarDate const date = calendar_date(content.report.timestamp);
+	std::string const when = std::format("{:02}:{:02}", date.hour, date.minute);
+	bool const named = (
+		content.report.actorCount > 0u
+		&& content.report.actors[0].kind == MemoryReportActorKind::Named
+	);
+	std::string const name = (
+		named ? character_name_text(content.report.actors[0].name)
+		: std::string {}
+	);
+	std::string const others = (
+		police.others == 0u ? std::string {}
+		: std::format(" and {} more", police.others)
+	);
+	using Kind = CommunicationPoliceKind;
+	switch (police.kind) {
+		case Kind::Knock: return "*knock knock* police!";
+		case Kind::AskId: return "police. can i see some id?";
+		case Kind::ShowId: return "here you go";
+		case Kind::RefuseId: return "i'd rather not";
+		case Kind::AskSeen:
+			return std::format("did you see anything around {}?", when);
+		case Kind::Saw:
+			return named
+				? std::format(
+					"{}, i think it was {}",
+					impl_police_looks_text(police.looks),
+					name
+				)
+				: impl_police_looks_text(police.looks);
+		case Kind::SawNothing: return "no, nothing";
+		case Kind::AskWhere:
+			return named
+				? std::format("where was {} around {}?", name, when)
+				: std::format("where were you around {}?", when);
+		case Kind::Where:
+			return content.report.site
+				? std::format("at {}", world_site_name(*content.report.site))
+				: std::string { "somewhere" };
+		case Kind::DontKnow: return "i don't know";
+		case Kind::WontSay: return "that's none of your business";
+		case Kind::AskDescribe:
+			return std::format("what does {} look like?", name);
+		case Kind::Describe: return impl_police_looks_text(police.looks);
+		case Kind::AskRelatives:
+			return std::format("who is {} close to?", name);
+		case Kind::Relatives: return std::format("{}{}", name, others);
+		case Kind::AskWhoLike:
+			return std::format(
+				"know anyone like this: {}?",
+				impl_police_looks_text(police.looks)
+			);
+		case Kind::Named: return std::format("maybe {}{}", name, others);
+		case Kind::AskSeenLike:
+			return std::format(
+				"see anyone like this around {}: {}?",
+				when,
+				impl_police_looks_text(police.looks)
+			);
+		case Kind::Live:
+		case Kind::Past:
+		case Kind::Accusation:
+		case Kind::Radio:
+			break;
+	}
+	return "police";
+}
 
 auto csim::police_notice_description(
 	CrimeNotice const & notice
@@ -856,19 +1037,19 @@ namespace
 
 		auto knock() -> std::vector<api::Seen> override;
 
-		auto askId(api::Seen const & who) -> api::IdAnswer override;
+		auto implAskId(api::Seen const & who) -> api::IdAnswer;
 
-		auto askWhatSeen(
+		auto implAskWhatSeen(
 			api::Seen const & who,
 			api::Place const place,
 			csim::CalendarTimestamp const at
-		) -> api::SightingAnswer override;
+		) -> api::SightingAnswer;
 
-		auto askWhereabouts(
+		auto implAskWhereabouts(
 			api::Seen const & who,
 			std::optional<csim::CharacterName> const about,
 			csim::CalendarTimestamp const at
-		) -> api::WhereaboutsAnswer override;
+		) -> api::WhereaboutsAnswer;
 
 		auto goTo(api::Place const place) -> void override
 		{
@@ -899,6 +1080,7 @@ namespace
 			follow.lastSeen = implInfo.timestamp;
 			follow.lastPosition = impl_police_position(registry, other);
 			follow.shirks = true;
+			implDoing(csim::OfficerDoing::Approaching, other);
 		}
 
 		auto lookAround() -> void override
@@ -906,6 +1088,7 @@ namespace
 			implHeaded()->lookingAround = (
 				implInfo.timestamp + skImplPoliceLookAround
 			);
+			implDoing(csim::OfficerDoing::LookingAround, entt::null);
 		}
 
 		auto goToStation() -> void override
@@ -927,27 +1110,27 @@ namespace
 			);
 		}
 
-		auto askDescribe(
+		auto implAskDescribe(
 			api::Seen const & who,
 			csim::CharacterName const about
-		) -> api::DescribeAnswer override;
+		) -> api::DescribeAnswer;
 
-		auto askRelatives(
+		auto implAskRelatives(
 			api::Seen const & who,
 			csim::CharacterName const about
-		) -> api::RelativesAnswer override;
+		) -> api::RelativesAnswer;
 
-		auto askWhoLooksLike(
+		auto implAskWhoLooksLike(
 			api::Seen const & who,
 			csim::CharacterTraits const & looks
-		) -> api::LooksLikeAnswer override;
+		) -> api::LooksLikeAnswer;
 
-		auto askSawSomeoneLike(
+		auto implAskSawSomeoneLike(
 			api::Seen const & who,
 			csim::CharacterTraits const & looks,
 			api::Place const place,
 			csim::CalendarTimestamp const at
-		) -> api::SeenLikeAnswer override;
+		) -> api::SeenLikeAnswer;
 
 		auto recordsAsk(api::RecordsQuery const & query) -> u32 override
 		{
@@ -991,7 +1174,57 @@ namespace
 
 		auto radio(u32 const caseId, std::string text) -> void override;
 
+		auto askId(api::Seen const & who) -> api::IdAnswer override;
+
+		auto askWhatSeen(
+			api::Seen const & who,
+			api::Place const place,
+			csim::CalendarTimestamp const at
+		) -> api::SightingAnswer override;
+
+		auto askWhereabouts(
+			api::Seen const & who,
+			std::optional<csim::CharacterName> const about,
+			csim::CalendarTimestamp const at
+		) -> api::WhereaboutsAnswer override;
+
+		auto askDescribe(
+			api::Seen const & who,
+			csim::CharacterName const about
+		) -> api::DescribeAnswer override;
+
+		auto askRelatives(
+			api::Seen const & who,
+			csim::CharacterName const about
+		) -> api::RelativesAnswer override;
+
+		auto askWhoLooksLike(
+			api::Seen const & who,
+			csim::CharacterTraits const & looks
+		) -> api::LooksLikeAnswer override;
+
+		auto askSawSomeoneLike(
+			api::Seen const & who,
+			csim::CharacterTraits const & looks,
+			api::Place const place,
+			csim::CalendarTimestamp const at
+		) -> api::SeenLikeAnswer override;
+
 	private:
+		// says a line of a talk out loud, in its turn
+		auto implSay(
+			entt::entity const speaker,
+			entt::entity const addressee,
+			csim::CommunicationContent const & content
+		) -> void;
+
+		// shows what it is doing, with whom or where
+		auto implDoing(
+			csim::OfficerDoing const doing,
+			entt::entity const with,
+			std::optional<csim::WorldSite> const at = std::nullopt
+		) -> void;
+
 		// returns who stands in the slot, if they can still be talked to
 		auto implWho(api::Seen const & who) const -> entt::entity;
 
@@ -1160,11 +1393,69 @@ auto ImplPoliceOfficer::knock() -> std::vector<api::Seen>
 	if (csim::world_site_kind(site) != csim::WorldSiteKind::Home) {
 		return answered;
 	}
+	csim::House const * const house = csim::house_of_site(site);
+	if (!house) { return answered; }
 	(void)seen();
+	entt::registry & registry = implInfo.registry;
+	csim::CalendarTimestamp const now = implInfo.timestamp;
+	csim::CharacterComponentOfficer & state = *implHeaded();
+	csim::ZonePosition const at = impl_police_position(registry, implOfficer);
 
-	// -- whoever is in comes to the door, woken if asleep
-	entt::registry const & registry = implInfo.registry;
+	// -- whoever is coming to the door, once they are there
+	auto const there = [&](entt::entity const other) {
+		std::optional<i32> const distance = impl_police_distance(
+			at,
+			impl_police_position(registry, other)
+		);
+		return distance && *distance <= skImplPoliceDoorRange;
+	};
+	auto const answer = [&](entt::entity const other) {
+		csim::CharacterTraits const looks = (
+			registry.get<csim::CharacterComponentAppearance>(other).value.traits
+		);
+		answered.emplace_back(implSlot(other, looks, true, true));
+	};
+	std::erase_if(
+		state.answering,
+		[&](entt::entity const other) {
+			return (
+				!registry.valid(other) || impl_police_jailed(registry, other)
+			);
+		}
+	);
+	if (!state.answering.empty() && now < state.answeringUntil) {
+		// -- everyone coming, once they all are there, or whoever is by the
+		//   time it gives up waiting on the rest
+		bool const all = std::ranges::all_of(state.answering, there);
+		bool const late = now + skImplPoliceAnsweringRest >= state.answeringUntil;
+		if (!all && !late) { return answered; }
+
+		// -- anyone still not down by then calls out from where it is
+		for (entt::entity const other : state.answering) { answer(other); }
+		state.answering.clear();
+		return answered;
+	}
+	state.answering.clear();
+
+	// -- a knock now and then, while nobody comes
+	if (now < state.knockedAt + skImplPoliceKnockEvery) { return answered; }
+	if (state.knockedSite != site) { state.knocks = 0u; }
+	state.knockedAt = now;
+	state.knockedSite = site;
+	state.knocks += 1u;
+	implDoing(csim::OfficerDoing::Knocking, entt::null, site);
+	csim::CommunicationContent knocking {
+		.kind = csim::CommunicationKind::Police,
+		.plan = {},
+	};
+	knocking.police.kind = csim::CommunicationPoliceKind::Knock;
+	implSay(implOfficer, entt::null, knocking);
+
+	// -- whoever is in and awake comes to the door, or after a while, someone
+	//   woken by the knocking, who answers from wherever it is
 	auto const view = registry.view<csim::CharacterComponentPosition const>();
+	std::vector<entt::entity> awake {};
+	entt::entity sleeper = entt::null;
 	for (auto const [other, position] : view.each()) {
 		bool const in = (
 			other != implOfficer
@@ -1172,10 +1463,39 @@ auto ImplPoliceOfficer::knock() -> std::vector<api::Seen>
 			&& csim::world_site_contains(site, position.value)
 		);
 		if (!in) { continue; }
-		csim::CharacterTraits const looks = (
-			registry.get<csim::CharacterComponentAppearance>(other).value.traits
+		if (csim::crime_awake(registry, other)) {
+			awake.emplace_back(other);
+		} else if (sleeper == entt::null) {
+			sleeper = other;
+		}
+	}
+	if (awake.empty()) {
+		if (sleeper != entt::null && state.knocks >= skImplPoliceKnocksWake) {
+			answer(sleeper);
+		}
+		return answered;
+	}
+	state.answering = awake;
+	state.answeringUntil = now + skImplPoliceAnswering;
+	for (entt::entity const other : awake) {
+		if (there(other)) {
+			answer(other);
+			continue;
+		}
+		auto & agenda = registry.get<csim::CharacterComponentAgenda>(other);
+		agenda.clear(now, state.answeringUntil);
+		bool const coming = agenda.add(
+			csim::CharacterAgendaEntry {
+				.purpose = csim::CharacterAgendaPurpose::Meet,
+				.region = house->doorstep,
+				.start = now,
+				.end = state.answeringUntil,
+			}
 		);
-		answered.emplace_back(implSlot(other, looks, true, true));
+
+		// -- or calls out from wherever it is, kept by something it can't
+		//   leave
+		if (!coming) { answer(other); }
 	}
 	return answered;
 }
@@ -1200,7 +1520,7 @@ auto ImplPoliceOfficer::implWho(api::Seen const & who) const -> entt::entity
 	return near || who.inside ? other : entt::null;
 }
 
-auto ImplPoliceOfficer::askId(api::Seen const & who) -> api::IdAnswer
+auto ImplPoliceOfficer::implAskId(api::Seen const & who) -> api::IdAnswer
 {
 	entt::registry const & registry = implInfo.registry;
 	entt::entity const other = implWho(who);
@@ -1279,7 +1599,7 @@ auto impl_police_answered(
 	return api::Answered::Ignorant;
 }
 
-auto ImplPoliceOfficer::askWhatSeen(
+auto ImplPoliceOfficer::implAskWhatSeen(
 	api::Seen const & who,
 	api::Place const place,
 	csim::CalendarTimestamp const at
@@ -1363,7 +1683,7 @@ auto ImplPoliceOfficer::askWhatSeen(
 	return result;
 }
 
-auto ImplPoliceOfficer::askWhereabouts(
+auto ImplPoliceOfficer::implAskWhereabouts(
 	api::Seen const & who,
 	std::optional<csim::CharacterName> const about,
 	csim::CalendarTimestamp const at
@@ -1425,7 +1745,7 @@ static constexpr u32 skImplPoliceKnowsWell = 10u;
 static constexpr i32 skImplPoliceFriend = 30;
 static constexpr i32 skImplPolicePartner = 50;
 
-auto ImplPoliceOfficer::askDescribe(
+auto ImplPoliceOfficer::implAskDescribe(
 	api::Seen const & who,
 	csim::CharacterName const about
 ) -> api::DescribeAnswer
@@ -1457,7 +1777,7 @@ auto ImplPoliceOfficer::askDescribe(
 	return result;
 }
 
-auto ImplPoliceOfficer::askRelatives(
+auto ImplPoliceOfficer::implAskRelatives(
 	api::Seen const & who,
 	csim::CharacterName const about
 ) -> api::RelativesAnswer
@@ -1523,7 +1843,7 @@ auto ImplPoliceOfficer::askRelatives(
 	return result;
 }
 
-auto ImplPoliceOfficer::askWhoLooksLike(
+auto ImplPoliceOfficer::implAskWhoLooksLike(
 	api::Seen const & who,
 	csim::CharacterTraits const & looks
 ) -> api::LooksLikeAnswer
@@ -1557,7 +1877,7 @@ auto ImplPoliceOfficer::askWhoLooksLike(
 	return result;
 }
 
-auto ImplPoliceOfficer::askSawSomeoneLike(
+auto ImplPoliceOfficer::implAskSawSomeoneLike(
 	api::Seen const & who,
 	csim::CharacterTraits const & looks,
 	api::Place const place,
@@ -1597,6 +1917,317 @@ auto ImplPoliceOfficer::askSawSomeoneLike(
 	result.name = seen->name;
 	result.at = seen->at;
 	return result;
+}
+
+// -----------------------------------------------------------------------------
+// -- talking out loud
+// -----------------------------------------------------------------------------
+
+// returns a line of the police's kind
+static
+auto impl_police_line(
+	csim::CommunicationPoliceKind const kind
+) -> csim::CommunicationContent
+{
+	csim::CommunicationContent content {
+		.kind = csim::CommunicationKind::Police,
+		.plan = {},
+	};
+	content.police.kind = kind;
+	return content;
+}
+
+// returns the line about the one named
+static
+auto impl_police_line_about(
+	csim::CommunicationContent content,
+	std::optional<csim::CharacterName> const name,
+	u32 const others = 0u
+) -> csim::CommunicationContent
+{
+	if (!name) { return content; }
+	content.report.actorCount = 1u;
+	content.report.actors[0] = csim::MemoryReportActor {
+		.kind = csim::MemoryReportActorKind::Named,
+		.name = *name,
+		.looks = {},
+	};
+	content.police.others = static_cast<u8>(std::min(others, 255u));
+	return content;
+}
+
+auto ImplPoliceOfficer::implSay(
+	entt::entity const speaker,
+	entt::entity const addressee,
+	csim::CommunicationContent const & content
+) -> void
+{
+	ImplPoliceState & state = impl_police();
+	u64 & free = state.talkFree[implOfficer];
+	u64 const due = std::max(implInfo.timestamp.tick, free);
+	free = due + skImplPoliceLineGap;
+	state.lines.emplace_back(
+		ImplPoliceLine {
+			.officer = implOfficer,
+			.speaker = speaker,
+			.addressee = addressee,
+			.content = content,
+			.due = due,
+		}
+	);
+}
+
+auto ImplPoliceOfficer::implDoing(
+	csim::OfficerDoing const doing,
+	entt::entity const with,
+	std::optional<csim::WorldSite> const at
+) -> void
+{
+	csim::CharacterComponentOfficer & state = *implHeaded();
+	state.doing = doing;
+	state.with = with;
+	state.doingAt = at;
+	state.doingUntil = implInfo.timestamp + skImplPoliceDoing;
+}
+
+auto ImplPoliceOfficer::askId(api::Seen const & who) -> api::IdAnswer
+{
+	api::IdAnswer const answer = implAskId(who);
+	entt::entity const other = implWho(who);
+	if (answer.answered == api::Answered::Unable || other == entt::null) {
+		return answer;
+	}
+	using Kind = csim::CommunicationPoliceKind;
+	implDoing(csim::OfficerDoing::Talking, other);
+	implSay(implOfficer, other, impl_police_line(Kind::AskId));
+	implSay(
+		other,
+		implOfficer,
+		impl_police_line(answer.record ? Kind::ShowId : Kind::RefuseId)
+	);
+	return answer;
+}
+
+// returns the line an answer that wouldn't or couldn't be given comes to
+static
+auto impl_police_line_unknown(
+	api::Answered const answered,
+	csim::CommunicationPoliceKind const ignorant
+) -> csim::CommunicationContent
+{
+	return impl_police_line(
+		answered == api::Answered::Refused
+		? csim::CommunicationPoliceKind::WontSay
+		: ignorant
+	);
+}
+
+auto ImplPoliceOfficer::askWhatSeen(
+	api::Seen const & who,
+	api::Place const place,
+	csim::CalendarTimestamp const at
+) -> api::SightingAnswer
+{
+	api::SightingAnswer const answer = implAskWhatSeen(who, place, at);
+	entt::entity const other = implWho(who);
+	if (answer.answered == api::Answered::Unable || other == entt::null) {
+		return answer;
+	}
+	using Kind = csim::CommunicationPoliceKind;
+	implDoing(csim::OfficerDoing::Talking, other);
+	csim::CommunicationContent asked = impl_police_line(Kind::AskSeen);
+	asked.report.timestamp = at;
+	implSay(implOfficer, other, asked);
+	bool const saw = (
+		answer.answered == api::Answered::Told
+		&& (answer.who.looks.count() > 0u || answer.who.suspected)
+	);
+	if (!saw) {
+		implSay(
+			other,
+			implOfficer,
+			impl_police_line_unknown(answer.answered, Kind::SawNothing)
+		);
+		return answer;
+	}
+	csim::CommunicationContent said = impl_police_line_about(
+		impl_police_line(Kind::Saw),
+		answer.who.suspected
+	);
+	said.police.looks = answer.who.looks;
+	implSay(other, implOfficer, said);
+	return answer;
+}
+
+auto ImplPoliceOfficer::askWhereabouts(
+	api::Seen const & who,
+	std::optional<csim::CharacterName> const about,
+	csim::CalendarTimestamp const at
+) -> api::WhereaboutsAnswer
+{
+	api::WhereaboutsAnswer const answer = implAskWhereabouts(who, about, at);
+	entt::entity const other = implWho(who);
+	if (answer.answered == api::Answered::Unable || other == entt::null) {
+		return answer;
+	}
+	using Kind = csim::CommunicationPoliceKind;
+	implDoing(csim::OfficerDoing::Talking, other);
+	csim::CommunicationContent asked = (
+		impl_police_line_about(impl_police_line(Kind::AskWhere), about)
+	);
+	asked.report.timestamp = at;
+	implSay(implOfficer, other, asked);
+	if (answer.answered != api::Answered::Told || !answer.place) {
+		implSay(
+			other,
+			implOfficer,
+			impl_police_line_unknown(answer.answered, Kind::DontKnow)
+		);
+		return answer;
+	}
+	csim::CommunicationContent said = impl_police_line(Kind::Where);
+	said.report.site = csim::police_site_of(*answer.place);
+	implSay(other, implOfficer, said);
+	return answer;
+}
+
+auto ImplPoliceOfficer::askDescribe(
+	api::Seen const & who,
+	csim::CharacterName const about
+) -> api::DescribeAnswer
+{
+	api::DescribeAnswer const answer = implAskDescribe(who, about);
+	entt::entity const other = implWho(who);
+	if (answer.answered == api::Answered::Unable || other == entt::null) {
+		return answer;
+	}
+	using Kind = csim::CommunicationPoliceKind;
+	implDoing(csim::OfficerDoing::Talking, other);
+	implSay(
+		implOfficer,
+		other,
+		impl_police_line_about(impl_police_line(Kind::AskDescribe), about)
+	);
+	if (answer.answered != api::Answered::Told) {
+		implSay(
+			other,
+			implOfficer,
+			impl_police_line_unknown(answer.answered, Kind::DontKnow)
+		);
+		return answer;
+	}
+	csim::CommunicationContent said = impl_police_line(Kind::Describe);
+	said.police.looks = answer.looks;
+	implSay(other, implOfficer, said);
+	return answer;
+}
+
+auto ImplPoliceOfficer::askRelatives(
+	api::Seen const & who,
+	csim::CharacterName const about
+) -> api::RelativesAnswer
+{
+	api::RelativesAnswer const answer = implAskRelatives(who, about);
+	entt::entity const other = implWho(who);
+	if (answer.answered == api::Answered::Unable || other == entt::null) {
+		return answer;
+	}
+	using Kind = csim::CommunicationPoliceKind;
+	implDoing(csim::OfficerDoing::Talking, other);
+	implSay(
+		implOfficer,
+		other,
+		impl_police_line_about(impl_police_line(Kind::AskRelatives), about)
+	);
+	if (answer.relatives.empty()) {
+		implSay(
+			other,
+			implOfficer,
+			impl_police_line_unknown(answer.answered, Kind::DontKnow)
+		);
+		return answer;
+	}
+	implSay(
+		other,
+		implOfficer,
+		impl_police_line_about(
+			impl_police_line(Kind::Relatives),
+			answer.relatives[0].name,
+			static_cast<u32>(answer.relatives.size() - 1u)
+		)
+	);
+	return answer;
+}
+
+auto ImplPoliceOfficer::askWhoLooksLike(
+	api::Seen const & who,
+	csim::CharacterTraits const & looks
+) -> api::LooksLikeAnswer
+{
+	api::LooksLikeAnswer const answer = implAskWhoLooksLike(who, looks);
+	entt::entity const other = implWho(who);
+	if (answer.answered == api::Answered::Unable || other == entt::null) {
+		return answer;
+	}
+	using Kind = csim::CommunicationPoliceKind;
+	implDoing(csim::OfficerDoing::Talking, other);
+	csim::CommunicationContent asked = impl_police_line(Kind::AskWhoLike);
+	asked.police.looks = looks;
+	implSay(implOfficer, other, asked);
+	if (answer.people.empty()) {
+		implSay(
+			other,
+			implOfficer,
+			impl_police_line_unknown(answer.answered, Kind::DontKnow)
+		);
+		return answer;
+	}
+	implSay(
+		other,
+		implOfficer,
+		impl_police_line_about(
+			impl_police_line(Kind::Named),
+			answer.people[0].name,
+			static_cast<u32>(answer.people.size() - 1u)
+		)
+	);
+	return answer;
+}
+
+auto ImplPoliceOfficer::askSawSomeoneLike(
+	api::Seen const & who,
+	csim::CharacterTraits const & looks,
+	api::Place const place,
+	csim::CalendarTimestamp const at
+) -> api::SeenLikeAnswer
+{
+	api::SeenLikeAnswer const answer = (
+		implAskSawSomeoneLike(who, looks, place, at)
+	);
+	entt::entity const other = implWho(who);
+	if (answer.answered == api::Answered::Unable || other == entt::null) {
+		return answer;
+	}
+	using Kind = csim::CommunicationPoliceKind;
+	implDoing(csim::OfficerDoing::Talking, other);
+	csim::CommunicationContent asked = impl_police_line(Kind::AskSeenLike);
+	asked.police.looks = looks;
+	asked.report.timestamp = at;
+	implSay(implOfficer, other, asked);
+	if (answer.answered != api::Answered::Told) {
+		implSay(
+			other,
+			implOfficer,
+			impl_police_line_unknown(answer.answered, Kind::SawNothing)
+		);
+		return answer;
+	}
+	csim::CommunicationContent said = (
+		impl_police_line_about(impl_police_line(Kind::Saw), answer.name)
+	);
+	said.police.looks = answer.looks;
+	implSay(other, implOfficer, said);
+	return answer;
 }
 
 auto ImplPoliceOfficer::arrest(
@@ -1691,6 +2322,34 @@ auto csim::police_bridge_update(PoliceBridgeInfo const & info) -> void
 	// -- and the police at work
 	ImplPoliceStation station { info };
 	logic::police_update(station, { handles.data(), handles.size() });
+
+	// -- what officers and whoever they talk to say out loud, in turn
+	std::erase_if(
+		impl_police().lines,
+		[&](ImplPoliceLine const & line) {
+			if (line.due > info.timestamp.tick) { return false; }
+			if (!registry.valid(line.speaker)) { return true; }
+			speech_post(
+				SpeechPostInfo {
+					.action = SpeechAction {
+						.content = line.content,
+						.speaker = line.speaker,
+						.addressee = line.addressee,
+						.conversation = {},
+						.position = (
+							registry.get<CharacterComponentPosition>(line.speaker)
+							.value
+						),
+						.range = skImplPoliceLineRange,
+						.timestamp = info.timestamp,
+						.duration = skImplPoliceLineLength,
+					},
+					.worker = info.worker,
+				}
+			);
+			return true;
+		}
+	);
 }
 
 auto csim::police_judge(

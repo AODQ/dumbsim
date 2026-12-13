@@ -93,6 +93,10 @@ namespace csim
 {
 	struct CrimeNotice;
 
+	// returns what an officer, or whoever it talks to, says out loud
+	[[nodiscard]]
+	auto police_talk_text(CommunicationContent const & content) -> std::string;
+
 	// returns how a witness describes who it saw: the looks it made out, and
 	//   who it takes them for, each with how sure it is
 	[[nodiscard]]

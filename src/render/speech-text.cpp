@@ -42,6 +42,7 @@ auto csim::render_speech_text(CommunicationKind const kind) -> std::string_view
 		case CommunicationKind::RecordsRequest:
 			return "i need something from the records";
 		case CommunicationKind::RecordsAnswer: return "here's what we have";
+		case CommunicationKind::Police: return "police";
 		// -- no line yet
 		case CommunicationKind::Request:
 		case CommunicationKind::Offer:

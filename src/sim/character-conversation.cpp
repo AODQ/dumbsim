@@ -127,6 +127,7 @@ auto impl_conversation_line_duration(
 		case csim::CommunicationKind::Radio:
 		case csim::CommunicationKind::RecordsRequest:
 		case csim::CommunicationKind::RecordsAnswer:
+		case csim::CommunicationKind::Police:
 			break;
 	}
 	SRAT_ASSERT(false && "no duration for this kind");

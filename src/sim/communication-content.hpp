@@ -106,6 +106,8 @@ namespace csim
 		PoliceReport,
 		// one officer telling its partner something over the radio
 		Radio,
+		// an officer and whoever it talks to, out loud, in the police's kind
+		Police,
 
 		// -- city hall
 		// asks city hall's records line something, and its answer
@@ -170,6 +172,30 @@ namespace csim
 		Accusation,
 		// between officers
 		Radio,
+
+		// -- out loud, an officer and whoever it talks to
+		Knock,
+		AskId,
+		ShowId,
+		RefuseId,
+		// what was seen about the place around the time
+		AskSeen,
+		Saw,
+		SawNothing,
+		// where the one asked, or the one named, was at the time
+		AskWhere,
+		Where,
+		DontKnow,
+		WontSay,
+		// what the one named looks like, and who they are close to
+		AskDescribe,
+		Describe,
+		AskRelatives,
+		Relatives,
+		// who looks like the looks, and whether anyone like them was seen
+		AskWhoLike,
+		Named,
+		AskSeenLike,
 	};
 
 	// what the police are told, and what officers tell each other
@@ -183,6 +209,8 @@ namespace csim
 		u32 debugCrime { UINT32_MAX };
 		// the teller won't give a name
 		bool anonymous { false };
+		// how many more people than the one named, out loud
+		u8 others { 0u };
 		// what the teller made out of the looks of whoever did it, and how
 		//   sure of them it is, apart from how sure it is of who it was, the
 		//   first actor of the report, when named

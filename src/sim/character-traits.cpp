@@ -2,6 +2,8 @@
 
 #include <srat/core-array.hpp>
 
+#include <format>
+
 // -----------------------------------------------------------------------------
 // -- impl
 // -----------------------------------------------------------------------------
@@ -184,6 +186,39 @@ auto csim::character_trait_value_name(
 {
 	if (value == 0u) { return "unknown"; }
 	return impl_trait_values(trait)[value - 1u].name;
+}
+
+auto csim::character_trait_phrase(
+	CharacterTrait const trait,
+	u32 const value
+) -> std::string
+{
+	std::string_view const name = character_trait_value_name(trait, value);
+	switch (trait) {
+		case CharacterTrait::Skin: return std::format("{} skin", name);
+		case CharacterTrait::HairColor: return std::format("{} hair", name);
+		case CharacterTrait::Top: return std::format("a {} top", name);
+		case CharacterTrait::Bottom: return std::format("{} trousers", name);
+		case CharacterTrait::HairLength:
+			return value == 1u ? std::string { name }
+				: std::format("{} hair", name);
+		case CharacterTrait::Style: return std::format("{} clothes", name);
+		case CharacterTrait::FaceShape: return std::format("a {} face", name);
+		case CharacterTrait::Nose: return std::format("a {} nose", name);
+		case CharacterTrait::Eyes: return std::format("{} eyes", name);
+		case CharacterTrait::Pitch: return std::format("a {} voice", name);
+		case CharacterTrait::Accent: return std::format("a {} accent", name);
+		case CharacterTrait::Height:
+		case CharacterTrait::Weight:
+		case CharacterTrait::Posture:
+		case CharacterTrait::Age:
+		case CharacterTrait::Hat:
+		case CharacterTrait::Scar:
+		case CharacterTrait::Glasses:
+		case CharacterTrait::Beard:
+			break;
+	}
+	return std::string { name };
 }
 
 auto csim::character_trait_value_count(CharacterTrait const trait) -> u32
