@@ -254,6 +254,9 @@ namespace csim::logic
 		// asking around where the person says it was whether anyone saw it
 		//   there
 		AlibiPlace,
+		// knocking next door to the scene, asking whoever answers what they
+		//   saw
+		Neighbours,
 		Count,
 	};
 
@@ -526,6 +529,8 @@ namespace csim::logic
 		// who it is walking up to, by the look of them, and for how many turns
 		CharacterTraits approaching {};
 		u32 approachTurns { 0u };
+		// turns in a row with nobody left around to talk to
+		u32 idleTurns { 0u };
 	};
 
 	// every officer, as the station knows them

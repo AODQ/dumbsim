@@ -22,6 +22,9 @@ static constexpr u32 skImplPoliceCanvassRange = 8u;
 //   many talking turns they try catching up with someone before giving up
 static constexpr u32 skImplPoliceCanvassReach = 30u;
 static constexpr u32 skImplPoliceApproachTurns = 20u;
+
+// talking turns with nobody left around before officers move on
+static constexpr u32 skImplPoliceIdleTurns = 30u;
 static constexpr u64 skImplPoliceTalkTicks = 6u;
 
 // how long an officer waits at a door, and gives a lead before trying it
@@ -982,7 +985,13 @@ auto impl_police_canvass(
 			around.emplace_back(seen);
 		}
 	}
-	std::ranges::stable_sort(around, std::less {}, &api::Seen::distance);
+	// -- passers-by first, as they are about to go, then anyone standing
+	//   about, then anyone inside; nearest first among them
+	auto const order = [](api::Seen const & seen) {
+		u32 const kind = seen.inside ? 2u : (seen.moving ? 0u : 1u);
+		return std::pair { kind, seen.distance };
+	};
+	std::ranges::stable_sort(around, std::less {}, order);
 	for (api::Seen const & seen : around) {
 		// -- anyone who already turned the officer away, by the look of them
 		bool const turnedAway = std::ranges::any_of(
@@ -1001,6 +1010,7 @@ auto impl_police_canvass(
 			seen.inside || seen.distance <= skImplPoliceCanvassRange
 		);
 		bool const known = seen.looks.count() > 0u;
+		state.idleTurns = 0u;
 		if (!close) {
 			bool const same = (
 				state.approaching.agrees(seen.looks)
@@ -1032,11 +1042,14 @@ auto impl_police_canvass(
 		u32 const person = (
 			impl_police_identified(work, policeCase, officer, answer)
 		);
-		if (!answer.record) { return; }
+
+		// -- someone who won't show their id is still asked what they saw,
+		//   going down by their looks
 		if (about == skPoliceNone) {
 			impl_police_interview(work, policeCase, officer, seen, person);
 			return;
 		}
+		if (!answer.record) { return; }
 		bool const self = (
 			police_person_resolve(person) == police_person_resolve(about)
 		);
@@ -1058,6 +1071,34 @@ auto impl_police_canvass(
 		}
 		return;
 	}
+	// -- nobody left to talk to, so a look all around, and in time on
+	state.idleTurns += 1u;
+	officer.lookAround();
+	if (state.idleTurns >= skImplPoliceIdleTurns) {
+		state.busyUntil = std::min(state.busyUntil, work.now);
+	}
+}
+
+// knocks next door to the scene, and asks whoever answers what they saw,
+//   shown their id or not
+// returns true once anyone answered
+static
+auto impl_police_knock_next_door(
+	ImplWork const & work,
+	PoliceCase & policeCase,
+	api::Officer & officer
+) -> bool
+{
+	std::vector<api::Seen> const answered = officer.knock();
+	for (api::Seen const & seen : answered) {
+		api::IdAnswer const answer = officer.askId(seen);
+		if (answer.answered == api::Answered::Unable) { continue; }
+		u32 const person = (
+			impl_police_identified(work, policeCase, officer, answer)
+		);
+		impl_police_interview(work, policeCase, officer, seen, person);
+	}
+	return !answered.empty();
 }
 
 // knocks at the person's home, and talks to them if they come to the door
@@ -1621,6 +1662,7 @@ auto impl_police_desk_resolve(
 		case PoliceLeadKind::Family:
 		case PoliceLeadKind::Colleagues:
 		case PoliceLeadKind::AlibiPlace:
+		case PoliceLeadKind::Neighbours:
 		case PoliceLeadKind::Count:
 			break;
 	}
@@ -1874,7 +1916,10 @@ auto impl_police_lead_place(
 	if (lead.kind == PoliceLeadKind::Canvass) {
 		return std::optional { lead.place.value_or(policeCase.place) };
 	}
-	if (lead.kind == PoliceLeadKind::AlibiPlace) {
+	if (
+		lead.kind == PoliceLeadKind::AlibiPlace
+		|| lead.kind == PoliceLeadKind::Neighbours
+	) {
 		if (!lead.place) { return std::nullopt; }
 		return std::optional { *lead.place };
 	}
@@ -1922,6 +1967,7 @@ auto impl_police_lead_take(
 	state.lead = *it;
 	state.headed = *impl_police_lead_place(policeCase, *it);
 	state.headedArea.reset();
+	state.idleTurns = 0u;
 	if (it->kind == PoliceLeadKind::AlibiPlace) {
 		// -- anyone there may be asked, whoever they were asked about before
 		state.talkedTo.clear();
@@ -1960,6 +2006,7 @@ auto impl_police_lead_length(
 	switch (kind) {
 		case PoliceLeadKind::Canvass: return skImplPoliceCanvass;
 		case PoliceLeadKind::AlibiPlace: return skImplPoliceAlibiAsking;
+		case PoliceLeadKind::Neighbours:
 		case PoliceLeadKind::Visit:
 		case PoliceLeadKind::AskAbout:
 		case PoliceLeadKind::Family:
@@ -2028,10 +2075,38 @@ auto impl_police_lead_work(
 	};
 	switch (lead.kind) {
 		// -- talks to whoever is around, one at a time
-		case PoliceLeadKind::Canvass:
+		case PoliceLeadKind::Canvass: {
 			impl_police_runners(work, policeCase, officer);
 			if (turn) { impl_police_canvass(work, policeCase, officer, state); }
-			return work.now >= state.busyUntil;
+			if (work.now < state.busyUntil) { return false; }
+
+			// -- done around the scene, then next door to it
+			std::vector<api::Place> const next = (
+				policeCase.home
+				? work.station.neighbours(policeCase.place)
+				: std::vector<api::Place> {}
+			);
+			for (api::Place const door : next) {
+				police_case_lead_add(
+					policeCase,
+					PoliceLead {
+						.kind = PoliceLeadKind::Neighbours,
+						.place = door,
+						.added = work.now,
+					}
+				);
+			}
+			return true;
+		}
+
+		// -- knocks now and then, until someone comes to the door, and asks
+		//   them what they saw
+		case PoliceLeadKind::Neighbours: {
+			bool const answered = (
+				turn && impl_police_knock_next_door(work, policeCase, officer)
+			);
+			return answered || work.now >= state.busyUntil;
+		}
 
 		// -- asks whoever is around where the person says it was
 		case PoliceLeadKind::AlibiPlace:

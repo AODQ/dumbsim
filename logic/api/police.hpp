@@ -56,6 +56,8 @@ namespace csim::api
 		u32 distance;
 		// in the place the officer is looking into, rather than about it
 		bool inside;
+		// on their way somewhere, rather than staying put
+		bool moving { false };
 	};
 
 	// how a witness describes someone they saw: what they made out of their
@@ -226,6 +228,11 @@ namespace csim::api
 		// how many people live in town, as anyone at the station would know
 		[[nodiscard]] virtual auto population() const -> u32 = 0;
 
+		// the homes nearest the place, nearest first, a few at most
+		[[nodiscard]]
+		virtual auto neighbours(Place const place) const
+			-> std::vector<Place> = 0;
+
 		// -- requests, carried out by the world after this tick's logic
 		// notes which case the call went into, so the world can keep its own
 		//   debug account of what each case is really about
@@ -340,6 +347,9 @@ namespace csim::api
 		// walks up to someone in sight, close enough to talk to, for a
 		//   little while: asked again for as long as it takes
 		virtual auto approach(Seen const & who) -> void = 0;
+
+		// turns around for a little while, to see all about it
+		virtual auto lookAround() -> void = 0;
 
 		virtual auto goToStation() -> void = 0;
 

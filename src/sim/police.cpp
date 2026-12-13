@@ -33,6 +33,14 @@ namespace api = csim::api;
 // how far officers can talk to anyone they see
 static constexpr i32 skImplPoliceTalkRange = 8;
 
+// how long an officer turns about, to see all around it
+static constexpr csim::CalendarDuration skImplPoliceLookAround = (
+	csim::calendar_minutes(1u)
+);
+
+// how many homes nearest somewhere are its neighbours
+static constexpr usize skImplPoliceNeighbours = 4u;
+
 // how long an officer keeps walking up to someone, unless asked again
 static constexpr csim::CalendarDuration skImplPoliceApproach = (
 	csim::calendar_minutes(2u)
@@ -324,6 +332,30 @@ auto impl_police_site_region(
 	return areas[0].region;
 }
 
+// returns the middle of the region
+static
+auto impl_police_region_middle(csim::ZoneRegion const region) -> i32v2
+{
+	i32bbox2 const bounds = csim::zone_region_bounds(region);
+	return i32v2 {
+		(bounds.min.x + bounds.max.x) / 2,
+		(bounds.min.y + bounds.max.y) / 2,
+	};
+}
+
+// returns true if the character is on its way somewhere
+static
+auto impl_police_moving(
+	entt::registry const & registry,
+	entt::entity const character
+) -> bool
+{
+	auto const * const path = (
+		registry.try_get<csim::CharacterComponentPath>(character)
+	);
+	return path && path->cursor < path->steps.size();
+}
+
 // returns the distance in tiles between two positions, or nothing on
 //   different floors
 static
@@ -585,6 +617,47 @@ namespace
 			return { implOfficers.data(), implOfficers.size() };
 		}
 
+		auto neighbours(api::Place const place) const
+			-> std::vector<api::Place> override
+		{
+			std::vector<api::Place> near {};
+			csim::WorldSite const site = csim::police_site_of(place);
+			std::optional<csim::ZoneRegion> const from = (
+				impl_police_site_region(site)
+			);
+			if (!from) { return near; }
+			csim::Zone const zone = csim::zone_region_zone(*from);
+			i32v2 const at = impl_police_region_middle(*from);
+			std::vector<std::pair<i32, csim::WorldSite>> homes {};
+			for (csim::WorldSite const other : csim::world_sites()) {
+				if (other == site) { continue; }
+				if (csim::world_site_kind(other) != csim::WorldSiteKind::Home) {
+					continue;
+				}
+				csim::House const * const house = csim::house_of_site(other);
+				if (!house) { continue; }
+				bool const same = (
+					csim::zone_region_zone(house->doorstep).id == zone.id
+				);
+				if (!same) { continue; }
+				i32v2 const door = impl_police_region_middle(house->doorstep);
+				i32 const far = (
+					std::abs(door.x - at.x) + std::abs(door.y - at.y)
+				);
+				homes.emplace_back(far, other);
+			}
+			std::ranges::sort(
+				homes,
+				std::less {},
+				&std::pair<i32, csim::WorldSite>::first
+			);
+			for (auto const & [far, home] : homes) {
+				if (near.size() >= skImplPoliceNeighbours) { break; }
+				near.emplace_back(csim::police_place_of(home));
+			}
+			return near;
+		}
+
 		auto population() const -> u32 override
 		{
 			return static_cast<u32>(
@@ -828,6 +901,13 @@ namespace
 			follow.shirks = true;
 		}
 
+		auto lookAround() -> void override
+		{
+			implHeaded()->lookingAround = (
+				implInfo.timestamp + skImplPoliceLookAround
+			);
+		}
+
 		auto goToStation() -> void override
 		{
 			implHeaded()->headed.reset();
@@ -987,6 +1067,7 @@ auto ImplPoliceOfficer::implSlot(
 		.demeanour = impl_police_demeanour(registry, other),
 		.distance = static_cast<u32>(distance.value_or(INT32_MAX)),
 		.inside = inside,
+		.moving = impl_police_moving(registry, other),
 	};
 	implSlots.emplace_back(other);
 	implKnocked.emplace_back(knocked);

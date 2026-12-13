@@ -4,6 +4,7 @@
 #include <sim/character-burglary.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-glance.hpp>
+#include <sim/character-police.hpp>
 #include <sim/character-watch.hpp>
 #include <sim/character.hpp>
 #include <sim/conversation.hpp>
@@ -224,6 +225,46 @@ auto impl_facing_glance(
 	);
 }
 
+// ticks between each turn of an officer looking all about it
+static constexpr u64 skImplFacingScanInterval = 8u;
+
+// returns the next way to face for an officer looking all about it, turning
+//   an eighth of the way round each time and holding still between turns,
+//   unless it is on its way somewhere
+static
+auto impl_facing_scan(
+	entt::registry const & registry,
+	entt::entity const character,
+	i32v2 const facing,
+	csim::CalendarTimestamp const timestamp
+) -> std::optional<i32v2>
+{
+	auto const * const officer = (
+		registry.try_get<csim::CharacterComponentOfficer>(character)
+	);
+	if (!officer || timestamp >= officer->lookingAround) {
+		return std::nullopt;
+	}
+	auto const & path = registry.get<csim::CharacterComponentPath>(character);
+	if (path.cursor < path.steps.size()) { return std::nullopt; }
+	static constexpr srat::array<i32v2, 8> skAround {{
+		{ 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 },
+		{ -1, 0 }, { -1, -1 }, { 0, -1 }, { 1, -1 },
+	}};
+	i32v2 const now {
+		(facing.x > 0) - (facing.x < 0),
+		(facing.y > 0) - (facing.y < 0),
+	};
+	usize index = 0u;
+	for (usize each = 0u; each < skAround.size(); ++each) {
+		if (skAround[each] == now) { index = each; }
+	}
+	if (timestamp.tick % skImplFacingScanInterval != 0u) {
+		return skAround[index];
+	}
+	return skAround[(index + 1u) % skAround.size()];
+}
+
 // ticks between looking some other way
 static constexpr u64 skImplFacingAroundInterval = 60u;
 
@@ -306,9 +347,15 @@ auto csim::characters_face(CharactersFaceInfo const & faceInfo) -> void
 				// a character only writes its own facing
 				entt::entity const character = characters[index];
 				ZonePosition const position = positions.get(character).value;
-				std::optional<i32v2> direction = (
-					impl_facing_door(registry, character, position)
+				std::optional<i32v2> direction = impl_facing_scan(
+					registry,
+					character,
+					facings.get(character).direction,
+					faceInfo.timestamp
 				);
+				if (!direction) {
+					direction = impl_facing_door(registry, character, position);
+				}
 				if (!direction) {
 					direction = impl_facing_glance(
 						registry,
@@ -359,8 +406,9 @@ auto csim::characters_face(CharactersFaceInfo const & faceInfo) -> void
 auto csim::characters_facing_schedule_add(Schedule const schedule) -> void
 {
 	// -- schedule sections
-	srat::array<ScheduleSection, 12> const sections {{
+	srat::array<ScheduleSection, 13> const sections {{
 		schedule_section_read<CharacterComponentBurglar>(),
+		schedule_section_read<CharacterComponentOfficer>(),
 		schedule_section_read<CharacterComponentGlance>(),
 		schedule_section_read<CharacterComponentFollow>(),
 		schedule_section_read<CharacterComponentWatch>(),

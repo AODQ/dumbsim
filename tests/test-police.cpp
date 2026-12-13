@@ -65,6 +65,12 @@ namespace
 
 		auto population() const -> u32 override { return town; }
 
+		auto neighbours(api::Place const) const
+			-> std::vector<api::Place> override
+		{
+			return {};
+		}
+
 		auto file(u32 const ticket, u32 const caseId) -> void override
 		{
 			filed.emplace_back(ticket, caseId);

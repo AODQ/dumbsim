@@ -47,6 +47,8 @@ namespace csim
 		bool desk;
 		// where it was last sent, once there
 		std::optional<WorldSite> headed {};
+		// turning to see all about it until then
+		CalendarTimestamp lookingAround {};
 	};
 
 	// returns true if the officer's shift is on now
