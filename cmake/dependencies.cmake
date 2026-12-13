@@ -71,7 +71,16 @@ if(CRIME_SIM_BUILD_APP)
 		GIT_TAG 651a425101365aa6e8504988ef9bb363d066c5ee
 	)
 
-	FetchContent_MakeAvailable(imgui glfw glad)
+	# Node graphs in imgui, for the evidence board. Its releases are older than
+	#   the imgui above, so it is pinned to a commit that builds against it.
+	FetchContent_Declare(
+		imnodes
+		GIT_REPOSITORY https://github.com/Nelarius/imnodes.git
+		GIT_TAG 2d0c280b07b2f62b120034811cc6e41251673961
+		SOURCE_SUBDIR do-not-build
+	)
+
+	FetchContent_MakeAvailable(imgui glfw glad imnodes)
 
 	find_package(OpenGL REQUIRED)
 
@@ -100,5 +109,19 @@ if(CRIME_SIM_BUILD_APP)
 	target_link_libraries(
 		crime-sim-imgui
 		PUBLIC glfw OpenGL::GL
+	)
+
+	# built on its own, as it sets up imgui's math operators itself
+	add_library(
+		crime-sim-imnodes
+		STATIC
+		${imnodes_SOURCE_DIR}/imnodes.cpp
+	)
+	target_include_directories(
+		crime-sim-imnodes
+		SYSTEM PUBLIC
+		${imnodes_SOURCE_DIR}
+		PRIVATE
+		${imgui_SOURCE_DIR}
 	)
 endif()

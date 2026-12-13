@@ -65,6 +65,7 @@
 #include <sim/schedule.hpp>
 #include <sim/police.hpp>
 #include <sim/character-police.hpp>
+#include <app/police-board.hpp>
 #include <app/police-panel.hpp>
 #include <sim/speech.hpp>
 
@@ -338,6 +339,10 @@ auto impl_app_scenario_stop(csim::App & app) -> void
 	csim::scenario_destroy(app.scenario);
 	csim::schedule_destroy(app.schedule);
 	app.registry.clear();
+
+	// -- the old town's cases are gone, and their boards with them
+	csim::app_police_boards_destroy(app.police);
+	app.police.selectedCase.reset();
 }
 
 // counts where everyone is

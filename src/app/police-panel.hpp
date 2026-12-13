@@ -6,7 +6,13 @@
 
 #include <entt/entity/registry.hpp>
 
+#include <srat/core-array.hpp>
+
 #include <optional>
+#include <unordered_map>
+#include <vector>
+
+struct ImNodesEditorContext;
 
 // -----------------------------------------------------------------------------
 // -- police panels
@@ -15,6 +21,21 @@
 
 namespace csim
 {
+	// how the player has a case's board laid out and filtered
+	struct AppPoliceBoardState {
+		// owns where each node was dragged to
+		ImNodesEditorContext * editor { nullptr };
+		// nodes already given a place, and where each column goes on from
+		std::vector<int> placed {};
+		srat::array<f32, 3> columnEnds {{ 0.0f, 0.0f, 0.0f }};
+		// nodes the player hid
+		std::vector<int> hidden {};
+		// the person everything but their own evidence is hidden for, if any
+		std::optional<u32> isolated {};
+		// shows id checks, records and the like
+		bool routine { false };
+	};
+
 	struct AppPoliceState {
 		// the case the evidence board shows
 		std::optional<u32> selectedCase {};
@@ -22,6 +43,8 @@ namespace csim
 		bool revealTruth { false };
 		// the evidence board was asked to come to the front
 		bool focusBoard { false };
+		// each case's board, by case
+		std::unordered_map<u32, AppPoliceBoardState> boards {};
 	};
 
 	struct AppPolicePanelInfo {

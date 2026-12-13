@@ -14,7 +14,8 @@ Several agents often work on this repo at the same time. These rules keep them o
   cmake --preset debug -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
     -DFETCHCONTENT_SOURCE_DIR_ENTT=$D/entt-src -DFETCHCONTENT_SOURCE_DIR_TASKFLOW=$D/taskflow-src \
     -DFETCHCONTENT_SOURCE_DIR_DOCTEST=$D/doctest-src -DFETCHCONTENT_SOURCE_DIR_GLAD=$D/glad-src \
-    -DFETCHCONTENT_SOURCE_DIR_GLFW=$D/glfw-src -DFETCHCONTENT_SOURCE_DIR_IMGUI=$D/imgui-src
+    -DFETCHCONTENT_SOURCE_DIR_GLFW=$D/glfw-src -DFETCHCONTENT_SOURCE_DIR_IMGUI=$D/imgui-src \
+    -DFETCHCONTENT_SOURCE_DIR_IMNODES=$D/imnodes-src
   cmake --build --preset debug -j8
   ```
 

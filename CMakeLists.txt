@@ -373,6 +373,7 @@ if(CRIME_SIM_BUILD_APP)
 		src/app/stats.cpp
 		src/app/city-lab.cpp
 		src/app/police-panel.cpp
+		src/app/police-board.cpp
 	)
 	target_link_libraries(
 		crime-sim
@@ -381,6 +382,7 @@ if(CRIME_SIM_BUILD_APP)
 		crime-sim-scenario
 		crime-sim-viewport
 		crime-sim-imgui
+		crime-sim-imnodes
 		crime-sim-flags
 	)
 	install(
