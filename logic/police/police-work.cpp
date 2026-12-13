@@ -25,6 +25,16 @@ static constexpr csim::CalendarDuration skImplPoliceDoorPatience = (
 	csim::calendar_minutes(20u)
 );
 
+// how many traits of someone's looks a description has to share, without
+//   any against, to be taken for them
+static constexpr u32 skImplPoliceSeenLikeShared = 4u;
+
+// how long before the time of day someone says they were somewhere officers
+//   go to ask there
+static constexpr csim::CalendarDuration skImplPoliceSameTimeEarly = (
+	csim::calendar_minutes(15u)
+);
+
 // how long officers ask around where someone says it was
 static constexpr csim::CalendarDuration skImplPoliceAlibiAsking = (
 	csim::calendar_minutes(30u)
@@ -796,6 +806,104 @@ auto impl_police_runners(
 	}
 }
 
+// asks the person whether it saw someone looking like the subject at the
+//   place around the time, and notes it if it did
+// returns false when the subject's looks aren't known well enough to ask by
+static
+auto impl_police_ask_seen_like(
+	ImplWork const & work,
+	PoliceCase & policeCase,
+	api::Officer & officer,
+	api::Seen const & seen,
+	u32 const person,
+	u32 const subject,
+	api::Place const place
+) -> bool
+{
+	u32 const resolved = police_person_resolve(subject);
+	PolicePerson const & about = police_people()[resolved];
+	if (about.looks.count() < skImplPoliceSeenLikeShared) { return false; }
+	api::SeenLikeAnswer const answer = officer.askSawSomeoneLike(
+		seen,
+		about.looks,
+		place,
+		policeCase.happened
+	);
+	if (answer.answered == api::Answered::Unable) { return true; }
+	std::string const asker = police_person_text(person);
+	std::string const name = police_person_text(resolved);
+	if (answer.answered != api::Answered::Told) {
+		impl_police_radio(
+			work,
+			policeCase,
+			&officer,
+			std::format("{} saw nobody like {} there", asker, name)
+		);
+		return true;
+	}
+
+	// -- someone else, if it knew them by another name or they don't fit
+	bool const other = answer.name && about.name && *answer.name != *about.name;
+	bool const fits = (
+		!other
+		&& answer.looks.agrees(about.looks)
+		&& answer.looks.shared(about.looks) >= skImplPoliceSeenLikeShared
+	);
+	if (!fits) {
+		impl_police_radio(
+			work,
+			policeCase,
+			&officer,
+			std::format(
+				"{} saw someone there, but not like {}",
+				asker,
+				name
+			)
+		);
+		return true;
+	}
+	bool const named = answer.name.has_value();
+	(void)police_case_statement_add(
+		policeCase,
+		PoliceStatement {
+			.kind = PoliceStatementKind::Whereabouts,
+			.source = person,
+			.subject = resolved,
+			.place = place,
+			.at = answer.at,
+			.taken = work.now,
+			.credibility = static_cast<u8>(
+				named ? 70u : answer.confidence * 8u / 10u
+			),
+			.officer = officer.id(),
+			.looks = answer.looks,
+			.looksConfidence = answer.confidence,
+		},
+		PoliceLinkReason::About,
+		0
+	);
+	police_case_lead_add(
+		policeCase,
+		PoliceLead {
+			.kind = PoliceLeadKind::Alibi,
+			.person = resolved,
+			.added = work.now,
+		}
+	);
+	impl_police_radio(
+		work,
+		policeCase,
+		&officer,
+		std::format(
+			"{} saw {} there around then: {} details",
+			asker,
+			named ? name : std::format("someone like {}", name),
+			answer.looks.count()
+		)
+	);
+	return true;
+}
+
 // talks to the next person around the scene, nearest first
 static
 auto impl_police_canvass(
@@ -803,8 +911,10 @@ auto impl_police_canvass(
 	PoliceCase & policeCase,
 	api::Officer & officer,
 	PoliceOfficer & state,
-	// whoever to ask about, rather than what they saw
-	u32 const about = skPoliceNone
+	// whoever to ask about, rather than what they saw, and where they say
+	//   they were
+	u32 const about = skPoliceNone,
+	std::optional<api::Place> const aboutPlace = std::nullopt
 ) -> void
 {
 	if (state.talkedCase != policeCase.id) {
@@ -852,7 +962,20 @@ auto impl_police_canvass(
 		bool const self = (
 			police_person_resolve(person) == police_person_resolve(about)
 		);
-		if (!self) {
+		if (self) { return; }
+		bool const described = (
+			aboutPlace
+			&& impl_police_ask_seen_like(
+				work,
+				policeCase,
+				officer,
+				seen,
+				person,
+				about,
+				*aboutPlace
+			)
+		);
+		if (!described) {
 			impl_police_ask_about(work, policeCase, officer, seen, person, about);
 		}
 		return;
@@ -1222,6 +1345,21 @@ auto impl_police_desk_looks(
 	return found + asked > 0u;
 }
 
+// returns the next time of day the same as then, a little before, when the
+//   same people are likeliest to be about again
+static
+auto impl_police_same_time(
+	csim::CalendarTimestamp const now,
+	csim::CalendarTimestamp const then
+) -> csim::CalendarTimestamp
+{
+	u64 const day = csim::calendar_days(1u).ticks;
+	u64 const early = skImplPoliceSameTimeEarly.ticks;
+	u64 const want = (then.tick + day - early % day) % day;
+	u64 const wait = (want + day - now.tick % day) % day;
+	return csim::CalendarTimestamp { now.tick + wait };
+}
+
 // weighs where the person says it was against what others say, and asks who
 //   lives there, to ask them
 static
@@ -1306,7 +1444,7 @@ auto impl_police_desk_alibi(
 					.kind = PoliceLeadKind::AlibiPlace,
 					.person = resolved,
 					.place = claim.place,
-					.added = work.now,
+					.added = impl_police_same_time(work.now, claim.at),
 				}
 			);
 		}
@@ -1825,7 +1963,8 @@ auto impl_police_lead_work(
 					policeCase,
 					officer,
 					state,
-					lead.person
+					lead.person,
+					lead.place
 				);
 			}
 			return work.now >= state.busyUntil;

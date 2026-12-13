@@ -1909,6 +1909,14 @@ auto impl_memory_perceive_character(
 		);
 		if (!site || !memory.personas().valid(seen.persona)) { continue; }
 		memory.recordSighting(seen.persona, *site, now);
+
+		// -- and anyone, as a face in the crowd
+		memory.whereaboutsMut().recordGlimpse(
+			seen.persona,
+			seen.traits,
+			*site,
+			now
+		);
 	}
 }
 

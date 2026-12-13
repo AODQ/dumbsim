@@ -53,6 +53,16 @@ static constexpr u32 skImplQuestionPictures = 10u;
 static constexpr u32 skImplQuestionLooksShared = 3u;
 static constexpr usize skImplQuestionLooksMost = 3u;
 
+// how long either side of the time someone seen counts as then, how many
+//   traits have to match, and how sure anyone is of a face in the crowd, at
+//   least and at most
+static constexpr csim::CalendarDuration skImplQuestionSeenAround = (
+	csim::calendar_minutes(45u)
+);
+static constexpr u32 skImplQuestionSeenShared = 2u;
+static constexpr u32 skImplQuestionSeenSure = 35u;
+static constexpr u32 skImplQuestionSeenSureMost = 80u;
+
 // how much more open anyone is to a police officer, who has a right to ask
 static constexpr i32 skImplQuestionOfficer = 20;
 
@@ -881,6 +891,80 @@ auto csim::character_question_looks_like(
 		people.emplace_back(fit.who);
 	}
 	return people;
+}
+
+auto csim::character_question_seen_like(
+	entt::registry const & registry,
+	entt::entity const character,
+	entt::entity const asker,
+	CharacterTraits const & looks,
+	WorldSite const site,
+	CalendarTimestamp const at
+) -> std::optional<CharacterSeenLike>
+{
+	CharacterSeenLike nobody {
+		.looks = {},
+		.confidence = 0u,
+		.name = std::nullopt,
+		.at = at,
+	};
+	CharacterComponentMemory const * const memory = (
+		impl_question_memory(registry, character)
+	);
+	if (!memory) { return nobody; }
+	bool const open = character_question_open(
+		registry,
+		character,
+		asker,
+		MemoryTopic::Prowler,
+		true
+	);
+	if (!open) { return std::nullopt; }
+
+	// -- whoever it saw there around then who fits best
+	MemoryGlimpse const * best = nullptr;
+	u32 bestShared = 0u;
+	for (MemoryGlimpse const & glimpse : memory->whereabouts().glimpses()) {
+		bool const then = (
+			glimpse.site == site
+			&& glimpse.from <= at + skImplQuestionSeenAround
+			&& at <= glimpse.to + skImplQuestionSeenAround
+		);
+		if (!then) { continue; }
+		u32 const shared = glimpse.looks.shared(looks);
+		bool const fits = (
+			shared >= std::min(looks.count(), skImplQuestionSeenShared)
+			&& glimpse.looks.agrees(looks)
+		);
+		if (!fits || shared <= bestShared) { continue; }
+		best = &glimpse;
+		bestShared = shared;
+	}
+	if (!best) { return nobody; }
+
+	// -- as they looked, and who they were if it knows
+	MemoryPersonaTable const & personas = memory->personas();
+	std::optional<CharacterName> name {};
+	u32 familiar = 0u;
+	if (personas.valid(best->persona)) {
+		MemoryPersonaData const & data = personas.data(best->persona);
+		name = data.name;
+		familiar = memory_persona_familiarity_percent(data.familiarity);
+	}
+	u64 const minutes = (best->to.tick - best->from.tick)
+		/ calendar_minutes(1u).ticks;
+	u32 const sure = std::min<u32>(
+		skImplQuestionSeenSure
+			+ static_cast<u32>(std::min<u64>(minutes, 20u))
+			+ familiar / 4u,
+		skImplQuestionSeenSureMost
+	);
+	return CharacterSeenLike {
+		.looks = best->looks,
+		.confidence = static_cast<u8>(sure),
+		.name = name,
+		.at = best->from,
+	};
 }
 
 auto csim::character_question_reply(

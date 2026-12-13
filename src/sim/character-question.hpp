@@ -68,6 +68,30 @@ namespace csim
 		CharacterTraits const & looks
 	) -> std::optional<std::vector<CharacterLooksLike>>;
 
+	// what the one asked remembers of someone it saw who fit a description
+	struct CharacterSeenLike {
+		// as best it can describe them, nothing if it saw nobody like that
+		CharacterTraits looks;
+		// how sure it is of the looks, out of 100
+		u8 confidence;
+		// who it took them for, if it knew them
+		std::optional<CharacterName> name;
+		CalendarTimestamp at;
+	};
+
+	// returns whether the character saw someone who looks like that at the
+	//   site around the time; nullopt if it won't say to the asker. Anyone
+	//   may ask
+	[[nodiscard]]
+	auto character_question_seen_like(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const asker,
+		CharacterTraits const & looks,
+		WorldSite const site,
+		CalendarTimestamp const at
+	) -> std::optional<CharacterSeenLike>;
+
 	// returns what whoever asked has to say to an answer, if it feels anything
 	//   about it
 	[[nodiscard]]

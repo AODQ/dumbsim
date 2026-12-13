@@ -31,6 +31,17 @@ namespace csim
 		MemoryStay stay;
 	};
 
+	// anyone seen somewhere, strangers too, as they looked: a face in the
+	//   crowd that might be asked about later
+	struct MemoryGlimpse {
+		// skMemoryPersonaSentinel once forgotten who it was
+		MemoryPersona persona;
+		CharacterTraits looks;
+		WorldSite site;
+		CalendarTimestamp from;
+		CalendarTimestamp to;
+	};
+
 	// someone said to have been somewhere
 	struct MemoryAccount {
 		MemoryPersona persona;
@@ -153,6 +164,18 @@ namespace csim
 			CalendarTimestamp const at
 		) const -> std::optional<WorldSite>;
 
+		// anyone it sees, as they looked, merged into the last time it saw
+		//   them there
+		auto recordGlimpse(
+			MemoryPersona const persona,
+			CharacterTraits const looks,
+			WorldSite const site,
+			CalendarTimestamp const now
+		) -> void;
+
+		[[nodiscard]]
+		auto glimpses() const -> srat::slice<MemoryGlimpse const>;
+
 		// -- what it was told
 
 		auto recordAccount(MemoryAccount const & account) -> void;
@@ -272,6 +295,7 @@ namespace csim
 	private:
 		std::vector<MemoryStay> implOwn;
 		std::vector<MemorySpotted> implSpotted;
+		std::vector<MemoryGlimpse> implGlimpses;
 		std::vector<MemoryAccount> implAccounts;
 		std::vector<MemoryPersona> implClose;
 		std::vector<MemoryRoutine> implRoutines;

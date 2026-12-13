@@ -29,6 +29,15 @@ static constexpr u64 skImplWhereaboutsAskedDays = 12u;
 
 // most that is remembered
 static constexpr usize skImplWhereaboutsSpottedMax = 256u;
+static constexpr usize skImplWhereaboutsGlimpsesMax = 192u;
+
+// how far back a glimpse looks for the same person to merge into, and the
+//   longest gap that still counts as the same stay: faces are noted less often
+//   than those who matter
+static constexpr usize skImplWhereaboutsGlimpseRecent = 24u;
+static constexpr csim::CalendarDuration skImplWhereaboutsGlimpseGap {
+	150u
+};
 static constexpr usize skImplWhereaboutsAccountsMax = 64u;
 
 // days something has to fit to be expected
@@ -164,6 +173,52 @@ auto csim::MemoryWhereabouts::recordSpotted(
 			.stay = { .site = site, .from = now, .to = now },
 		}
 	);
+}
+
+auto csim::MemoryWhereabouts::recordGlimpse(
+	MemoryPersona const persona,
+	CharacterTraits const looks,
+	WorldSite const site,
+	CalendarTimestamp const now
+) -> void
+{
+	// -- still there, going by the last few
+	usize const recent = std::min(
+		implGlimpses.size(),
+		skImplWhereaboutsGlimpseRecent
+	);
+	for (usize back = 0u; back < recent; ++back) {
+		MemoryGlimpse & glimpse = implGlimpses[implGlimpses.size() - 1u - back];
+		bool const same = (
+			glimpse.persona == persona
+			&& glimpse.site == site
+			&& now <= glimpse.to + skImplWhereaboutsGlimpseGap
+		);
+		if (!same) { continue; }
+		glimpse.to = now;
+		glimpse.looks.learn(looks);
+		return;
+	}
+
+	// -- or someone new
+	if (implGlimpses.size() >= skImplWhereaboutsGlimpsesMax) {
+		implGlimpses.erase(implGlimpses.begin());
+	}
+	implGlimpses.emplace_back(
+		MemoryGlimpse {
+			.persona = persona,
+			.looks = looks,
+			.site = site,
+			.from = now,
+			.to = now,
+		}
+	);
+}
+
+auto csim::MemoryWhereabouts::glimpses(
+) const -> srat::slice<MemoryGlimpse const>
+{
+	return impl_slice(implGlimpses);
 }
 
 auto csim::MemoryWhereabouts::spotted(
@@ -521,6 +576,12 @@ auto csim::MemoryWhereabouts::consolidate(
 		}
 	);
 	std::erase_if(
+		implGlimpses,
+		[now](MemoryGlimpse const & glimpse) {
+			return impl_old(glimpse.to, now, skImplWhereaboutsDays);
+		}
+	);
+	std::erase_if(
 		implAccounts,
 		[now](MemoryAccount const & account) {
 			return impl_old(account.heard, now, skImplWhereaboutsDays);
@@ -558,6 +619,12 @@ auto csim::MemoryWhereabouts::forget(MemoryPersona const persona) -> void
 		return entry.persona == persona;
 	};
 	std::erase_if(implSpotted, about);
+	// -- the face stays, but not who it was
+	for (MemoryGlimpse & glimpse : implGlimpses) {
+		if (glimpse.persona == persona) {
+			glimpse.persona = skMemoryPersonaSentinel;
+		}
+	}
 	std::erase_if(implAccounts, about);
 	std::erase_if(
 		implAccounts,
@@ -589,6 +656,7 @@ auto csim::MemoryWhereabouts::replace(
 		if (persona == from) { persona = into; }
 	};
 	for (MemorySpotted & entry : implSpotted) { rename(entry.persona); }
+	for (MemoryGlimpse & entry : implGlimpses) { rename(entry.persona); }
 	for (MemoryAccount & entry : implAccounts) {
 		rename(entry.persona);
 		rename(entry.teller);

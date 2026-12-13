@@ -33,6 +33,31 @@ TEST_CASE("memory whereabouts [knows where it and others were]") {
 	CHECK_FALSE(whereabouts.spottedAt(skTestAna, { 150u }).has_value());
 }
 
+TEST_CASE("memory whereabouts [faces in the crowd, kept once forgotten]") {
+	csim::MemoryWhereabouts whereabouts {};
+	csim::CharacterTraits tall {};
+	tall.set(csim::CharacterTrait {}, 3u);
+	csim::CharacterTraits more = tall;
+	more.set(static_cast<csim::CharacterTrait>(1u), 2u);
+
+	// -- one stay, learning more of them over it
+	whereabouts.recordGlimpse(skTestAna, tall, skTestPark, { 0u });
+	whereabouts.recordGlimpse(skTestAna, more, skTestPark, { 60u });
+	REQUIRE(whereabouts.glimpses().size() == 1u);
+	CHECK(whereabouts.glimpses()[0].to.tick == 60u);
+	CHECK(whereabouts.glimpses()[0].looks.count() == 2u);
+
+	// -- somewhere else is another glimpse
+	whereabouts.recordGlimpse(skTestAna, tall, skTestTavern, { 80u });
+	CHECK(whereabouts.glimpses().size() == 2u);
+
+	// -- forgetting who it was keeps the face
+	whereabouts.forget(skTestAna);
+	REQUIRE(whereabouts.glimpses().size() == 2u);
+	CHECK(whereabouts.glimpses()[0].persona == csim::skMemoryPersonaSentinel);
+	CHECK(whereabouts.glimpses()[0].looks.count() == 2u);
+}
+
 TEST_CASE("memory whereabouts [learns the routines of those close]") {
 	csim::MemoryWhereabouts whereabouts {};
 	u64 const day = csim::skCalendarTicksPerDay;

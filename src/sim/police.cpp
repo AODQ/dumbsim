@@ -840,6 +840,13 @@ namespace
 			csim::CharacterTraits const & looks
 		) -> api::LooksLikeAnswer override;
 
+		auto askSawSomeoneLike(
+			api::Seen const & who,
+			csim::CharacterTraits const & looks,
+			api::Place const place,
+			csim::CalendarTimestamp const at
+		) -> api::SeenLikeAnswer override;
+
 		auto recordsAsk(api::RecordsQuery const & query) -> u32 override
 		{
 			return csim::city_hall_ask(
@@ -1444,6 +1451,48 @@ auto ImplPoliceOfficer::askWhoLooksLike(
 			api::Acquaintance { .name = person.name, .looks = person.looks }
 		);
 	}
+	return result;
+}
+
+auto ImplPoliceOfficer::askSawSomeoneLike(
+	api::Seen const & who,
+	csim::CharacterTraits const & looks,
+	api::Place const place,
+	csim::CalendarTimestamp const at
+) -> api::SeenLikeAnswer
+{
+	api::SeenLikeAnswer result {
+		.answered = api::Answered::Unable,
+		.looks = {},
+		.confidence = 0u,
+		.name = std::nullopt,
+		.at = at,
+	};
+	entt::entity const other = implWho(who);
+	if (other == entt::null) { return result; }
+	csim::WorldSite const site = csim::police_site_of(place);
+	if (!csim::world_site_valid(site)) { return result; }
+	std::optional<csim::CharacterSeenLike> const seen = (
+		csim::character_question_seen_like(
+			implInfo.registry,
+			other,
+			implOfficer,
+			looks,
+			site,
+			at
+		)
+	);
+	if (!seen) {
+		result.answered = api::Answered::Refused;
+		return result;
+	}
+	result.answered = (
+		seen->looks.count() == 0u ? api::Answered::Ignorant : api::Answered::Told
+	);
+	result.looks = seen->looks;
+	result.confidence = seen->confidence;
+	result.name = seen->name;
+	result.at = seen->at;
 	return result;
 }
 

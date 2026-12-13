@@ -146,6 +146,19 @@ namespace csim::api
 		std::vector<Acquaintance> people;
 	};
 
+	// what someone remembers of whoever they saw who fit a description
+	struct SeenLikeAnswer {
+		Answered answered;
+		// as best they can describe them, which may be more than was asked
+		//   about; nothing when they saw nobody like that
+		CharacterTraits looks;
+		// how sure they are of the looks, out of 100
+		u8 confidence;
+		// who they took them for, if they knew them
+		std::optional<CharacterName> name;
+		CalendarTimestamp at;
+	};
+
 	struct WhereaboutsAnswer {
 		Answered answered;
 		std::optional<Place> place;
@@ -299,6 +312,15 @@ namespace csim::api
 			Seen const & who,
 			CharacterTraits const & looks
 		) -> LooksLikeAnswer = 0;
+
+		// whether they saw someone who looks like that at the place around
+		//   the time, a question anyone may ask
+		virtual auto askSawSomeoneLike(
+			Seen const & who,
+			CharacterTraits const & looks,
+			Place const place,
+			CalendarTimestamp const at
+		) -> SeenLikeAnswer = 0;
 
 		// -- the town's records, asked for on city hall's records line and
 		//   answered when someone there gets to it
