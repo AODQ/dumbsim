@@ -17,6 +17,11 @@ static constexpr csim::CalendarDuration skImplPoliceCanvass = (
 	csim::calendar_minutes(40u)
 );
 static constexpr u32 skImplPoliceCanvassRange = 8u;
+
+// how far off officers look for anyone to walk up to and talk to, and how
+//   many talking turns they try catching up with someone before giving up
+static constexpr u32 skImplPoliceCanvassReach = 30u;
+static constexpr u32 skImplPoliceApproachTurns = 20u;
 static constexpr u64 skImplPoliceTalkTicks = 6u;
 
 // how long an officer waits at a door, and gives a lead before trying it
@@ -973,7 +978,7 @@ auto impl_police_canvass(
 	}
 	std::vector<api::Seen> around {};
 	for (api::Seen const & seen : officer.seen()) {
-		if (seen.inside || seen.distance <= skImplPoliceCanvassRange) {
+		if (seen.inside || seen.distance <= skImplPoliceCanvassReach) {
 			around.emplace_back(seen);
 		}
 	}
@@ -990,8 +995,32 @@ auto impl_police_canvass(
 			}
 		);
 		if (turnedAway) { continue; }
+
+		// -- someone further off is walked up to first
+		bool const close = (
+			seen.inside || seen.distance <= skImplPoliceCanvassRange
+		);
+		bool const known = seen.looks.count() > 0u;
+		if (!close) {
+			bool const same = (
+				state.approaching.agrees(seen.looks)
+				&& state.approaching.shared(seen.looks) == seen.looks.count()
+			);
+			state.approachTurns = same ? state.approachTurns + 1u : 1u;
+			state.approaching = seen.looks;
+			if (state.approachTurns > skImplPoliceApproachTurns && known) {
+				// -- can't catch up with them, so on to someone else
+				state.turnedAway.emplace_back(seen.looks);
+				state.approachTurns = 0u;
+				continue;
+			}
+			officer.approach(seen);
+			return;
+		}
+		state.approachTurns = 0u;
 		api::IdAnswer const answer = officer.askId(seen);
 		if (answer.answered == api::Answered::Unable) { continue; }
+		if (known) { state.turnedAway.emplace_back(seen.looks); }
 		if (answer.record) {
 			if (std::ranges::contains(state.talkedTo, answer.record->id)) {
 				continue;

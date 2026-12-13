@@ -519,9 +519,13 @@ namespace csim::logic
 		CalendarTimestamp busyUntil {};
 		// who it already talked to on its case, and which case that is
 		std::vector<api::IdNumber> talkedTo {};
-		// the looks of anyone who wouldn't show their id
+		// the looks of anyone done with: who wouldn't show their id, was
+		//   talked to already, or couldn't be caught up with
 		std::vector<CharacterTraits> turnedAway {};
 		u32 talkedCase { skPoliceNone };
+		// who it is walking up to, by the look of them, and for how many turns
+		CharacterTraits approaching {};
+		u32 approachTurns { 0u };
 	};
 
 	// every officer, as the station knows them

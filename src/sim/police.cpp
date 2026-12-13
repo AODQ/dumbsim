@@ -11,6 +11,7 @@
 #include <sim/character-police.hpp>
 #include <sim/character-question.hpp>
 #include <sim/character-routine.hpp>
+#include <sim/character-watch.hpp>
 #include <sim/city-hall.hpp>
 #include <sim/character.hpp>
 #include <sim/conversation.hpp>
@@ -31,6 +32,11 @@ namespace api = csim::api;
 
 // how far officers can talk to anyone they see
 static constexpr i32 skImplPoliceTalkRange = 8;
+
+// how long an officer keeps walking up to someone, unless asked again
+static constexpr csim::CalendarDuration skImplPoliceApproach = (
+	csim::calendar_minutes(2u)
+);
 
 // inclination under which people show their id to an officer
 static constexpr i32 skImplPoliceCompliant = 60;
@@ -804,6 +810,22 @@ namespace
 				*region,
 				implInfo.timestamp
 			);
+		}
+
+		auto approach(api::Seen const & who) -> void override
+		{
+			if (who.slot >= implSlots.size()) { return; }
+			entt::registry & registry = implInfo.registry;
+			entt::entity const other = implSlots[who.slot];
+			if (!registry.valid(other) || other == implOfficer) { return; }
+			auto & follow = (
+				registry.get<csim::CharacterComponentFollow>(implOfficer)
+			);
+			follow.target = other;
+			follow.until = implInfo.timestamp + skImplPoliceApproach;
+			follow.lastSeen = implInfo.timestamp;
+			follow.lastPosition = impl_police_position(registry, other);
+			follow.shirks = true;
 		}
 
 		auto goToStation() -> void override

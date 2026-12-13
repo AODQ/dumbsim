@@ -337,6 +337,10 @@ namespace csim::api
 		// to an area of a place, such as someone's floor at work
 		virtual auto goToArea(Area const area) -> void = 0;
 
+		// walks up to someone in sight, close enough to talk to, for a
+		//   little while: asked again for as long as it takes
+		virtual auto approach(Seen const & who) -> void = 0;
+
 		virtual auto goToStation() -> void = 0;
 
 		// holds whoever it is until the case is decided, if still in sight,
