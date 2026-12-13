@@ -5,6 +5,7 @@
 #include <render/vehicle.hpp>
 #include <sim/character.hpp>
 #include <sim/delivery.hpp>
+#include <sim/door.hpp>
 #include <sim/parcel.hpp>
 
 #include <cmath>
@@ -700,6 +701,120 @@ auto impl_play_parcels_compose(
 	}
 }
 
+// how thick a door is, and its colour
+static constexpr f32 skImplPlayDoorThickness = 0.08f;
+static constexpr f32v3 skImplPlayDoorColor { 0.42f, 0.27f, 0.15f };
+
+// returns true if the tile is part of a wall, a window or another door
+static
+auto impl_play_door_wall(
+	csim::Zone const zone,
+	i32v2 const local
+) -> bool
+{
+	if (!csim::zone_contains(zone, local)) { return false; }
+	csim::TileKind const kind = csim::zone_tile(zone, local).kind;
+	return (
+		kind == csim::TileKind::Wall
+		|| kind == csim::TileKind::Window
+		|| kind == csim::TileKind::Door
+	);
+}
+
+// returns true if anyone stands in the doorway or right by it
+static
+auto impl_play_door_used(
+	csim::Zone const zone,
+	i32v2 const local
+) -> bool
+{
+	srat::array<i32v2, 5> const around {{
+		{ 0, 0 }, { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 },
+	}};
+	for (i32v2 const step : around) {
+		csim::Occupant const occupant = csim::zone_occupant(zone, local + step);
+		if (occupant != csim::skOccupantSentinel) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// adds every door: shut across its doorway, or swung open into the room on
+//   its hinge while anyone passes through
+static
+auto impl_play_doors_compose(
+	std::vector<csim::ViewportBody> & bodies
+) -> void
+{
+	f32 const tile = csim::skTileSizeMeters;
+	f32 const thick = skImplPlayDoorThickness;
+	for (csim::Door const door : csim::doors()) {
+		csim::ZonePosition const & at = csim::door_data(door).tile;
+		csim::Zone const zone = at.zone;
+		i32v2 const local = at.position;
+		i32v2 const world = csim::zone_local_to_world(zone, local);
+		f32 const base = static_cast<f32>(csim::zone_level(zone)) * (
+			csim::skPlayLevelHeight
+		);
+		f32v2 const middle {
+			(static_cast<f32>(world.x) + 0.5f) * tile,
+			(static_cast<f32>(world.y) + 0.5f) * tile,
+		};
+
+		// -- which way the wall runs, and which side is the room
+		bool const acrossX = (
+			impl_play_door_wall(zone, local + i32v2 { -1, 0 })
+			|| impl_play_door_wall(zone, local + i32v2 { 1, 0 })
+		);
+		f32v2 const xAxis { 1.0f, 0.0f };
+		f32v2 const zAxis { 0.0f, 1.0f };
+		f32v2 const along = acrossX ? xAxis : zAxis;
+		f32v2 const through = acrossX ? zAxis : xAxis;
+		i32v2 const inward = (
+			acrossX ? i32v2 { 0, 1 } : i32v2 { 1, 0 }
+		);
+		bool const roomAhead = (
+			csim::zone_contains(zone, local + inward)
+			&& csim::tile_material_indoor(
+				csim::zone_tile(zone, local + inward).material
+			)
+		);
+		f32 const into = roomAhead ? 1.0f : -1.0f;
+
+		// -- shut, filling the doorway
+		if (!impl_play_door_used(zone, local)) {
+			bodies.push_back(
+				csim::ViewportBody {
+					.position = { middle.x, base, middle.y },
+					.heading = along,
+					.size = { tile, csim::skPlayLevelHeight, thick },
+					.color = skImplPlayDoorColor,
+				}
+			);
+			continue;
+		}
+
+		// -- or open, turned on its hinge at one end into the room
+		f32v2 const hinge {
+			middle.x - along.x * (tile - thick) * 0.5f,
+			middle.y - along.y * (tile - thick) * 0.5f,
+		};
+		f32v2 const open {
+			hinge.x + through.x * into * tile * 0.5f,
+			hinge.y + through.y * into * tile * 0.5f,
+		};
+		bodies.push_back(
+			csim::ViewportBody {
+				.position = { open.x, base, open.y },
+				.heading = through,
+				.size = { tile, csim::skPlayLevelHeight, thick },
+				.color = skImplPlayDoorColor,
+			}
+		);
+	}
+}
+
 auto csim::play_bodies_compose(
 	f32 const tickFraction
 ) -> std::vector<ViewportBody>
@@ -745,5 +860,6 @@ auto csim::play_bodies_compose(
 	}
 	impl_play_vans_compose(bodies, tickFraction);
 	impl_play_parcels_compose(bodies);
+	impl_play_doors_compose(bodies);
 	return bodies;
 }
