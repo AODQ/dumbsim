@@ -122,6 +122,14 @@ static constexpr f32 skImplScenarioCommuteChance = 0.3f;
 // people of a district to each further pair of teams it has
 static constexpr u32 skImplScenarioPeoplePerTeams = 400u;
 
+// returns true if the home is left empty, by the scenario's population, the
+//   key telling homes apart
+[[nodiscard]]
+auto impl_scenario_home_vacant(
+	csim::ScenarioCreateInfo const & createInfo,
+	u64 const key
+) -> bool;
+
 auto impl_scenario_town_systems_add(
 	ImplScenarioData const & data,
 	csim::ScenarioCreateInfo const & createInfo

@@ -1771,6 +1771,40 @@ auto impl_scenario_town_job_assign(
 	);
 }
 
+auto impl_scenario_home_vacant(
+	csim::ScenarioCreateInfo const & createInfo,
+	u64 const key
+) -> bool
+{
+	// a stream of its own, so that a full town is built as it always was
+	if (createInfo.populationPercent >= 100u) { return false; }
+	csim::SampleStream stream = csim::SampleStream::create(
+		csim::SampleStreamCreateInfo {
+			.worldSeed = createInfo.worldSeed,
+			.time = 0u,
+			.entity = key,
+			.tag = csim::hash_tag("scenario-home-vacant"),
+		}
+	);
+	f32 const lived = static_cast<f32>(createInfo.populationPercent) / 100.0f;
+	return stream.nextChance(1.0f - lived);
+}
+
+// returns how many of so many people there are, by the scenario's population,
+//   at least one of any
+static
+auto impl_scenario_population_scale(
+	csim::ScenarioCreateInfo const & createInfo,
+	u32 const people
+) -> u32
+{
+	if (people == 0u || createInfo.populationPercent >= 100u) { return people; }
+	u64 const scaled = (
+		(static_cast<u64>(people) * createInfo.populationPercent + 50u) / 100u
+	);
+	return std::max(static_cast<u32>(scaled), 1u);
+}
+
 // moves a household of new residents into the home
 auto impl_scenario_town_household_create(
 	ImplScenarioData & data,
@@ -2643,6 +2677,12 @@ auto impl_scenario_town_create(
 			u32 const residentCount = (
 				stream.nextU32Range(1u, skImplScenarioTownMembersMax + 1u)
 			);
+
+			// -- or nobody, though never in the first so that someone lives
+			//   in town
+			if (number > 1u && impl_scenario_home_vacant(createInfo, number)) {
+				continue;
+			}
 			impl_scenario_town_household_create(
 				data,
 				createInfo,
@@ -2657,14 +2697,18 @@ auto impl_scenario_town_create(
 	std::vector<csim::Workplace> const offices = data.workplaces;
 	impl_scenario_faiths_assign(data, registry, createInfo.worldSeed);
 	impl_scenario_cults_create(data, registry, createInfo.worldSeed, 1u);
-	impl_scenario_teams_create(
-		data,
-		registry,
-		createInfo.worldSeed,
-		{ data.characters.data(), data.characters.size() },
-		csim::match_fields()[0],
-		skImplScenarioTownTeams
-	);
+	if (
+		data.characters.size() >= skImplScenarioTownTeams * csim::skTeamPlayers
+	) {
+		impl_scenario_teams_create(
+			data,
+			registry,
+			createInfo.worldSeed,
+			{ data.characters.data(), data.characters.size() },
+			csim::match_fields()[0],
+			skImplScenarioTownTeams
+		);
+	}
 
 	// -- everyone else works in the offices
 	for (usize index = 0u; index < data.characters.size(); ++index) {
@@ -3299,7 +3343,10 @@ auto impl_scenario_medium_houses_create(
 	}
 
 	// -- one to eight in each, until everyone is housed
-	u32 left = district.houseResidents;
+	u32 left = impl_scenario_population_scale(
+		createInfo,
+		district.houseResidents
+	);
 	u32 number = static_cast<u32>(data.households.size());
 	for (usize index = 0u; index < lots.size() && left > 0u; ++index) {
 		number += 1u;
@@ -3320,6 +3367,17 @@ auto impl_scenario_medium_houses_create(
 			static_cast<u32>(lots.size() - index - 1u)
 			* skImplScenarioMediumHouseResidentsMax
 		);
+
+		// -- or nobody, while the lots after can still hold everyone
+		if (after >= left && impl_scenario_home_vacant(createInfo, number)) {
+			(void)impl_scenario_medium_house_create(
+				data,
+				lots[index].position,
+				lots[index].facesUp,
+				wanted
+			);
+			continue;
+		}
 		u32 const least = left > after ? left - after : 1u;
 		u32 const count = std::min(std::max(wanted, least), left);
 		SRAT_ASSERT(count <= skImplScenarioMediumHouseResidentsMax);
@@ -3846,7 +3904,10 @@ auto impl_scenario_medium_apartments_create(
 	}
 
 	// -- one or two in each room, until everyone has one
-	u32 waiting = district.apartmentResidents;
+	u32 waiting = impl_scenario_population_scale(
+		createInfo,
+		district.apartmentResidents
+	);
 	for (usize index = 0u; index < rooms.size() && waiting > 0u; ++index) {
 		u32 const number = static_cast<u32>(data.households.size()) + 1u;
 		csim::SampleStream stream = csim::SampleStream::create(
@@ -3864,6 +3925,16 @@ auto impl_scenario_medium_apartments_create(
 			static_cast<u32>(rooms.size() - index - 1u)
 			* skImplScenarioApartmentRoomResidentsMax
 		);
+
+		// -- or nobody, while the rooms after can still hold everyone
+		u64 const key = (
+			(static_cast<u64>(static_cast<u32>(district.origin.x)) << 40u)
+			^ (static_cast<u64>(static_cast<u32>(district.origin.y)) << 20u)
+			^ index
+		);
+		if (after >= waiting && impl_scenario_home_vacant(createInfo, key)) {
+			continue;
+		}
 		u32 const least = waiting > after ? waiting - after : 1u;
 		u32 const count = std::min(std::max(wanted, least), waiting);
 		impl_scenario_town_household_create(
@@ -4385,15 +4456,17 @@ auto impl_scenario_districts_create(
 			data.characters.begin() + static_cast<std::ptrdiff_t>(first),
 			data.characters.begin() + static_cast<std::ptrdiff_t>(end)
 		);
+		u32 const teams = 2u * (
+			1u + static_cast<u32>(local.size()) / skImplScenarioPeoplePerTeams
+		);
+		if (local.size() < teams * csim::skTeamPlayers) { continue; }
 		impl_scenario_teams_create(
 			data,
 			createInfo.registry,
 			createInfo.worldSeed,
 			{ local.data(), local.size() },
 			csim::match_fields()[index],
-			2u * (
-				1u + static_cast<u32>(local.size()) / skImplScenarioPeoplePerTeams
-			)
+			teams
 		);
 	}
 

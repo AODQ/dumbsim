@@ -193,6 +193,8 @@ struct csim::App {
 	// -- lore
 	// years of history to play out when a scenario next starts
 	int historyYears = 0;
+	// share of homes lived in, from the next restart
+	int populationPercent = 100;
 	// what the chronicle shows
 	struct {
 		std::array<char, 64> search = {};
@@ -285,6 +287,7 @@ auto impl_app_scenario_start(
 			.schedule = app.schedule,
 			.worldSeed = 1u,
 			.historyYears = static_cast<u32>(app.historyYears),
+			.populationPercent = static_cast<u32>(app.populationPercent),
 		}
 	);
 	app.scenarioBuildFrames = 0u;
@@ -991,6 +994,16 @@ auto impl_app_panel_controls(csim::App & app) -> void
 		ImGui::SetTooltip(
 			"years of social history played out before the world begins,"
 			" from the next restart\n0 makes everything up as it is"
+		);
+	}
+	ImGui::SliderInt(
+		"population count", &app.populationPercent, 1, 100, "%d%%",
+		ImGuiSliderFlags_AlwaysClamp
+	);
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip(
+			"share of homes in the towns and cities that anyone lives in,"
+			" from the next restart\nthe rest stand empty"
 		);
 	}
 	if (ImGui::Button("Restart scenario")) { next = current; }
@@ -4633,7 +4646,9 @@ auto impl_app_character_perspective(
 		impl_app_time_text(data.lastSeen).c_str()
 	);
 	if (data.cues != 0u) {
-		std::string const looks = csim::render_traits_text(data.appearance.traits);
+		std::string const looks = (
+			csim::render_traits_text(data.appearance.traits)
+		);
 		ImGui::TextWrapped("looks like %s", looks.c_str());
 	}
 

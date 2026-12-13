@@ -267,6 +267,9 @@ auto impl_scenario_city_building_create(
 
 	// -- households moving into the homes
 	for (usize const index : homes) {
+		// -- some left empty, by the population
+		u64 const key = (static_cast<u64>(building.lot) << 8u) ^ index;
+		if (impl_scenario_home_vacant(createInfo, key)) { continue; }
 		csim::ZoneRegion const home = *firstAreas[index];
 		u32 const number = static_cast<u32>(data.households.size()) + 1u;
 		usize const first = data.characters.size();

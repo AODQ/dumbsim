@@ -53,6 +53,9 @@ namespace csim
 		u64 worldSeed;
 		// years of social history to play out before the world begins
 		u32 historyYears { 0u };
+		// share of homes in the towns and cities that anyone lives in, out
+		//   of 100, the rest standing empty
+		u32 populationPercent { 100u };
 	};
 
 	[[nodiscard]]

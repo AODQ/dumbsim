@@ -28,7 +28,8 @@ struct TestMedium {
 static
 auto test_medium_create(
 	TestMedium & town,
-	csim::ScenarioKind const kind = csim::ScenarioKind::MediumTown
+	csim::ScenarioKind const kind = csim::ScenarioKind::MediumTown,
+	u32 const populationPercent = 100u
 ) -> void
 {
 	town.schedule = csim::schedule_create();
@@ -38,8 +39,29 @@ auto test_medium_create(
 			.registry = town.registry,
 			.schedule = town.schedule,
 			.worldSeed = 1u,
+			.populationPercent = populationPercent,
 		}
 	);
+}
+
+// returns how many homes there are, and how many of them nobody lives in
+static
+auto test_homes_count() -> std::pair<usize, usize>
+{
+	std::vector<csim::WorldSite> lived {};
+	for (csim::Household const household : csim::households()) {
+		lived.emplace_back(csim::household_home(household));
+	}
+	usize homes = 0u;
+	usize empty = 0u;
+	for (csim::WorldSite const site : csim::world_sites()) {
+		if (csim::world_site_kind(site) != csim::WorldSiteKind::Home) {
+			continue;
+		}
+		homes += 1u;
+		empty += std::ranges::contains(lived, site) ? 0u : 1u;
+	}
+	return { homes, empty };
 }
 
 static
@@ -378,4 +400,38 @@ TEST_CASE("scenario medium town [matches on any number of workers]") {
 
 	// check
 	CHECK(hashes[0] == hashes[1]);
+}
+
+TEST_CASE("scenario population [a fifth as many, the homes spread out]") {
+	for (
+		csim::ScenarioKind const kind : {
+			csim::ScenarioKind::SmallTown,
+			csim::ScenarioKind::MediumTown,
+		}
+	) {
+		CAPTURE(kind);
+
+		// -- full
+		TestMedium full;
+		test_medium_create(full, kind);
+		usize const people = csim::scenario_characters(full.scenario).size();
+		auto const [fullHomes, fullEmpty] = test_homes_count();
+		test_medium_destroy(full);
+
+		// -- a fifth
+		TestMedium sparse;
+		test_medium_create(sparse, kind, 20u);
+		usize const few = csim::scenario_characters(sparse.scenario).size();
+		auto const [homes, empty] = test_homes_count();
+		test_medium_destroy(sparse);
+
+		// check
+		CHECK(fullEmpty == 0u);
+		CHECK(few > 0u);
+		CHECK(few * 3u < people);
+		CHECK(few * 8u > people);
+		// about as many houses, most of them empty
+		CHECK(homes * 10u >= fullHomes * 8u);
+		CHECK(empty * 2u > homes);
+	}
 }

@@ -500,6 +500,29 @@ auto impl_stats_people(
 		return total > 0.0f ? 100.0f * static_cast<f32>(of.size()) / total : 0.0f;
 	};
 	record.gauge("people", "characters", total);
+
+	// -- homes, some standing empty when the population is below full
+	std::vector<csim::WorldSite> lived {};
+	for (csim::Household const household : csim::households()) {
+		lived.emplace_back(csim::household_home(household));
+	}
+	std::ranges::sort(lived);
+	usize homes = 0u;
+	usize empty = 0u;
+	for (csim::WorldSite const site : csim::world_sites()) {
+		if (csim::world_site_kind(site) != csim::WorldSiteKind::Home) {
+			continue;
+		}
+		homes += 1u;
+		empty += std::ranges::binary_search(lived, site) ? 0u : 1u;
+	}
+	record.gauge("people", "households", static_cast<f32>(lived.size()));
+	f32 const emptyShare = (
+		homes > 0u
+		? 100.0f * static_cast<f32>(empty) / static_cast<f32>(homes)
+		: 0.0f
+	);
+	record.gauge("people", "empty homes", emptyShare, { .unit = "%" });
 	record.gauge(
 		"people", "asleep", share(activities[static_cast<u8>(csim::CharacterActivityKind::Sleeping)]),
 		{
