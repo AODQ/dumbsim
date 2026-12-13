@@ -49,6 +49,14 @@ static constexpr i32 skImplPoliceSeenInside = 40;
 static constexpr i32 skImplPoliceSeenNear = 12;
 static constexpr i32 skImplPoliceArrested = 50;
 static constexpr i32 skImplPoliceIdRefused = 8;
+
+// how many traits the persona needs before anyone is asked who looks like it,
+//   and how sure looks are that someone pictured from memory
+static constexpr u32 skImplPoliceLooksPicture = 4u;
+static constexpr u8 skImplPoliceLooksPictured = 60u;
+
+// how many other cases' wanted are asked about at most, whoever is talked to
+static constexpr usize skImplPoliceWantedMost = 3u;
 static constexpr i32 skImplPoliceAlibiRefused = 10;
 static constexpr i32 skImplPoliceAtScene = 20;
 static constexpr i32 skImplPoliceContradicted = 30;
@@ -65,11 +73,16 @@ static constexpr csim::CalendarDuration skImplPoliceAlibiWindow = (
 static constexpr u32 skImplPoliceLooksLeast = 3u;
 static constexpr usize skImplPoliceLooksMost = 4u;
 
-// score it takes to send a case to the judge, how far ahead of the next the
-//   suspect has to be, in tenths, and the score that does without an alibi
-static constexpr i32 skImplPoliceSure = 50;
-static constexpr i32 skImplPoliceAhead = 13;
-static constexpr i32 skImplPoliceCertain = 90;
+// match it takes to send a case to the judge, how far ahead of the next the
+//   suspect has to be, and the match that does without asking for an alibi
+static constexpr i32 skImplPoliceSure = 60;
+static constexpr i32 skImplPoliceAhead = 10;
+static constexpr i32 skImplPoliceCertain = 85;
+
+// how many candidates are followed up at once, and how many leads are spent
+//   on one at the most
+static constexpr u32 skImplPoliceFollowed = 2u;
+static constexpr u32 skImplPoliceEffortMost = 12u;
 
 // how long a case goes without anything new, and at the most, before it is
 //   cold
@@ -162,19 +175,6 @@ auto impl_police_person_leads(
 	);
 }
 
-// returns how much the case holds against the person as it is
-static
-auto impl_police_score(PoliceCase const & policeCase, u32 const person) -> i32
-{
-	u32 const resolved = police_person_resolve(person);
-	auto const it = std::ranges::find(
-		policeCase.suspects,
-		resolved,
-		&PoliceSuspect::person
-	);
-	return it == policeCase.suspects.end() ? 0 : it->score;
-}
-
 // returns true if the person was already asked where it was
 static
 auto impl_police_alibi_asked(
@@ -201,17 +201,28 @@ auto impl_police_alibi_asked(
 	);
 }
 
-// returns the person a description stands for, or skPoliceNone
+// returns the person a witness suspects it was, or skPoliceNone
 static
 auto impl_police_described(
-	PoliceCase const & policeCase,
 	api::Description const & who,
 	csim::CalendarTimestamp const now
 ) -> u32
 {
-	if (who.name) { return police_person_of_name(*who.name, now); }
-	if (who.looks.count() < skImplPoliceLooksLeast) { return skPoliceNone; }
-	return police_person_described_in(policeCase, who.looks, now);
+	if (!who.suspected) { return skPoliceNone; }
+	return police_person_of_name(*who.suspected, now);
+}
+
+// returns the candidate the person is, if they are one and not ruled out
+static
+auto impl_police_viable(
+	PoliceCase const & policeCase,
+	u32 const person
+) -> bool
+{
+	PoliceCandidate const * const candidate = (
+		police_case_candidate(policeCase, person)
+	);
+	return candidate && !candidate->ruledOut;
 }
 
 // -----------------------------------------------------------------------------
@@ -233,6 +244,35 @@ auto impl_police_ask_alibi(
 	);
 	std::string const name = police_person_text(person);
 	if (answer.answered == api::Answered::Unable) { return; }
+	bool const forgot = (
+		answer.answered == api::Answered::Ignorant
+		|| (answer.answered == api::Answered::Told && !answer.place)
+	);
+	if (forgot) {
+		// -- doesn't remember, which holds nothing against them
+		(void)police_case_statement_add(
+			policeCase,
+			PoliceStatement {
+				.kind = PoliceStatementKind::Alibi,
+				.source = person,
+				.subject = person,
+				.place = std::nullopt,
+				.at = policeCase.happened,
+				.taken = work.now,
+				.credibility = 100u,
+				.officer = officer.id(),
+			},
+			PoliceLinkReason::About,
+			0
+		);
+		impl_police_radio(
+			work,
+			policeCase,
+			&officer,
+			std::format("{} doesn't remember where they were", name)
+		);
+		return;
+	}
 	if (answer.answered != api::Answered::Told || !answer.place) {
 		(void)police_case_statement_add(
 			policeCase,
@@ -406,6 +446,7 @@ auto impl_police_identified(
 	u32 const person = police_person_of_record(*answer.record, work.now);
 	PolicePerson & known = police_person_mut(person);
 	known.looks = answer.looks;
+	known.looksConfidence = 100u; // seen face to face
 	if (answer.record->home) { known.home = answer.record->home; }
 	(void)police_case_statement_add(
 		policeCase,
@@ -436,6 +477,198 @@ auto impl_police_identified(
 	return person;
 }
 
+// notes what a witness saw: the looks, a fact for the persona, apart from who
+//   they think it was
+static
+auto impl_police_sighting(
+	ImplWork const & work,
+	PoliceCase & policeCase,
+	api::Officer & officer,
+	u32 const source,
+	api::SightingAnswer const & answer
+) -> void
+{
+	api::Description const & who = answer.who;
+	u32 named = impl_police_described(who, work.now);
+	if (named != skPoliceNone && police_person_resolve(named) == source) {
+		named = skPoliceNone;
+	}
+
+	// -- being inside someone's home means something, inside a store little
+	bool const inside = answer.inside && policeCase.home;
+	u8 const sure = named == skPoliceNone ? u8 { 0u } : who.suspectedConfidence;
+	i32 const weight = inside ? skImplPoliceSeenInside : skImplPoliceSeenNear;
+	u32 const index = police_case_statement_add(
+		policeCase,
+		PoliceStatement {
+			.kind = (
+				inside
+				? PoliceStatementKind::SeenInside
+				: PoliceStatementKind::SeenNear
+			),
+			.source = source,
+			.subject = named,
+			.place = policeCase.place,
+			.at = answer.at,
+			.taken = work.now,
+			.credibility = 75u,
+			.officer = officer.id(),
+			.looks = who.looks,
+			.looksConfidence = who.looksConfidence,
+			.suspectedConfidence = sure,
+			.faceSeen = who.faceSeen,
+		},
+		PoliceLinkReason::About,
+		weight * sure / 100
+	);
+	if (who.looks.count() > 0u) {
+		police_case_link_add(
+			policeCase,
+			PoliceLink {
+				.reason = PoliceLinkReason::About,
+				.from = { PoliceNodeKind::Statement, index },
+				.to = {
+					PoliceNodeKind::Person,
+					police_case_persona_person(policeCase),
+				},
+				.weight = 0,
+			}
+		);
+	}
+	if (named != skPoliceNone) {
+		impl_police_person_leads(policeCase, named, work.now);
+	}
+	impl_police_radio(
+		work,
+		policeCase,
+		&officer,
+		std::format(
+			"{} saw someone {}: {} details{}",
+			police_person_text(source),
+			inside ? "inside" : "about",
+			who.looks.count(),
+			(
+				named == skPoliceNone
+				? std::string {}
+				: std::format(
+					", thinks it was {} ({})",
+					police_person_text(named),
+					sure >= 50u ? "sure" : "not sure"
+				)
+			)
+		)
+	);
+}
+
+// asks the person whether it knows anyone who looks like the persona, once
+//   the persona says enough to picture someone by
+static
+auto impl_police_looks_like(
+	ImplWork const & work,
+	PoliceCase & policeCase,
+	api::Officer & officer,
+	api::Seen const & seen,
+	u32 const person
+) -> void
+{
+	csim::CharacterTraits const looks = policeCase.persona.looks();
+	if (looks.count() < skImplPoliceLooksPicture) { return; }
+	api::LooksLikeAnswer const answer = officer.askWhoLooksLike(seen, looks);
+	if (answer.answered != api::Answered::Told) { return; }
+	u32 const stand = police_case_persona_person(policeCase);
+	for (api::Acquaintance const & known : answer.people) {
+		u32 const named = police_person_of_name(known.name, work.now);
+		u32 const resolved = police_person_resolve(named);
+		if (resolved == police_person_resolve(person)) { continue; }
+		PolicePerson & data = police_person_mut(resolved);
+		if (data.officer) { continue; }
+		data.looks.learn(known.looks);
+		data.looksConfidence = std::max<u8>(
+			data.looksConfidence,
+			skImplPoliceLooksPictured
+		);
+		(void)police_case_statement_add(
+			policeCase,
+			PoliceStatement {
+				.kind = PoliceStatementKind::Described,
+				.source = person,
+				.subject = resolved,
+				.place = std::nullopt,
+				.at = work.now,
+				.taken = work.now,
+				.credibility = 70u,
+				.officer = officer.id(),
+				.looks = known.looks,
+				.looksConfidence = skImplPoliceLooksPictured,
+			},
+			PoliceLinkReason::About,
+			0
+		);
+		police_case_link_add(
+			policeCase,
+			PoliceLink {
+				.reason = PoliceLinkReason::LooksLike,
+				.from = { PoliceNodeKind::Person, stand },
+				.to = { PoliceNodeKind::Person, resolved },
+				.weight = 0,
+			}
+		);
+		impl_police_person_leads(policeCase, resolved, work.now);
+		impl_police_radio(
+			work,
+			policeCase,
+			&officer,
+			std::format(
+				"{} says {} looks like who was seen",
+				police_person_text(person),
+				police_person_text(resolved)
+			)
+		);
+	}
+}
+
+// asks the person about who is wanted for the other open cases, the ones
+//   described best first, as officers do whoever they talk to
+static
+auto impl_police_wanted(
+	ImplWork const & work,
+	u32 const caseId,
+	api::Officer & officer,
+	api::Seen const & seen,
+	u32 const person
+) -> void
+{
+	std::vector<std::pair<u32, u32>> wanted {};
+	for (PoliceCase const & other : impl_police().cases) {
+		bool const open = (
+			other.id != caseId
+			&& (
+				other.status == PoliceCaseStatus::Queued
+				|| other.status == PoliceCaseStatus::Active
+			)
+		);
+		if (!open) { continue; }
+		u32 const traits = other.persona.looks().count();
+		if (traits < skImplPoliceLooksPicture) { continue; }
+		wanted.emplace_back(other.id, traits);
+	}
+	std::ranges::stable_sort(
+		wanted,
+		std::greater {},
+		&std::pair<u32, u32>::second
+	);
+	usize const most = std::min(wanted.size(), skImplPoliceWantedMost);
+	for (usize index = 0u; index < most; ++index) {
+		impl_police_looks_like(
+			work,
+			police_case_mut(wanted[index].first),
+			officer,
+			seen,
+			person
+		);
+	}
+}
+
 // talks to the person about the case, once it showed its id
 static
 auto impl_police_interview(
@@ -450,50 +683,12 @@ auto impl_police_interview(
 	api::SightingAnswer const answer = (
 		officer.askWhatSeen(seen, policeCase.place, policeCase.happened)
 	);
-	u32 const subject = (
+	bool const saw = (
 		answer.answered == api::Answered::Told
-		? impl_police_described(policeCase, answer.who, work.now)
-		: skPoliceNone
+		&& (answer.who.looks.count() > 0u || answer.who.suspected)
 	);
-	bool const self = (
-		subject != skPoliceNone && police_person_resolve(subject) == person
-	);
-	if (subject != skPoliceNone && !self) {
-		// being inside someone's home means something, inside a store little
-		bool const inside = (
-			answer.inside && answer.confidence >= 100u && policeCase.home
-		);
-		(void)police_case_statement_add(
-			policeCase,
-			PoliceStatement {
-				.kind = (
-					inside
-					? PoliceStatementKind::SeenInside
-					: PoliceStatementKind::SeenNear
-				),
-				.source = person,
-				.subject = subject,
-				.place = policeCase.place,
-				.at = answer.at,
-				.taken = work.now,
-				.credibility = 75u,
-				.officer = officer.id(),
-			},
-			PoliceLinkReason::About,
-			inside ? skImplPoliceSeenInside : skImplPoliceSeenNear
-		);
-		impl_police_person_leads(policeCase, subject, work.now);
-		impl_police_radio(
-			work,
-			policeCase,
-			&officer,
-			std::format(
-				"{} saw {} {}",
-				police_person_text(person),
-				police_person_text(subject),
-				inside ? "inside" : "hanging about"
-			)
-		);
+	if (saw) {
+		impl_police_sighting(work, policeCase, officer, person, answer);
 	} else if (answer.answered != api::Answered::Unable) {
 		(void)police_case_statement_add(
 			policeCase,
@@ -512,10 +707,16 @@ auto impl_police_interview(
 		);
 	}
 
-	// -- and where it was, if it is suspected
+	// -- who it knows that looks like who was seen, counting what it just said,
+	//   and like who is wanted for other cases
+	police_case_suspects_update(policeCase);
+	impl_police_looks_like(work, policeCase, officer, seen, person);
+	impl_police_wanted(work, policeCase.id, officer, seen, person);
+
+	// -- and where it was, if it could be them
 	police_case_suspects_update(policeCase);
 	bool const suspect = (
-		impl_police_score(policeCase, person) > 0
+		impl_police_viable(policeCase, person)
 		&& !impl_police_alibi_asked(policeCase, person)
 	);
 	if (suspect) {
@@ -538,6 +739,7 @@ auto impl_police_arrest(
 	if (!record) { return; }
 	u32 const person = police_person_of_record(*record, work.now);
 	police_person_mut(person).looks.learn(seen.looks);
+	police_person_mut(person).looksConfidence = 100u;
 	(void)police_case_statement_add(
 		policeCase,
 		PoliceStatement {
@@ -680,23 +882,69 @@ auto impl_police_visit(
 }
 
 // -----------------------------------------------------------------------------
-// -- desk work
+// -- the records line
 // -----------------------------------------------------------------------------
 
-// looks up who lives or works at the scene
+// asks city hall, noting what for so the answer can be put to use
 static
-auto impl_police_desk_residents(
-	ImplWork const & work,
-	PoliceCase & policeCase,
-	api::Officer * const officer
+auto impl_police_ask(
+	PoliceCase const & policeCase,
+	api::Officer & officer,
+	api::RecordsQuery const & query,
+	ImplPoliceWaitKind const kind,
+	u32 const person,
+	csim::CharacterTraits const & looks = {}
 ) -> void
 {
-	auto const note = [&](
-		std::vector<api::Record> const & records,
-		PoliceLinkReason const reason
-	) {
-		for (api::Record const & record : records) {
-			u32 const person = police_person_of_record(record, work.now);
+	u32 const ticket = officer.recordsAsk(query);
+	impl_police().waits.emplace_back(
+		ImplPoliceWait {
+			.ticket = ticket,
+			.caseId = policeCase.id,
+			.kind = kind,
+			.person = person,
+			.looks = looks,
+		}
+	);
+}
+
+// notes what a record says of where someone lives and works
+static
+auto impl_police_recorded(
+	api::Record const & record,
+	csim::CalendarTimestamp const now
+) -> u32
+{
+	u32 const person = police_person_of_record(record, now);
+	PolicePerson & known = police_person_mut(person);
+	if (record.home) { known.home = record.home; }
+	if (record.workplace) { known.workplace = record.workplace; }
+	if (record.workArea) { known.workArea = record.workArea; }
+	return person;
+}
+
+// puts what city hall answered to use, on the case it was asked for
+static
+auto impl_police_records(
+	ImplWork const & work,
+	api::RecordsAnswer const & answer
+) -> void
+{
+	std::vector<ImplPoliceWait> & waits = impl_police().waits;
+	auto const found = std::ranges::find(
+		waits,
+		answer.ticket,
+		&ImplPoliceWait::ticket
+	);
+	if (found == waits.end()) { return; }
+	ImplPoliceWait const wait = *found;
+	waits.erase(found);
+	if (wait.caseId >= police_cases().size()) { return; }
+	PoliceCase & policeCase = police_case_mut(wait.caseId);
+	policeCase.progressed = work.now;
+	auto const belong = [&](PoliceLinkReason const reason) {
+		for (api::Record const & record : answer.records) {
+			u32 const person = impl_police_recorded(record, work.now);
 			police_case_link_add(
 				policeCase,
 				PoliceLink {
@@ -708,34 +956,155 @@ auto impl_police_desk_residents(
 			);
 		}
 	};
-	std::vector<api::Record> const residents = (
-		work.station.residents(policeCase.place)
-	);
-	note(residents, PoliceLinkReason::LivesAt);
-	std::vector<api::Record> const staff = (
-		policeCase.home
-		? std::vector<api::Record> {}
-		: work.station.staff(policeCase.place)
-	);
-	note(staff, PoliceLinkReason::WorksAt);
-	impl_police_radio(
-		work,
+	switch (wait.kind) {
+		case ImplPoliceWaitKind::SceneResidents:
+			belong(PoliceLinkReason::LivesAt);
+			police_case_note(
+				policeCase,
+				work.now,
+				std::nullopt,
+				std::format(
+					"city hall: {} live at the scene",
+					answer.records.size()
+				)
+			);
+			return;
+		case ImplPoliceWaitKind::SceneStaff:
+			belong(PoliceLinkReason::WorksAt);
+			police_case_note(
+				policeCase,
+				work.now,
+				std::nullopt,
+				std::format(
+					"city hall: {} work at the scene",
+					answer.records.size()
+				)
+			);
+			return;
+		case ImplPoliceWaitKind::Person: {
+			if (answer.records.empty()) {
+				police_case_note(
+					policeCase,
+					work.now,
+					std::nullopt,
+					std::format(
+						"city hall has nobody called {}",
+						police_person_text(wait.person)
+					)
+				);
+				return;
+			}
+			u32 const person = impl_police_recorded(answer.records[0], work.now);
+			police_person_merge(person, wait.person);
+			u32 const resolved = police_person_resolve(person);
+			PolicePerson const & known = police_people()[resolved];
+			(void)police_case_statement_add(
+				policeCase,
+				PoliceStatement {
+					.kind = PoliceStatementKind::Records,
+					.source = skPoliceNone,
+					.subject = resolved,
+					.place = known.home,
+					.at = work.now,
+					.taken = work.now,
+					.credibility = 100u,
+				},
+				PoliceLinkReason::About,
+				0
+			);
+			impl_police_person_leads(policeCase, resolved, work.now);
+			police_case_note(
+				policeCase,
+				work.now,
+				std::nullopt,
+				std::format(
+					"city hall: {} lives at {}",
+					police_person_text(resolved),
+					impl_police_place_name(work, known.home)
+				)
+			);
+			return;
+		}
+		case ImplPoliceWaitKind::AlibiResidents:
+			for (api::Record const & record : answer.records) {
+				u32 const resident = impl_police_recorded(record, work.now);
+				if (resident == police_person_resolve(wait.person)) { continue; }
+				police_case_lead_add(
+					policeCase,
+					PoliceLead {
+						.kind = PoliceLeadKind::AskAbout,
+						.person = resident,
+						.subject = police_person_resolve(wait.person),
+						.added = work.now,
+					}
+				);
+				break;
+			}
+			return;
+		case ImplPoliceWaitKind::Acquaintance: {
+			if (answer.records.empty()) { return; }
+			u32 const person = impl_police_recorded(answer.records[0], work.now);
+			PolicePerson & known = police_person_mut(person);
+			known.looks.learn(wait.looks);
+			known.looksConfidence = std::max<u8>(known.looksConfidence, 60u);
+			police_case_link_add(
+				policeCase,
+				PoliceLink {
+					.reason = PoliceLinkReason::LooksLike,
+					.from = {
+						PoliceNodeKind::Person,
+						police_case_persona_person(policeCase),
+					},
+					.to = { PoliceNodeKind::Person, person },
+					.weight = 0,
+				}
+			);
+			impl_police_person_leads(policeCase, person, work.now);
+			return;
+		}
+	}
+}
+
+// -----------------------------------------------------------------------------
+// -- desk work
+// -----------------------------------------------------------------------------
+
+// asks city hall who lives or works at the scene
+static
+auto impl_police_desk_residents(
+	PoliceCase & policeCase,
+	api::Officer & officer
+) -> void
+{
+	impl_police_ask(
 		policeCase,
 		officer,
-		(
-			policeCase.home
-			? std::format("records show {} living at the scene", residents.size())
-			: std::format("records show {} working at the scene", staff.size())
-		)
+		api::RecordsQuery {
+			.kind = api::RecordsQueryKind::Residents,
+			.place = policeCase.place,
+		},
+		ImplPoliceWaitKind::SceneResidents,
+		skPoliceNone
+	);
+	if (policeCase.home) { return; }
+	impl_police_ask(
+		policeCase,
+		officer,
+		api::RecordsQuery {
+			.kind = api::RecordsQueryKind::Staff,
+			.place = policeCase.place,
+		},
+		ImplPoliceWaitKind::SceneStaff,
+		skPoliceNone
 	);
 }
 
-// looks up who has the name, and where they live
+// asks city hall who has the name, and where they live and work
 static
 auto impl_police_desk_records(
 	ImplWork const & work,
 	PoliceCase & policeCase,
-	api::Officer * const officer,
+	api::Officer & officer,
 	u32 const index
 ) -> void
 {
@@ -745,187 +1114,106 @@ auto impl_police_desk_records(
 		impl_police_person_leads(policeCase, resolved, work.now);
 		return;
 	}
-	std::optional<api::Record> const record = (
-		work.station.recordsByName(*person.name)
-	);
-	if (!record) {
-		impl_police_radio(
-			work,
-			policeCase,
-			officer,
-			std::format(
-				"nobody on record called {}",
-				police_person_text(resolved)
-			)
-		);
-		return;
-	}
-	u32 const found = police_person_of_record(*record, work.now);
-	police_person_merge(found, resolved);
-	(void)police_case_statement_add(
-		policeCase,
-		PoliceStatement {
-			.kind = PoliceStatementKind::Records,
-			.source = skPoliceNone,
-			.subject = found,
-			.place = record->home,
-			.at = work.now,
-			.taken = work.now,
-			.credibility = 100u,
-			.officer = officer ? std::optional { officer->id() } : std::nullopt,
-		},
-		PoliceLinkReason::About,
-		0
-	);
-	police_case_lead_add(
-		policeCase,
-		PoliceLead {
-			.kind = PoliceLeadKind::Visit,
-			.person = found,
-			.added = work.now,
-		}
-	);
-	impl_police_radio(
-		work,
+	impl_police_ask(
 		policeCase,
 		officer,
-		std::format(
-			"{} lives at {}, go talk to them",
-			police_person_text(found),
-			impl_police_place_name(work, record->home)
-		)
+		api::RecordsQuery {
+			.kind = api::RecordsQueryKind::Person,
+			.name = person.name,
+		},
+		ImplPoliceWaitKind::Person,
+		resolved
 	);
 }
 
-// finds who among those already known fits the description, on file or
-//   known to any officer
+// finds who fits the persona, among those already known and those any
+//   officer knows by face
 // returns false when nobody does yet, to try again later
 static
 auto impl_police_desk_looks(
 	ImplWork const & work,
 	PoliceCase & policeCase,
-	api::Officer * const officer,
-	u32 const index
+	api::Officer & officer
 ) -> bool
 {
-	u32 const resolved = police_person_resolve(index);
-	PolicePerson const person = police_people()[resolved];
-	if (person.id) { return true; }
-	std::vector<u32> fitting = police_people_fitting(person.looks, resolved);
-
-	// -- and whoever any officer knows by name who looks like that
-	for (api::Officer * const each : work.officers) {
-		for (
-			api::Acquaintance const & known
-			: each->acquaintances(person.looks)
-		) {
-			std::optional<api::Record> const record = (
-				work.station.recordsByName(known.name)
-			);
-			if (!record) { continue; }
-			u32 const other = police_person_of_record(*record, work.now);
-			police_person_mut(other).looks.learn(known.looks);
-			bool const add = (
-				other != resolved
-				&& !police_people()[other].officer
-				&& !std::ranges::contains(fitting, other)
-			);
-			if (add) { fitting.emplace_back(other); }
-		}
-	}
-	std::erase_if(
-		fitting,
-		[&](u32 const other) {
-			std::optional<api::Place> const home = police_people()[other].home;
-			return home && *home == policeCase.place;
-		}
-	);
-	std::string const name = police_person_text(resolved);
-	if (fitting.empty() || fitting.size() > skImplPoliceLooksMost) {
-		bool const first = std::ranges::none_of(
-			policeCase.leadsDone,
-			[&](PoliceLead const & lead) {
-				return (
-					lead.kind == PoliceLeadKind::Looks
-					&& police_person_resolve(lead.person) == resolved
-					&& lead.tries > 0u
-				);
-			}
-		);
-		if (!first) { return false; }
-		impl_police_radio(
-			work,
-			policeCase,
-			officer,
-			std::format(
-				"the description of {} fits {} on file",
-				name,
-				fitting.empty() ? "nobody" : "too many"
-			)
-		);
-		return false;
-	}
-
-	// -- them for sure, if only one does
 	police_case_suspects_update(policeCase);
-	i32 const score = impl_police_score(policeCase, resolved);
-	if (fitting.size() == 1u) {
-		police_case_link_add(
-			policeCase,
-			PoliceLink {
-				.reason = PoliceLinkReason::LooksMatch,
-				.from = { PoliceNodeKind::Person, resolved },
-				.to = { PoliceNodeKind::Person, fitting[0] },
-				.weight = 0,
-			}
-		);
-		police_person_merge(fitting[0], resolved);
-		impl_police_person_leads(policeCase, fitting[0], work.now);
-		impl_police_radio(
-			work,
-			policeCase,
-			officer,
-			std::format(
-				"{} matches the description of {}",
-				police_person_text(fitting[0]),
-				name
-			)
-		);
-		return true;
-	}
+	PolicePersona const & persona = policeCase.persona;
+	if (persona.sightings == 0u) { return true; }
+	u32 const stand = police_case_persona_person(policeCase);
 
-	// -- or could be any of a few
-	for (u32 const other : fitting) {
+	// -- on file
+	u32 found = 0u;
+	srat::slice<PolicePerson const> const people = police_people();
+	for (u32 index = 0u; index < people.size(); ++index) {
+		PolicePerson const & person = people[index];
+		bool const skip = (
+			person.sameAs != skPoliceNone
+			|| person.officer
+			|| person.persona
+			|| person.looks.count() == 0u
+			|| impl_police_belongs_there(policeCase, index)
+		);
+		if (skip) { continue; }
+		PolicePersonaFit const fit = police_persona_fit(persona, person.looks);
+		if (fit.clashes || fit.fit < 80u || fit.coverage < 60u) { continue; }
 		police_case_link_add(
 			policeCase,
 			PoliceLink {
 				.reason = PoliceLinkReason::LooksLike,
-				.from = { PoliceNodeKind::Person, resolved },
-				.to = { PoliceNodeKind::Person, other },
-				.weight = score / static_cast<i32>(fitting.size()),
+				.from = { PoliceNodeKind::Person, stand },
+				.to = { PoliceNodeKind::Person, index },
+				.weight = 0,
 			}
 		);
-		impl_police_person_leads(policeCase, other, work.now);
+		impl_police_person_leads(policeCase, index, work.now);
+		found += 1u;
+	}
+
+	// -- and anyone an officer knows by face, looked up at city hall
+	u32 asked = 0u;
+	csim::CharacterTraits const looks = persona.looks();
+	for (api::Officer * const each : work.officers) {
+		for (api::Acquaintance const & known : each->acquaintances(looks)) {
+			PolicePersonaFit const fit = police_persona_fit(persona, known.looks);
+			if (fit.clashes || fit.fit < 80u) { continue; }
+			u32 const person = police_person_of_name(known.name, work.now);
+			if (police_people()[police_person_resolve(person)].officer) {
+				continue;
+			}
+			impl_police_ask(
+				policeCase,
+				officer,
+				api::RecordsQuery {
+					.kind = api::RecordsQueryKind::Person,
+					.name = known.name,
+				},
+				ImplPoliceWaitKind::Acquaintance,
+				person,
+				known.looks
+			);
+			asked += 1u;
+		}
 	}
 	impl_police_radio(
 		work,
 		policeCase,
-		officer,
+		&officer,
 		std::format(
-			"{} people on file fit the description of {}",
-			fitting.size(),
-			name
+			"the persona fits {} on file, and {} we know of",
+			found,
+			asked
 		)
 	);
-	return true;
+	return found + asked > 0u;
 }
 
-// weighs where the person says it was against what others say
+// weighs where the person says it was against what others say, and asks who
+//   lives there, to ask them
 static
 auto impl_police_desk_alibi(
 	ImplWork const & work,
 	PoliceCase & policeCase,
-	api::Officer * const officer,
+	api::Officer & officer,
 	u32 const index
 ) -> void
 {
@@ -983,26 +1271,22 @@ auto impl_police_desk_alibi(
 			(agrees ? corroborated : contradicted) += 1u;
 		}
 
-		// -- someone to ask who would know, if it was at someone's home
-		for (api::Record const & record : work.station.residents(*claim.place)) {
-			u32 const resident = police_person_of_record(record, work.now);
-			if (police_person_resolve(resident) == resolved) { continue; }
-			police_case_lead_add(
-				policeCase,
-				PoliceLead {
-					.kind = PoliceLeadKind::AskAbout,
-					.person = resident,
-					.subject = resolved,
-					.added = work.now,
-				}
-			);
-			break;
-		}
+		// -- whoever lives where it says it was would know
+		impl_police_ask(
+			policeCase,
+			officer,
+			api::RecordsQuery {
+				.kind = api::RecordsQueryKind::Residents,
+				.place = claim.place,
+			},
+			ImplPoliceWaitKind::AlibiResidents,
+			resolved
+		);
 	}
 	impl_police_radio(
 		work,
 		policeCase,
-		officer,
+		&officer,
 		std::format(
 			"{}'s alibi: {} against it, {} for it",
 			police_person_text(resolved),
@@ -1017,7 +1301,7 @@ static
 auto impl_police_desk_other_cases(
 	ImplWork const & work,
 	PoliceCase & policeCase,
-	api::Officer * const officer,
+	api::Officer & officer,
 	u32 const index
 ) -> void
 {
@@ -1053,7 +1337,7 @@ auto impl_police_desk_other_cases(
 	impl_police_radio(
 		work,
 		policeCase,
-		officer,
+		&officer,
 		std::format(
 			"{} comes up in {} other cases",
 			police_person_text(resolved),
@@ -1068,19 +1352,19 @@ static
 auto impl_police_desk_resolve(
 	ImplWork const & work,
 	PoliceCase & policeCase,
-	api::Officer * const officer,
+	api::Officer & officer,
 	PoliceLead const & lead
 ) -> bool
 {
 	switch (lead.kind) {
 		case PoliceLeadKind::Residents:
-			impl_police_desk_residents(work, policeCase, officer);
+			impl_police_desk_residents(policeCase, officer);
 			return true;
 		case PoliceLeadKind::Records:
 			impl_police_desk_records(work, policeCase, officer, lead.person);
 			return true;
 		case PoliceLeadKind::Looks:
-			return impl_police_desk_looks(work, policeCase, officer, lead.person);
+			return impl_police_desk_looks(work, policeCase, officer);
 		case PoliceLeadKind::Alibi:
 			impl_police_desk_alibi(work, policeCase, officer, lead.person);
 			return true;
@@ -1090,10 +1374,227 @@ auto impl_police_desk_resolve(
 		case PoliceLeadKind::Canvass:
 		case PoliceLeadKind::Visit:
 		case PoliceLeadKind::AskAbout:
+		case PoliceLeadKind::Family:
+		case PoliceLeadKind::Colleagues:
 		case PoliceLeadKind::Count:
 			break;
 	}
 	return true;
+}
+
+// -----------------------------------------------------------------------------
+// -- asking about someone
+// -----------------------------------------------------------------------------
+
+// asks someone what the subject looks like, who they are close to, and where
+//   they were at the time
+// returns true if they had anything to say
+static
+auto impl_police_ask_around(
+	ImplWork const & work,
+	PoliceCase & policeCase,
+	api::Officer & officer,
+	api::Seen const & seen,
+	u32 const subject
+) -> bool
+{
+	u32 const resolved = police_person_resolve(subject);
+	PolicePerson const about = police_people()[resolved];
+	if (!about.name) { return false; }
+	csim::CharacterName const name = *about.name;
+	bool said = false;
+
+	// -- what they look like
+	api::DescribeAnswer const looks = officer.askDescribe(seen, name);
+	if (looks.answered == api::Answered::Unable) { return false; }
+	if (looks.answered == api::Answered::Told && looks.looks.count() > 0u) {
+		PolicePerson & known = police_person_mut(resolved);
+		known.looks.learn(looks.looks);
+		u8 const sure = static_cast<u8>(looks.confidence * 8u / 10u);
+		known.looksConfidence = std::max(known.looksConfidence, sure);
+		(void)police_case_statement_add(
+			policeCase,
+			PoliceStatement {
+				.kind = PoliceStatementKind::Described,
+				.source = skPoliceNone,
+				.subject = resolved,
+				.place = std::nullopt,
+				.at = work.now,
+				.taken = work.now,
+				.credibility = 70u,
+				.officer = officer.id(),
+				.looks = looks.looks,
+				.looksConfidence = looks.confidence,
+			},
+			PoliceLinkReason::About,
+			0
+		);
+		said = true;
+	}
+
+	// -- who they are close to, to ask in turn
+	api::RelativesAnswer const close = officer.askRelatives(seen, name);
+	u32 friends = 0u;
+	if (close.answered == api::Answered::Told) {
+		for (api::Relative const & relative : close.relatives) {
+			if (relative.relation == api::Relation::Family) { continue; }
+			u32 const other = police_person_of_name(relative.name, work.now);
+			if (police_person_resolve(other) == resolved) { continue; }
+			police_case_lead_add(
+				policeCase,
+				PoliceLead {
+					.kind = PoliceLeadKind::Records,
+					.person = other,
+					.added = work.now,
+				}
+			);
+			police_case_lead_add(
+				policeCase,
+				PoliceLead {
+					.kind = PoliceLeadKind::AskAbout,
+					.person = other,
+					.subject = resolved,
+					.added = work.now,
+				}
+			);
+			friends += 1u;
+			if (friends >= 2u) { break; }
+		}
+		if (!close.relatives.empty()) {
+			(void)police_case_statement_add(
+				policeCase,
+				PoliceStatement {
+					.kind = PoliceStatementKind::Relations,
+					.source = skPoliceNone,
+					.subject = resolved,
+					.place = std::nullopt,
+					.at = work.now,
+					.taken = work.now,
+					.credibility = 70u,
+					.officer = officer.id(),
+				},
+				PoliceLinkReason::About,
+				0
+			);
+			said = true;
+		}
+	}
+
+	// -- and where they were
+	api::WhereaboutsAnswer const where = (
+		officer.askWhereabouts(seen, name, policeCase.happened)
+	);
+	if (where.answered == api::Answered::Told && where.place) {
+		(void)police_case_statement_add(
+			policeCase,
+			PoliceStatement {
+				.kind = PoliceStatementKind::Whereabouts,
+				.source = skPoliceNone,
+				.subject = resolved,
+				.place = where.place,
+				.at = where.at,
+				.taken = work.now,
+				.credibility = 70u,
+				.officer = officer.id(),
+			},
+			PoliceLinkReason::About,
+			0
+		);
+		police_case_lead_add(
+			policeCase,
+			PoliceLead {
+				.kind = PoliceLeadKind::Alibi,
+				.person = resolved,
+				.added = work.now,
+			}
+		);
+		said = true;
+	}
+	if (said) {
+		impl_police_radio(
+			work,
+			policeCase,
+			&officer,
+			std::format(
+				"asked about {}: {} details, {} friends{}",
+				police_person_text(resolved),
+				looks.looks.count(),
+				friends,
+				(
+					where.place
+					? std::format(
+						", was at {}",
+						impl_police_place_name(work, where.place)
+					)
+					: std::string {}
+				)
+			)
+		);
+	}
+	return said;
+}
+
+// knocks at the subject's home and asks whoever answers about them, or
+//   talks to them if they come to the door themselves
+// returns true once anyone was asked
+static
+auto impl_police_family(
+	ImplWork const & work,
+	PoliceCase & policeCase,
+	api::Officer & officer,
+	u32 const subject
+) -> bool
+{
+	PolicePerson const & about = police_people()[police_person_resolve(subject)];
+	bool asked = false;
+	for (api::Seen const & seen : officer.knock()) {
+		api::IdAnswer const answer = officer.askId(seen);
+		bool const them = (
+			answer.record && about.id && answer.record->id == *about.id
+		);
+		if (them) {
+			u32 const person = (
+				impl_police_identified(work, policeCase, officer, answer)
+			);
+			if (!impl_police_alibi_asked(policeCase, person)) {
+				impl_police_ask_alibi(work, policeCase, officer, seen, person);
+			}
+			asked = true;
+			continue;
+		}
+		asked = (
+			impl_police_ask_around(work, policeCase, officer, seen, subject)
+			|| asked
+		);
+	}
+	return asked;
+}
+
+// asks whoever is about the subject's work about them
+// returns true once anyone was asked
+static
+auto impl_police_colleagues(
+	ImplWork const & work,
+	PoliceCase & policeCase,
+	api::Officer & officer,
+	u32 const subject
+) -> bool
+{
+	std::vector<api::Seen> around {};
+	for (api::Seen const & seen : officer.seen()) {
+		if (seen.distance <= skImplPoliceCanvassRange) {
+			around.emplace_back(seen);
+		}
+	}
+	std::ranges::stable_sort(around, std::less {}, &api::Seen::distance);
+	u32 asked = 0u;
+	for (api::Seen const & seen : around) {
+		if (impl_police_ask_around(work, policeCase, officer, seen, subject)) {
+			asked += 1u;
+		}
+		if (asked >= 2u) { break; }
+	}
+	return asked > 0u;
 }
 
 // -----------------------------------------------------------------------------
@@ -1131,11 +1632,26 @@ auto impl_police_lead_place(
 	PolicePerson const & person = (
 		police_people()[police_person_resolve(lead.person)]
 	);
+	if (lead.kind == PoliceLeadKind::Colleagues) {
+		if (!person.workplace || !person.workArea) { return std::nullopt; }
+		return std::optional { *person.workplace };
+	}
 	if (!person.home || !person.id) { return std::nullopt; }
 	return std::optional { *person.home };
 }
 
-// gives the officer the next lead it can work, if any
+// returns who a lead is spent on: who it is about, or else who it goes to
+static
+auto impl_police_lead_target(PoliceLead const & lead) -> u32
+{
+	u32 const target = (
+		lead.subject != skPoliceNone ? lead.subject : lead.person
+	);
+	return target == skPoliceNone ? target : police_person_resolve(target);
+}
+
+// gives the officer the next lead it can work, if any, and counts it against
+//   whoever it is spent on
 static
 auto impl_police_lead_take(
 	ImplWork const & work,
@@ -1156,6 +1672,24 @@ auto impl_police_lead_take(
 	if (it == policeCase.leads.end()) { return false; }
 	state.lead = *it;
 	state.headed = *impl_police_lead_place(policeCase, *it);
+	state.headedArea.reset();
+	if (it->kind == PoliceLeadKind::Colleagues) {
+		state.headedArea = police_people()[police_person_resolve(it->person)]
+			.workArea;
+	}
+	u32 const target = impl_police_lead_target(*it);
+	if (target != skPoliceNone) {
+		auto spent = std::ranges::find(
+			policeCase.effort,
+			target,
+			&std::pair<u32, u32>::first
+		);
+		if (spent == policeCase.effort.end()) {
+			policeCase.effort.emplace_back(target, 0u);
+			spent = policeCase.effort.end() - 1;
+		}
+		spent->second += 1u;
+	}
 	policeCase.leadsDone.emplace_back(*it);
 	policeCase.leads.erase(it);
 	state.stage = PoliceOfficerStage::Going;
@@ -1173,6 +1707,8 @@ auto impl_police_lead_length(
 		case PoliceLeadKind::Canvass: return skImplPoliceCanvass;
 		case PoliceLeadKind::Visit:
 		case PoliceLeadKind::AskAbout:
+		case PoliceLeadKind::Family:
+		case PoliceLeadKind::Colleagues:
 			return skImplPoliceDoorPatience;
 		case PoliceLeadKind::Residents:
 		case PoliceLeadKind::Records:
@@ -1185,13 +1721,20 @@ auto impl_police_lead_length(
 	return skImplPoliceDeskWork;
 }
 
-// sends the officer where it is headed, and returns true once there
+// sends the officer where it is headed, the area of it if there is one, and
+//   returns true once there
 static
 auto impl_police_go(
 	api::Officer & officer,
-	std::optional<api::Place> const headed
+	std::optional<api::Place> const headed,
+	std::optional<api::Area> const area = std::nullopt
 ) -> bool
 {
+	if (area) {
+		if (officer.inArea(*area)) { return true; }
+		officer.goToArea(*area);
+		return false;
+	}
 	if (!headed) {
 		if (officer.atStation()) { return true; }
 		officer.goToStation();
@@ -1213,35 +1756,57 @@ auto impl_police_lead_work(
 ) -> bool
 {
 	PoliceLead const lead = *state.lead;
+	bool const turn = (
+		(work.now - state.since).ticks % skImplPoliceTalkTicks == 0u
+	);
+	auto const nobody = [&]() {
+		impl_police_radio(
+			work,
+			policeCase,
+			&officer,
+			std::format(
+				"nobody to ask about {}",
+				police_person_text(impl_police_lead_target(lead))
+			)
+		);
+		impl_police_lead_retry(work, policeCase, lead);
+	};
 	switch (lead.kind) {
 		// -- talks to whoever is around, one at a time
 		case PoliceLeadKind::Canvass:
 			impl_police_runners(work, policeCase, officer);
-			if ((work.now - state.since).ticks % skImplPoliceTalkTicks == 0u) {
-				impl_police_canvass(work, policeCase, officer, state);
-			}
+			if (turn) { impl_police_canvass(work, policeCase, officer, state); }
 			return work.now >= state.busyUntil;
 
 		// -- knocks now and then, until someone comes to the door
 		case PoliceLeadKind::Visit:
 		case PoliceLeadKind::AskAbout: {
-			bool const knocks = (
-				(work.now - state.since).ticks % skImplPoliceTalkTicks == 0u
-			);
-			if (knocks && impl_police_visit(work, policeCase, officer, lead)) {
+			if (turn && impl_police_visit(work, policeCase, officer, lead)) {
 				return true;
 			}
 			if (work.now < state.busyUntil) { return false; }
-			impl_police_radio(
-				work,
-				policeCase,
-				&officer,
-				std::format(
-					"nobody answers for {}",
-					police_person_text(lead.person)
-				)
+			nobody();
+			return true;
+		}
+
+		// -- asks the family at home, or colleagues at work
+		case PoliceLeadKind::Family: {
+			bool const asked = (
+				turn && impl_police_family(work, policeCase, officer, lead.person)
 			);
-			impl_police_lead_retry(work, policeCase, lead);
+			if (asked) { return true; }
+			if (work.now < state.busyUntil) { return false; }
+			nobody();
+			return true;
+		}
+		case PoliceLeadKind::Colleagues: {
+			bool const asked = (
+				turn
+				&& impl_police_colleagues(work, policeCase, officer, lead.person)
+			);
+			if (asked) { return true; }
+			if (work.now < state.busyUntil) { return false; }
+			nobody();
 			return true;
 		}
 
@@ -1252,7 +1817,7 @@ auto impl_police_lead_work(
 		case PoliceLeadKind::Alibi:
 		case PoliceLeadKind::OtherCases: {
 			if (work.now < state.busyUntil) { return false; }
-			if (!impl_police_desk_resolve(work, policeCase, &officer, lead)) {
+			if (!impl_police_desk_resolve(work, policeCase, officer, lead)) {
 				impl_police_lead_retry(work, policeCase, lead);
 			}
 			return true;
@@ -1286,7 +1851,7 @@ auto impl_police_officer_update(
 
 	// -- on the way
 	if (state.stage == Stage::Going) {
-		if (!impl_police_go(officer, state.headed)) {
+		if (!impl_police_go(officer, state.headed, state.headedArea)) {
 			if (work.now - state.since >= skImplPoliceTravelMost) {
 				impl_police_lead_retry(work, policeCase, *state.lead);
 				state.lead.reset();
@@ -1305,7 +1870,7 @@ auto impl_police_officer_update(
 
 	// -- there, until done
 	if (state.stage != Stage::Working) { return; }
-	(void)impl_police_go(officer, state.headed);
+	(void)impl_police_go(officer, state.headed, state.headedArea);
 	if (!impl_police_lead_work(work, policeCase, officer, state)) { return; }
 	state.lead.reset();
 	if (officer.atStation()) {
@@ -1543,20 +2108,71 @@ auto impl_police_case_update(
 	if (!working) { return; }
 	police_case_suspects_update(policeCase);
 
-	// -- following up on the worst of them
-	if (!policeCase.suspects.empty()) {
-		u32 const top = policeCase.suspects[0].person;
-		impl_police_person_leads(policeCase, top, work.now);
-		if (police_people()[top].id) {
+	// -- no more leads on anyone clearly not the one
+	for (PoliceCandidate const & candidate : policeCase.candidates) {
+		if (!candidate.ruledOut) { continue; }
+		std::erase_if(
+			policeCase.leads,
+			[&](PoliceLead const & lead) {
+				return impl_police_lead_target(lead) == candidate.person;
+			}
+		);
+	}
+
+	// -- after the persona: on the likeliest two, until they are worth no more
+	u32 followed = 0u;
+	for (PoliceCandidate const & candidate : policeCase.candidates) {
+		if (candidate.ruledOut || candidate.effort >= skImplPoliceEffortMost) {
+			continue;
+		}
+		if (followed >= skImplPoliceFollowed) { break; }
+		followed += 1u;
+		u32 const person = candidate.person;
+		PolicePerson const & known = police_people()[person];
+		auto const add = [&](PoliceLeadKind const kind) {
 			police_case_lead_add(
 				policeCase,
-				PoliceLead {
-					.kind = PoliceLeadKind::OtherCases,
-					.person = top,
-					.added = work.now,
-				}
+				PoliceLead { .kind = kind, .person = person, .added = work.now }
 			);
+		};
+
+		// -- who they are, where they live and work
+		if (!known.id) {
+			if (known.name) { add(PoliceLeadKind::Records); }
+			continue;
 		}
+		add(PoliceLeadKind::OtherCases);
+
+		// -- what they look like, seen up close or from those who know them
+		if (candidate.coverage < 60u) {
+			add(PoliceLeadKind::Visit);
+			add(PoliceLeadKind::Family);
+			continue;
+		}
+
+		// -- where they were, and whether anyone backs it up
+		if (!impl_police_alibi_asked(policeCase, person)) {
+			add(PoliceLeadKind::Visit);
+			continue;
+		}
+		add(PoliceLeadKind::Family);
+		if (known.workArea) { add(PoliceLeadKind::Colleagues); }
+	}
+
+	// -- and nobody yet who fits what was seen
+	bool const looking = std::ranges::none_of(
+		policeCase.candidates,
+		[](PoliceCandidate const & candidate) { return !candidate.ruledOut; }
+	);
+	if (policeCase.persona.sightings > 0u && looking) {
+		police_case_lead_add(
+			policeCase,
+			PoliceLead {
+				.kind = PoliceLeadKind::Looks,
+				.person = police_case_persona_person(policeCase),
+				.added = work.now,
+			}
+		);
 	}
 
 	// -- sure enough to go to the judge
@@ -1571,20 +2187,25 @@ auto impl_police_case_update(
 			policeCase.suspects.size() > 1u ? policeCase.suspects[1].score : 0
 		);
 		bool const known = police_people()[top.person].id.has_value();
-		bool const ahead = top.score * 10 >= second * skImplPoliceAhead;
+		bool const ahead = top.score - second >= skImplPoliceAhead;
 		bool const checked = (
 			impl_police_alibi_asked(policeCase, top.person)
 			|| top.score >= skImplPoliceCertain
 		);
 		if (known && ahead && checked && top.score >= skImplPoliceSure) {
 			policeCase.accused = top.person;
+			PoliceCandidate const * const candidate = (
+				police_case_candidate(policeCase, top.person)
+			);
 			impl_police_radio(
 				work,
 				policeCase,
 				speaker,
 				std::format(
-					"sending the case against {} to the judge",
-					police_person_text(top.person)
+					"sending the case against {} to the judge, a {}% match: {}",
+					police_person_text(top.person),
+					top.score,
+					candidate ? candidate->reason : std::string {}
 				)
 			);
 			impl_police_unassign(policeCase, PoliceOfficerStage::Returning);
@@ -1593,8 +2214,16 @@ auto impl_police_case_update(
 		}
 	}
 
-	// -- or nowhere left to go
-	bool idle = policeCase.leads.empty();
+	// -- or nowhere left to go, nor anything still to hear from city hall
+	bool idle = (
+		policeCase.leads.empty()
+		&& std::ranges::none_of(
+			impl_police().waits,
+			[&](ImplPoliceWait const & wait) {
+				return wait.caseId == policeCase.id;
+			}
+		)
+	);
 	if (policeCase.pair != skPoliceNone) {
 		for (
 			PoliceOfficer const * const state
@@ -1603,8 +2232,15 @@ auto impl_police_case_update(
 			idle = idle && !state->lead;
 		}
 	}
+	// -- someone described well enough stays wanted until the case is old,
+	//   asked about by officers whoever they talk to
+	bool const wanted = (
+		policeCase.persona.looks().count() >= skImplPoliceLooksPicture
+	);
 	bool const stale = (
-		idle && work.now - policeCase.progressed >= skImplPoliceStale
+		idle
+		&& !wanted
+		&& work.now - policeCase.progressed >= skImplPoliceStale
 	);
 	bool const old = work.now - policeCase.reported >= skImplPoliceOld;
 	if (!stale && !old) { return; }
@@ -1670,6 +2306,13 @@ auto csim::logic::police_update(
 	// -- calls
 	for (api::TipReport const & report : station.tipLine()) {
 		(void)police_report_take(station, report);
+	}
+
+	// -- and what city hall answered
+	for (api::Officer * const officer : officers) {
+		for (api::RecordsAnswer const & answer : officer->recordsAnswers()) {
+			impl_police_records(work, answer);
+		}
 	}
 
 	// -- who works what

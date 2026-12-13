@@ -86,6 +86,22 @@ namespace csim
 }
 
 // -----------------------------------------------------------------------------
+// -- police witnesses
+// -----------------------------------------------------------------------------
+
+namespace csim
+{
+	struct CrimeNotice;
+
+	// returns how a witness describes who it saw: the looks it made out, and
+	//   who it takes them for, each with how sure it is
+	[[nodiscard]]
+	auto police_notice_description(
+		CrimeNotice const & notice
+	) -> api::Description;
+}
+
+// -----------------------------------------------------------------------------
 // -- police custody
 // -----------------------------------------------------------------------------
 

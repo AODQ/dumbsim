@@ -98,6 +98,8 @@ add_library(
 	logic/api/character-name.cpp
 	logic/police/police-case.cpp
 	logic/police/police-work.cpp
+	logic/police/police-persona.cpp
+	logic/admin/admin.cpp
 )
 target_include_directories(
 	crime-sim-logic
@@ -178,6 +180,7 @@ add_library(
 	src/sim/crime-plan.cpp
 	src/sim/crime-log.cpp
 	src/sim/police.cpp
+	src/sim/city-hall.cpp
 	src/sim/character-police.cpp
 	src/sim/door.cpp
 	src/sim/parcel.cpp

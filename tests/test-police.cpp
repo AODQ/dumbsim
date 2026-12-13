@@ -9,6 +9,8 @@
 #include <sim/executor.hpp>
 #include <sim/household.hpp>
 #include <sim/police.hpp>
+#include <sim/city-hall.hpp>
+#include <sim/character-routine.hpp>
 
 #include <api/police.hpp>
 #include <police/police.hpp>
@@ -33,7 +35,6 @@ namespace
 	public:
 		csim::CalendarTimestamp at { 100u };
 		std::vector<api::TipReport> calls {};
-		std::vector<api::Record> records {};
 		std::vector<std::pair<u32, u32>> filed {};
 		std::vector<std::pair<api::IdNumber, u32>> sentenced {};
 		std::vector<u32> released {};
@@ -61,26 +62,6 @@ namespace
 			return {};
 		}
 
-		auto residents(api::Place const) const
-			-> std::vector<api::Record> override
-		{
-			return {};
-		}
-
-		auto staff(api::Place const) const -> std::vector<api::Record> override
-		{
-			return {};
-		}
-
-		auto recordsByName(csim::CharacterName const name) const
-			-> std::optional<api::Record> override
-		{
-			for (api::Record const & record : records) {
-				if (record.name == name) { return record; }
-			}
-			return std::nullopt;
-		}
-
 		auto file(u32 const ticket, u32 const caseId) -> void override
 		{
 			filed.emplace_back(ticket, caseId);
@@ -102,14 +83,16 @@ namespace
 	};
 }
 
-// returns a call about a break in at the place, naming who did it
+// returns a call about a break in at the place, from someone who saw who did
+//   it and takes them for someone, fairly sure
 static
 auto test_call(
 	api::Place const place,
 	csim::CalendarTimestamp const at,
 	u16 const thief,
 	api::TipReport::Kind const kind,
-	std::optional<api::Record> const caller
+	std::optional<api::Record> const caller,
+	csim::CharacterTraits const & looks = {}
 ) -> api::TipReport
 {
 	return api::TipReport {
@@ -120,12 +103,26 @@ auto test_call(
 		.place = place,
 		.at = at,
 		.suspect = api::Description {
-			.name = csim::CharacterName { .given = 1u, .family = thief },
-			.looks = {},
+			.looks = looks,
+			.looksConfidence = 85u,
+			.suspected = csim::CharacterName { .given = 1u, .family = thief },
+			.suspectedConfidence = 70u,
+			.faceSeen = true,
 		},
 		.victim = true,
 		.confidence = 100u,
 	};
+}
+
+// returns looks of a tall person with dark hair
+static
+auto test_tall(u32 const hair = 2u) -> csim::CharacterTraits
+{
+	csim::CharacterTraits looks {};
+	looks.set(Trait::Height, 3u);
+	looks.set(Trait::HairColor, hair);
+	looks.set(Trait::Top, 1u);
+	return looks;
 }
 
 static
@@ -191,6 +188,72 @@ TEST_CASE("police [reports of the same crime make one case]") {
 	CHECK(has(logic::PoliceLeadKind::Records));
 	logic::police_clear();
 	CHECK(logic::police_cases().empty());
+}
+
+TEST_CASE("police [sightings build a persona, which rules out who clashes]") {
+	// arrange
+	logic::police_clear();
+	TestStation station {};
+	api::Place const home { 7u };
+	using Kind = api::TipReport::Kind;
+
+	// -- two callers saw someone tall with dark hair, one took them for
+	//   family 9, the other for family 10
+	api::Record const first = test_record(1u, 1u);
+	api::Record const second = test_record(2u, 2u);
+	u32 const id = logic::police_report_take(
+		station,
+		test_call(home, { 100u }, 9u, Kind::Past, first, test_tall())
+	);
+	(void)logic::police_report_take(
+		station,
+		test_call(home, { 110u }, 10u, Kind::Past, second, test_tall())
+	);
+	logic::PoliceCase & policeCase = logic::police_case_mut(id);
+
+	// -- family 9 turns out fair haired, family 10 dark haired, both tall
+	auto const person = [&](u16 const family) {
+		u32 const found = logic::police_person_of_name(
+			{ .given = 1u, .family = family },
+			{}
+		);
+		return logic::police_person_resolve(found);
+	};
+	logic::PolicePerson & clash = logic::police_person_mut(person(9u));
+	clash.id = api::IdNumber { 99u };
+	clash.looks = test_tall(5u);
+	clash.looksConfidence = 100u;
+	logic::PolicePerson & fits = logic::police_person_mut(person(10u));
+	fits.id = api::IdNumber { 100u };
+	fits.looks = test_tall();
+	fits.looksConfidence = 100u;
+
+	// act
+	logic::police_case_suspects_update(policeCase);
+
+	// assert
+	// -- what both saw is the persona
+	CHECK(policeCase.persona.sightings == 2u);
+	CHECK(policeCase.persona.value(Trait::Height) == 3u);
+	CHECK(policeCase.persona.value(Trait::HairColor) == 2u);
+
+	// -- whoever clashes with it is ruled out, whoever fits leads
+	logic::PoliceCandidate const * const ruled = (
+		logic::police_case_candidate(policeCase, person(9u))
+	);
+	logic::PoliceCandidate const * const leads = (
+		logic::police_case_candidate(policeCase, person(10u))
+	);
+	REQUIRE(ruled);
+	REQUIRE(leads);
+	CHECK(ruled->ruledOut);
+	CHECK_FALSE(leads->ruledOut);
+	CHECK(leads->fit == 100u);
+	CHECK(leads->match > ruled->match);
+	REQUIRE_FALSE(policeCase.suspects.empty());
+	CHECK(policeCase.suspects[0].person == person(10u));
+	CHECK_FALSE(leads->reason.empty());
+	logic::police_clear();
 }
 
 TEST_CASE("police [anonymous tips count for less]") {
@@ -485,4 +548,58 @@ TEST_CASE("police [a break in is called in, and officers work the case]") {
 	for (logic::PoliceCaseNote const & note : policeCase.notes) {
 		MESSAGE(csim::calendar_date(note.at).hour, ": ", note.text);
 	}
+}
+
+TEST_CASE("city hall [admins answer the records line in office hours]") {
+	// arrange
+	TestPoliceTown town {};
+	csim::CityHallCreateInfo const * const hall = csim::city_hall();
+	REQUIRE(hall);
+	usize admins = 0u;
+	for (entt::entity const worker : csim::workplace_workers(hall->workplace)) {
+		auto const & job = town.registry.get<csim::CharacterComponentJob>(worker);
+		admins += job.role == csim::JobRole::CityAdmin ? 1u : 0u;
+	}
+	CHECK(admins == 2u);
+
+	// -- someone in town asks who lives at a home, early on a weekday
+	town.run(
+		csim::calendar_days(1u).ticks + csim::calendar_hours(9u).ticks
+	);
+	csim::Household const household = csim::households()[3];
+	entt::entity const asker = csim::household_members(household)[0];
+	u32 const ticket = csim::city_hall_ask(
+		csim::CityHallAskInfo {
+			.registry = town.registry,
+			.asker = asker,
+			.group = 77u,
+			.query = api::RecordsQuery {
+				.kind = api::RecordsQueryKind::Residents,
+				.place = csim::police_place_of(csim::household_home(household)),
+			},
+			.timestamp = { town.tick },
+			.worker = 0u,
+		}
+	);
+
+	// act
+	std::vector<api::RecordsAnswer> answers {};
+	for (u32 step = 0u; step < 60u && answers.empty(); ++step) {
+		town.run(csim::calendar_minutes(1u).ticks);
+		answers = csim::city_hall_answers_take(77u);
+	}
+
+	// assert
+	REQUIRE(answers.size() == 1u);
+	CHECK(answers[0].ticket == ticket);
+	CHECK(
+		answers[0].records.size()
+		== csim::household_members(household).size()
+	);
+	for (api::Record const & record : answers[0].records) {
+		REQUIRE(record.home);
+		CHECK(record.home->id == csim::household_home(household).id);
+		CHECK(record.workplace);
+	}
+	CHECK(csim::city_hall_answers_take(77u).empty());
 }

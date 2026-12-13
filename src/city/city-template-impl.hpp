@@ -267,6 +267,9 @@ auto impl_city_template_venue(
 auto impl_city_template_police_station(
 	csim::CityTemplateInfo const & info
 ) -> csim::CityBuilding;
+auto impl_city_template_city_hall(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding;
 auto impl_city_template_church(
 	csim::CityTemplateInfo const & info
 ) -> csim::CityBuilding;

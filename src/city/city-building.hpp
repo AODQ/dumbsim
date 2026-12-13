@@ -51,6 +51,7 @@ namespace csim
 
 		// -- everyone's
 		PoliceStation,
+		CityHall,
 		Church,
 		Park,
 		SportsField,
@@ -100,6 +101,8 @@ namespace csim
 		ParcelDepot,
 		// where officers work from, opened once the town is staffed
 		Police,
+		// where the town's records are kept, opened once the town is staffed
+		CityHall,
 		// somewhere to be, with nothing else to it
 		Place,
 	};

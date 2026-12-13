@@ -30,6 +30,9 @@
 #include <sim/workplace.hpp>
 #include <sim/world-site.hpp>
 
+#include <admin/admin.hpp>
+#include <police/police.hpp>
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -864,6 +867,39 @@ auto impl_stats_police(
 		static_cast<f64>(truth.acquittedWrongly)
 	);
 	record.counter("police", "gone cold", static_cast<f64>(tally.cold));
+
+	// -- who each open case points to, and how well it can be described
+	std::vector<std::pair<f32, entt::entity>> best {};
+	u32 described = 0u;
+	for (
+		csim::logic::PoliceCase const & policeCase
+		: csim::logic::police_cases()
+	) {
+		if (csim::logic::police_case_retired(policeCase.status)) { continue; }
+		best.emplace_back(
+			policeCase.candidates.empty()
+			? 0.0f
+			: static_cast<f32>(policeCase.candidates[0].match),
+			entt::null
+		);
+		described += policeCase.persona.looks().count() >= 4u ? 1u : 0u;
+	}
+	record.spread(
+		"police",
+		"best candidate match, open cases",
+		std::move(best),
+		{ .unit = "%" }
+	);
+	record.gauge(
+		"police",
+		"open cases with someone described to ask about",
+		static_cast<f32>(described)
+	);
+	record.counter(
+		"police",
+		"records answered by city hall",
+		static_cast<f64>(csim::logic::admin_answered())
+	);
 }
 
 // how people come across to anyone watching, and homes nobody lives in

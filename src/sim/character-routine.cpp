@@ -474,3 +474,29 @@ auto csim::characters_routine_schedule_add(Schedule const schedule) -> void
 		}
 	);
 }
+
+auto csim::character_on_shift(
+	entt::registry const & registry,
+	entt::entity const character,
+	CalendarTimestamp const now
+) -> bool
+{
+	auto const * const job = registry.try_get<CharacterComponentJob>(character);
+	if (!job) { return false; }
+	u64 const day = calendar_day_index(now);
+	u64 const time = now.tick % skCalendarTicksPerDay;
+	u64 const start = job->shift.start.ticks;
+	u64 const end = start + job->shift.length.ticks;
+	bool const today = (
+		work_shift_on_weekday(job->shift, calendar_weekday(day))
+		&& time >= start
+		&& time < end
+	);
+	bool const lastNight = (
+		day > 0u
+		&& end > skCalendarTicksPerDay
+		&& work_shift_on_weekday(job->shift, calendar_weekday(day - 1u))
+		&& time < end - skCalendarTicksPerDay
+	);
+	return today || lastNight;
+}

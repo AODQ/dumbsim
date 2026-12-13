@@ -6,6 +6,7 @@
 #include <sim/character-memory.hpp>
 #include <sim/character-name.hpp>
 #include <sim/character-personality.hpp>
+#include <sim/character-police.hpp>
 #include <sim/character-romance.hpp>
 #include <sim/character-routine.hpp>
 #include <sim/character.hpp>
@@ -45,6 +46,15 @@ static constexpr i32 skImplQuestionOthersDistrust = 10;
 
 // how much of a push being asked is
 static constexpr i32 skImplQuestionPush = 25;
+
+// how well someone has to be known to be pictured from a description, in
+//   percent, how many traits have to match, and how many are named at most
+static constexpr u32 skImplQuestionPictures = 10u;
+static constexpr u32 skImplQuestionLooksShared = 3u;
+static constexpr usize skImplQuestionLooksMost = 3u;
+
+// how much more open anyone is to a police officer, who has a right to ask
+static constexpr i32 skImplQuestionOfficer = 20;
 
 // bluntness from which people would rather not answer than lie
 static constexpr u8 skImplQuestionBlunt = 70u;
@@ -217,7 +227,12 @@ auto csim::character_question_open(
 		(character_personality(registry, character).outspokenness - 50) / 2
 	);
 	i32 const push = asked ? skImplQuestionPush : 0;
-	return close + outspoken + push >= impl_question_private(topic);
+	i32 const badge = (
+		registry.all_of<CharacterComponentOfficer>(other)
+		? skImplQuestionOfficer
+		: 0
+	);
+	return close + outspoken + push + badge >= impl_question_private(topic);
 }
 
 // returns the topic the speaker would like to know about the other, if any
@@ -815,6 +830,57 @@ auto csim::character_question_answer(
 		stay ? CommunicationAnswer::Told : CommunicationAnswer::Ignorant
 	);
 	return content;
+}
+
+auto csim::character_question_looks_like(
+	entt::registry const & registry,
+	entt::entity const character,
+	entt::entity const asker,
+	CharacterTraits const & looks
+) -> std::optional<std::vector<CharacterLooksLike>>
+{
+	CharacterComponentMemory const * const memory = (
+		impl_question_memory(registry, character)
+	);
+	if (!memory) { return std::vector<CharacterLooksLike> {}; }
+	bool const open = character_question_open(
+		registry,
+		character,
+		asker,
+		MemoryTopic::Prowler,
+		true
+	);
+	if (!open) { return std::nullopt; }
+
+	// -- everyone it knows well enough to picture, who looks like that
+	struct Fit { CharacterLooksLike who; u32 shared; };
+	std::vector<Fit> fits {};
+	MemoryPersonaTable const & personas = memory->personas();
+	for (MemoryPersona const persona : personas.personas()) {
+		MemoryPersonaData const & data = personas.data(persona);
+		CharacterTraits const & traits = data.appearance.traits;
+		bool const fitsLooks = (
+			data.name
+			&& memory_persona_familiarity_percent(data.familiarity)
+				>= skImplQuestionPictures
+			&& traits.shared(looks) >= skImplQuestionLooksShared
+			&& traits.agrees(looks)
+		);
+		if (!fitsLooks) { continue; }
+		fits.emplace_back(
+			Fit {
+				.who = { .name = *data.name, .looks = traits },
+				.shared = traits.shared(looks),
+			}
+		);
+	}
+	std::ranges::stable_sort(fits, std::greater {}, &Fit::shared);
+	std::vector<CharacterLooksLike> people {};
+	for (Fit const & fit : fits) {
+		if (people.size() >= skImplQuestionLooksMost) { break; }
+		people.emplace_back(fit.who);
+	}
+	return people;
 }
 
 auto csim::character_question_reply(

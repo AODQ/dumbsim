@@ -772,6 +772,16 @@ auto impl_crime_caught(
 			),
 			.inside = true,
 			.timestamp = now,
+			// a good look, close up, at someone caught at it
+			.faceSeen = true,
+			.familiarity = static_cast<u8>(
+				persona
+				? csim::memory_persona_familiarity_percent(
+					memory.personas().data(*persona).familiarity
+				)
+				: 0u
+			),
+			.suspicious = true,
 		}
 	);
 

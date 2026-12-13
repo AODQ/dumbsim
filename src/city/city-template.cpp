@@ -1101,6 +1101,7 @@ auto impl_city_palette(csim::CityTemplateInfo const & info) -> ImplCityPalette
 		case CityUse::Restaurant: return { M::Brick, M::Tiles };
 		case CityUse::GamesHall: return { M::Steel, M::Carpet };
 		case CityUse::PoliceStation: return { M::Stone, M::Tiles };
+		case CityUse::CityHall: return { M::Stone, M::Carpet };
 		case CityUse::Church: return { M::Stone, M::Carpet };
 		default: break;
 	}
@@ -1159,6 +1160,8 @@ auto csim::city_template_build(CityTemplateInfo const & info) -> CityBuilding
 				return impl_city_template_venue(info);
 			case CityUse::PoliceStation:
 				return impl_city_template_police_station(info);
+			case CityUse::CityHall:
+				return impl_city_template_city_hall(info);
 			case CityUse::Church: return impl_city_template_church(info);
 			case CityUse::Park: return impl_city_template_park(info);
 			case CityUse::SportsField: return impl_city_template_sports_field(
@@ -1202,6 +1205,7 @@ auto csim::city_template_frame_min(CityUse const use) -> i32v2
 		case CityUse::Restaurant: return { 16, 16 };
 		case CityUse::GamesHall: return { 22, 18 };
 		case CityUse::PoliceStation: return { 20, 18 };
+		case CityUse::CityHall: return { 20, 18 };
 		case CityUse::Church: return { 22, 18 };
 		case CityUse::Park: return { 24, 20 };
 		case CityUse::SportsField: return { 40, 34 };

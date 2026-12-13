@@ -45,6 +45,12 @@ struct ImplScenarioCityResidents {
 	std::optional<csim::Workplace> farm;
 };
 
+// where city hall stands, and its desks
+struct ImplScenarioCityHall {
+	csim::WorldSite site;
+	csim::ZoneRegion desks;
+};
+
 struct ImplScenarioData {
 	csim::ScenarioKind kind;
 	entt::registry * registry;
@@ -70,6 +76,8 @@ struct ImplScenarioData {
 	std::optional<csim::CityPlan> cityPlan {};
 	// the police station, staffed once everyone has a job
 	std::optional<ImplScenarioPolice> police {};
+	// city hall, staffed once everyone has a job
+	std::optional<ImplScenarioCityHall> cityHall {};
 };
 
 // how a kind of tram line is laid out, as if running across: a track along

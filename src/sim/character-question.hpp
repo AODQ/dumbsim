@@ -11,6 +11,7 @@
 #include <entt/entity/registry.hpp>
 
 #include <optional>
+#include <vector>
 
 // -----------------------------------------------------------------------------
 // -- character question
@@ -50,6 +51,22 @@ namespace csim
 		entt::registry const & registry,
 		ConversationQuestion const & question
 	) -> CommunicationContent;
+
+	// someone the one asked knows by name, and how it remembers them looking
+	struct CharacterLooksLike {
+		CharacterName name;
+		CharacterTraits looks;
+	};
+
+	// returns who the character knows that looks like that, best first, at
+	//   most a few; nullopt if it won't say to the asker. Anyone may ask
+	[[nodiscard]]
+	auto character_question_looks_like(
+		entt::registry const & registry,
+		entt::entity const character,
+		entt::entity const asker,
+		CharacterTraits const & looks
+	) -> std::optional<std::vector<CharacterLooksLike>>;
 
 	// returns what whoever asked has to say to an answer, if it feels anything
 	//   about it

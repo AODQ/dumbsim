@@ -128,6 +128,7 @@ auto impl_city_name(
 		case csim::CityUse::House: return "house";
 		case csim::CityUse::Church: return "church";
 		case csim::CityUse::PoliceStation: return "police station";
+		case csim::CityUse::CityHall: return "city hall";
 	}
 	return "lot";
 }
@@ -624,6 +625,21 @@ auto csim::city_program_assign(
 		program,
 		ImplCityWant {
 			.use = CityUse::PoliceStation,
+			.zones = core | urban | commercial,
+			.spacing = 0,
+			.block = false,
+			.towardsCenter = 3,
+			.cornerBonus = false,
+			.avenueBonus = true,
+		},
+		1u
+	);
+
+	// -- the one city hall, in the middle
+	impl_city_want_many(
+		program,
+		ImplCityWant {
+			.use = CityUse::CityHall,
 			.zones = core | urban | commercial,
 			.spacing = 0,
 			.block = false,

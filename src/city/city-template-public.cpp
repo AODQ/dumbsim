@@ -208,6 +208,73 @@ auto impl_city_template_police_station(
 }
 
 // -----------------------------------------------------------------------------
+// -- city hall
+// -----------------------------------------------------------------------------
+
+auto impl_city_template_city_hall(
+	csim::CityTemplateInfo const & info
+) -> csim::CityBuilding
+{
+	csim::CityBuilding building {};
+	i32 const ground = csim::skCityFloorGround;
+	i32v2 const frame = csim::city_lot_frame(*info.lot);
+
+	// -- paved, the hall set back behind its steps
+	impl_city_paint(
+		building,
+		ground,
+		impl_city_box(0, 0, frame.x, frame.y),
+		skImplCityConcrete
+	);
+	i32 const width = i32_min(frame.x - 2, 18);
+	i32 const depth = i32_min(frame.y - 4, 14);
+	i32 const left = (frame.x - width) / 2;
+	i32 const top = 3;
+	i32bbox2 const hall = impl_city_box(left, top, width, depth);
+	i32 const doorX = (hall.min.x + hall.max.x) / 2;
+	srat::array<i32v2, 2> const doors {{
+		{ doorX, hall.min.y },
+		{ doorX + 1, hall.min.y },
+	}};
+	impl_city_walls(building, ground, hall, { doors.ptr(), doors.size() });
+	for (i32 const side : { -3, 4 }) {
+		impl_city_dot(
+			building,
+			ground,
+			{ doorX + side, hall.min.y },
+			skImplCityWindow
+		);
+	}
+
+	// -- one hall of desks, where the records are kept
+	u32 const site = impl_city_site(
+		building,
+		impl_city_site_place(
+			info.name,
+			csim::WorldSiteKind::Workplace,
+			csim::CitySitePurpose::CityHall
+		)
+	);
+	impl_city_area(
+		building,
+		ground,
+		{ hall.min + i32v2 { 1, 1 }, hall.max - i32v2 { 1, 1 } },
+		info.name + " desks",
+		csim::WorldSiteAreaRole::Desks,
+		site
+	);
+	for (i32 x = hall.min.x + 3; x < hall.max.x - 2; x += 4) {
+		impl_city_paint(
+			building,
+			ground,
+			{ { x, hall.max.y - 3 }, { x + 1, hall.max.y - 3 } },
+			skImplCityFurniture
+		);
+	}
+	return building;
+}
+
+// -----------------------------------------------------------------------------
 // -- churches
 // -----------------------------------------------------------------------------
 

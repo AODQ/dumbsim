@@ -2,7 +2,10 @@
 
 #include <app/police-board.hpp>
 
+#include <core/core-enum.hpp>
+
 #include <sim/character-name.hpp>
+#include <sim/character-traits.hpp>
 #include <sim/character-police.hpp>
 #include <sim/crime.hpp>
 #include <sim/police.hpp>
@@ -376,6 +379,107 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 // -- evidence board
 // -----------------------------------------------------------------------------
 
+// lists what the persona is, trait by trait, with how strongly each stands
+static
+auto impl_police_persona_table(logic::PolicePersona const & persona) -> void
+{
+	ImGui::TextDisabled("from %u sightings", persona.sightings);
+	ImGuiTableFlags const flags = (
+		ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders
+		| ImGuiTableFlags_SizingStretchProp
+	);
+	if (!ImGui::BeginTable("persona", 3, flags)) { return; }
+	ImGui::TableSetupColumn("trait");
+	ImGui::TableSetupColumn("seen as");
+	ImGui::TableSetupColumn("how sure");
+	ImGui::TableHeadersRow();
+	f32 most = 0.0f;
+	for (u32 index = 0u; index < csim::skCharacterTraitCount; ++index) {
+		most = std::max(
+			most,
+			persona.strength(static_cast<csim::CharacterTrait>(index))
+		);
+	}
+	for (u32 index = 0u; index < csim::skCharacterTraitCount; ++index) {
+		auto const trait = static_cast<csim::CharacterTrait>(index);
+		u32 const value = persona.value(trait);
+		if (value == 0u) { continue; }
+		f32 const strength = persona.strength(trait);
+		std::string_view const name = csim::enum_name(trait);
+		std::string_view const seen = (
+			csim::character_trait_value_name(trait, value)
+		);
+		ImGui::TableNextRow();
+		ImGui::TableNextColumn();
+		ImGui::Text("%.*s", static_cast<int>(name.size()), name.data());
+		ImGui::TableNextColumn();
+		ImGui::Text("%.*s", static_cast<int>(seen.size()), seen.data());
+		ImGui::TableNextColumn();
+		ImGui::ProgressBar(
+			most > 0.0f ? strength / most : 0.0f,
+			ImVec2(-1.0f, 0.0f),
+			strength > 0.0f ? "" : "split"
+		);
+	}
+	ImGui::EndTable();
+}
+
+// lists everyone the case could be about, how they weigh up, and how much
+//   was spent on each, to see when officers chase someone who doesn't fit
+static
+auto impl_police_candidates_table(logic::PoliceCase const & policeCase) -> void
+{
+	ImGuiTableFlags const flags = (
+		ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders
+		| ImGuiTableFlags_SizingStretchProp
+	);
+	if (!ImGui::BeginTable("candidates", 8, flags)) { return; }
+	ImGui::TableSetupColumn("person");
+	ImGui::TableSetupColumn("match");
+	ImGui::TableSetupColumn("fit");
+	ImGui::TableSetupColumn("looks known");
+	ImGui::TableSetupColumn("named");
+	ImGui::TableSetupColumn("alibi");
+	ImGui::TableSetupColumn("leads spent");
+	ImGui::TableSetupColumn("why");
+	ImGui::TableHeadersRow();
+	for (logic::PoliceCandidate const & candidate : policeCase.candidates) {
+		// spending on someone who doesn't fit is a rabbit hole
+		bool const hole = (
+			candidate.effort >= 4u && (candidate.ruledOut || candidate.match < 30u)
+		);
+		ImGui::TableNextRow();
+		if (hole) {
+			ImGui::TableSetBgColor(
+				ImGuiTableBgTarget_RowBg0,
+				IM_COL32(110, 40, 40, 160)
+			);
+		}
+		ImGui::TableNextColumn();
+		std::string const name = logic::police_person_text(candidate.person);
+		ImGui::TextUnformatted(name.c_str());
+		ImGui::TableNextColumn();
+		if (candidate.ruledOut) {
+			ImGui::TextDisabled("ruled out");
+		} else {
+			ImGui::Text("%u%%", candidate.match);
+		}
+		ImGui::TableNextColumn();
+		ImGui::Text("%u%%", candidate.fit);
+		ImGui::TableNextColumn();
+		ImGui::Text("%u%%", candidate.coverage);
+		ImGui::TableNextColumn();
+		ImGui::Text("%u%%", candidate.named);
+		ImGui::TableNextColumn();
+		ImGui::Text("-%u +%u", candidate.contradicted, candidate.corroborated);
+		ImGui::TableNextColumn();
+		ImGui::Text("%u", candidate.effort);
+		ImGui::TableNextColumn();
+		ImGui::TextWrapped("%s", candidate.reason.c_str());
+	}
+	ImGui::EndTable();
+}
+
 auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 {
 	if (info.state.focusBoard) {
@@ -449,6 +553,9 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20.0f);
 	if (ImGui::BeginCombo("##suspect", preview.c_str())) {
 		std::vector<u32> people {};
+		if (policeCase.personaPerson != logic::skPoliceNone) {
+			people.emplace_back(policeCase.personaPerson);
+		}
 		if (primary) { people.emplace_back(*primary); }
 		for (logic::PoliceSuspect const & suspect : policeCase.suspects) {
 			if (!std::ranges::contains(people, suspect.person)) {
@@ -469,7 +576,14 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		}
 		ImGui::EndCombo();
 	}
-	if (policeCase.status == logic::PoliceCaseStatus::Review && board.suspect) {
+	bool const persona = (
+		board.suspect && *board.suspect == policeCase.personaPerson
+	);
+	if (
+		policeCase.status == logic::PoliceCaseStatus::Review
+		&& board.suspect
+		&& !persona
+	) {
 		PoliceBridgeInfo const bridge {
 			.registry = info.registry,
 			.timestamp = info.now,
@@ -494,6 +608,25 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 				board.suspect
 			);
 		}
+	}
+
+	// -- why they are suspected, or who was seen
+	logic::PoliceCandidate const * const candidate = (
+		board.suspect && !persona
+		? logic::police_case_candidate(policeCase, *board.suspect)
+		: nullptr
+	);
+	if (candidate) {
+		ImGui::TextWrapped(
+			"%s: %s",
+			candidate->ruledOut
+				? "ruled out"
+				: std::format("{}% match", candidate->match).c_str(),
+			candidate->reason.c_str()
+		);
+	}
+	if (persona) {
+		impl_police_persona_table(policeCase.persona);
 	}
 
 	// -- the board, and what it shows
@@ -622,6 +755,14 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 			for (logic::PoliceLead const & lead : policeCase.leadsDone) {
 				row(lead, true);
 			}
+			ImGui::EndTabItem();
+		}
+		std::string const candidatesLabel = std::format(
+			"candidates ({})###candidates",
+			policeCase.candidates.size()
+		);
+		if (ImGui::BeginTabItem(candidatesLabel.c_str())) {
+			impl_police_candidates_table(policeCase);
 			ImGui::EndTabItem();
 		}
 		ImGui::EndTabBar();

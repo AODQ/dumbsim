@@ -251,6 +251,14 @@ auto impl_scenario_city_building_create(
 					.release = *release,
 				};
 				break;
+			case csim::CitySitePurpose::CityHall:
+				// -- staffed with the town's other services
+				if (data.cityHall) { break; }
+				data.cityHall = ImplScenarioCityHall {
+					.site = sites[index],
+					.desks = *region,
+				};
+				break;
 			case csim::CitySitePurpose::Store:
 			case csim::CitySitePurpose::Place:
 				break;

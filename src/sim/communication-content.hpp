@@ -106,6 +106,11 @@ namespace csim
 		PoliceReport,
 		// one officer telling its partner something over the radio
 		Radio,
+
+		// -- city hall
+		// asks city hall's records line something, and its answer
+		RecordsRequest,
+		RecordsAnswer,
 	};
 
 	// a place and a window of time, for plans
@@ -178,6 +183,13 @@ namespace csim
 		u32 debugCrime { UINT32_MAX };
 		// the teller won't give a name
 		bool anonymous { false };
+		// what the teller made out of the looks of whoever did it, and how
+		//   sure of them it is, apart from how sure it is of who it was, the
+		//   first actor of the report, when named
+		CharacterTraits looks {};
+		u8 looksConfidence { 0u };
+		u8 suspectedConfidence { 0u };
+		bool faceSeen { false };
 
 		auto operator<=>(CommunicationPolice const &) const = default;
 	};

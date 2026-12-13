@@ -26,6 +26,8 @@ namespace csim
 		Courier,
 		// works cases out of the police station
 		Officer,
+		// keeps the town's records at city hall
+		CityAdmin,
 	};
 
 	struct CharacterComponentJob {
@@ -52,6 +54,15 @@ namespace csim
 	auto characters_routine_attend(
 		CharactersRoutineInfo const & routineInfo
 	) -> void;
+
+	// returns true if the character's shift at work is on now, including one
+	//   that started the day before
+	[[nodiscard]]
+	auto character_on_shift(
+		entt::registry const & registry,
+		entt::entity const character,
+		CalendarTimestamp const now
+	) -> bool;
 
 	// adds the routine systems to the schedule
 	auto characters_routine_schedule_add(Schedule const schedule) -> void;

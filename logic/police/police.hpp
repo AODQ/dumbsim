@@ -32,17 +32,23 @@ namespace csim::logic
 
 	struct PolicePerson {
 		std::optional<CharacterName> name;
-		// what anyone made out of their looks
+		// what anyone made out of their looks, and how sure the police are of
+		//   them, out of 100, all of it when an officer saw them up close
 		CharacterTraits looks;
+		u8 looksConfidence { 0u };
 		// who they are for certain, once their id was seen
 		std::optional<api::IdNumber> id {};
-		// where they live, once known
+		// where they live and work, once known
 		std::optional<api::Place> home {};
+		std::optional<api::Place> workplace {};
+		std::optional<api::Area> workArea {};
 		// seen to be the same as another person, whose index it is
 		u32 sameAs { skPoliceNone };
 		CalendarTimestamp noted {};
 		// an officer of the station
 		bool officer { false };
+		// stands for a case's suspected persona, rather than anyone real
+		bool persona { false };
 	};
 
 	// every person the police know of, in the order they were noted
@@ -122,6 +128,10 @@ namespace csim::logic
 		Arrested,
 		// looked up in records
 		Records,
+		// someone saying what the subject looks like, and who they are close
+		//   to
+		Described,
+		Relations,
 		Count,
 	};
 
@@ -140,6 +150,12 @@ namespace csim::logic
 		u8 credibility;
 		// the officer who took it, if any
 		std::optional<api::IdNumber> officer {};
+		// for sightings: the looks made out, a fact, and how sure the witness
+		//   was of them, apart from how sure it was of who it was, the subject
+		CharacterTraits looks {};
+		u8 looksConfidence { 0u };
+		u8 suspectedConfidence { 0u };
+		bool faceSeen { false };
 	};
 
 	[[nodiscard]]
@@ -229,6 +245,12 @@ namespace csim::logic
 		Alibi,
 		// whether the person turns up in other cases
 		OtherCases,
+		// -- in the field, again
+		// asking the person's family what they look like, and who their
+		//   friends are
+		Family,
+		// asking at the person's work where they were, and what they look like
+		Colleagues,
 		Count,
 	};
 
@@ -286,6 +308,54 @@ namespace csim::logic
 		std::string text;
 	};
 
+	// who the suspect is, as far as every sighting goes: for each trait, how
+	//   much was said for each of its values
+	struct PolicePersona {
+		srat::array<srat::array<f32, 8>, skCharacterTraitCount> votes {};
+		// sightings it was built from
+		u32 sightings { 0u };
+
+		// returns the trait's most likely value, and how strongly it stands
+		//   out from the others, zero for nothing known
+		[[nodiscard]]
+		auto value(CharacterTrait const trait) const -> u32;
+
+		[[nodiscard]]
+		auto strength(CharacterTrait const trait) const -> f32;
+
+		// the traits that stand out, as looks
+		[[nodiscard]]
+		auto looks() const -> CharacterTraits;
+	};
+
+	// someone the case could be about, and how well they fit it
+	struct PoliceCandidate {
+		u32 person;
+		// out of 100, all of it together
+		u8 match { 0u };
+		// how well their known looks fit the persona, and how much of the
+		//   persona their known looks cover, out of 100
+		u8 fit { 0u };
+		u8 coverage { 0u };
+		// everyone known who fits the persona as well
+		u32 fitting { 0u };
+		// how many in the whole town would likely fit it too, going by how
+		//   common each trait is among everyone known
+		u32 alike { 0u };
+		// how sure the witnesses who named them were, together, out of 100
+		u8 named { 0u };
+		// what others say of where they were: against it, for it
+		u32 contradicted { 0u };
+		u32 corroborated { 0u };
+		bool arrested { false };
+		// leads spent on them
+		u32 effort { 0u };
+		// clearly not the one, so no more leads are spent on them
+		bool ruledOut { false };
+		// why, in a sentence
+		std::string reason {};
+	};
+
 	struct PoliceCase {
 		u32 id;
 		PoliceCaseStatus status;
@@ -308,6 +378,13 @@ namespace csim::logic
 		std::vector<PoliceLead> leadsDone {};
 		// strongest first
 		std::vector<PoliceSuspect> suspects {};
+		// who did it, as far as the sightings go, and everyone it could be
+		PolicePersona persona {};
+		std::vector<PoliceCandidate> candidates {};
+		// the person on the board that stands for the persona
+		u32 personaPerson { skPoliceNone };
+		// leads spent on each person, by person
+		std::vector<std::pair<u32, u32>> effort {};
 		// who the case is made against, once sent to the judge
 		u32 accused { skPoliceNone };
 		// index of the pair working it, or skPoliceNone
@@ -329,8 +406,34 @@ namespace csim::logic
 		api::TipReport const & report
 	) -> u32;
 
-	// recounts who the case points to
+	// builds the case's persona from its sightings, weighs everyone it could
+	//   be against it, rules out who clearly isn't, and lists the rest as
+	//   suspects, most likely first
 	auto police_case_suspects_update(PoliceCase & policeCase) -> void;
+
+	// returns the person standing for the case's persona, noted if new
+	auto police_case_persona_person(PoliceCase & policeCase) -> u32;
+
+	// returns the candidate, if the person is one
+	[[nodiscard]]
+	auto police_case_candidate(
+		PoliceCase const & policeCase,
+		u32 const person
+	) -> PoliceCandidate const *;
+
+	// returns how well looks fit the persona, out of 100, how much of the
+	//   persona they cover, out of 100, and whether they clearly clash
+	struct PolicePersonaFit {
+		u8 fit;
+		u8 coverage;
+		bool clashes;
+	};
+
+	[[nodiscard]]
+	auto police_persona_fit(
+		PolicePersona const & persona,
+		CharacterTraits const & looks
+	) -> PolicePersonaFit;
 
 	// returns the case's links to the node, either way
 	[[nodiscard]]
@@ -406,6 +509,8 @@ namespace csim::logic
 		//   there is no place
 		std::optional<PoliceLead> lead {};
 		std::optional<api::Place> headed {};
+		// an area of it to be in, such as someone's floor at work
+		std::optional<api::Area> headedArea {};
 		// when the stage began, and when what it is doing is done
 		CalendarTimestamp since {};
 		CalendarTimestamp busyUntil {};

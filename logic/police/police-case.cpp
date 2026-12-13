@@ -65,6 +65,7 @@ auto csim::logic::police_person_text(u32 const index) -> std::string
 	std::vector<PolicePerson> const & people = impl_police().people;
 	if (index >= people.size()) { return "nobody"; }
 	PolicePerson const & person = people[police_person_resolve(index)];
+	if (person.persona) { return "suspected persona"; }
 	if (person.name) { return character_name_text(*person.name); }
 	return std::format("unknown #{}", index);
 }
@@ -236,6 +237,8 @@ auto csim::logic::police_statement_kind_name(
 		case PoliceStatementKind::IdRefused: return "refused id";
 		case PoliceStatementKind::Arrested: return "arrested fleeing";
 		case PoliceStatementKind::Records: return "records";
+		case PoliceStatementKind::Described: return "described";
+		case PoliceStatementKind::Relations: return "close to";
 		case PoliceStatementKind::Count: break;
 	}
 	return "?";
@@ -268,6 +271,8 @@ auto csim::logic::police_lead_desk(PoliceLeadKind const kind) -> bool
 		case PoliceLeadKind::Canvass:
 		case PoliceLeadKind::Visit:
 		case PoliceLeadKind::AskAbout:
+		case PoliceLeadKind::Family:
+		case PoliceLeadKind::Colleagues:
 			return false;
 		case PoliceLeadKind::Residents:
 		case PoliceLeadKind::Records:
@@ -293,6 +298,8 @@ auto csim::logic::police_lead_kind_name(
 		case PoliceLeadKind::Looks: return "match description";
 		case PoliceLeadKind::Alibi: return "check alibi";
 		case PoliceLeadKind::OtherCases: return "check other cases";
+		case PoliceLeadKind::Family: return "ask the family";
+		case PoliceLeadKind::Colleagues: return "ask at work";
 		case PoliceLeadKind::Count: break;
 	}
 	return "?";
@@ -450,13 +457,11 @@ auto csim::logic::police_case_links_of(
 
 // returns true if the person lives or works at the scene, as far as the case
 //   knows
-static
-auto impl_police_belongs_there(
-	csim::logic::PoliceCase const & policeCase,
+auto csim::logic::impl_police_belongs_there(
+	PoliceCase const & policeCase,
 	u32 const person
 ) -> bool
 {
-	using namespace csim::logic;
 	return std::ranges::any_of(
 		policeCase.links,
 		[&](PoliceLink const & link) {
@@ -475,46 +480,6 @@ auto impl_police_belongs_there(
 	);
 }
 
-auto csim::logic::police_case_suspects_update(PoliceCase & policeCase) -> void
-{
-	// -- everything pointing at a person
-	std::vector<PoliceSuspect> suspects {};
-	for (PoliceLink const & link : policeCase.links) {
-		if (link.to.kind != PoliceNodeKind::Person || link.weight == 0) {
-			continue;
-		}
-		u32 const person = (
-			police_person_resolve(static_cast<u32>(link.to.index))
-		);
-		auto const it = std::ranges::find(
-			suspects,
-			person,
-			&PoliceSuspect::person
-		);
-		if (it != suspects.end()) {
-			it->score += link.weight;
-			continue;
-		}
-		suspects.emplace_back(
-			PoliceSuspect { .person = person, .score = link.weight }
-		);
-	}
-
-	// -- other than whoever was robbed, works there, or works the case
-	std::erase_if(
-		suspects,
-		[&](PoliceSuspect const & suspect) {
-			return (
-				suspect.score <= 0
-				|| police_people()[suspect.person].officer
-				|| impl_police_belongs_there(policeCase, suspect.person)
-			);
-		}
-	);
-	std::ranges::stable_sort(suspects, std::greater {}, &PoliceSuspect::score);
-	policeCase.suspects = std::move(suspects);
-}
-
 // returns the person the description stands for, or skPoliceNone when it
 //   doesn't say enough
 static
@@ -525,13 +490,9 @@ auto impl_police_described_person(
 ) -> u32
 {
 	using namespace csim::logic;
-	if (description.name) {
-		return police_person_of_name(*description.name, now);
-	}
-	if (description.looks.count() < skImplPoliceLooksLeast) {
-		return skPoliceNone;
-	}
-	return police_person_described_in(policeCase, description.looks, now);
+	(void)policeCase;
+	if (!description.suspected) { return skPoliceNone; }
+	return police_person_of_name(*description.suspected, now);
 }
 
 // returns the case the call is about, if there already is one
@@ -637,20 +598,44 @@ auto csim::logic::police_report_take(
 	if (accuses) {
 		credibility = std::min(credibility, skImplPoliceAccusationCredibility);
 	}
-	(void)police_case_statement_add(
+	// -- what was seen is a fact for the persona, who it was a suspicion
+	api::Description const seen = report.suspect.value_or(
+		api::Description { .looks = {}, .looksConfidence = 0u }
+	);
+	u32 const named = subject == caller ? skPoliceNone : subject;
+	u8 const sure = named == skPoliceNone ? 0u : seen.suspectedConfidence;
+	u32 const statement = police_case_statement_add(
 		policeCase,
 		PoliceStatement {
 			.kind = statementKind,
 			.source = caller,
-			.subject = subject == caller ? skPoliceNone : subject,
+			.subject = named,
 			.place = report.place,
 			.at = report.at,
 			.taken = now,
 			.credibility = credibility,
+			.looks = seen.looks,
+			.looksConfidence = seen.looksConfidence,
+			.suspectedConfidence = accuses ? u8 { 60u } : sure,
+			.faceSeen = seen.faceSeen,
 		},
 		PoliceLinkReason::About,
-		weight
+		weight * (accuses ? 60 : sure) / 100
 	);
+	if (seen.looks.count() > 0u) {
+		police_case_link_add(
+			policeCase,
+			PoliceLink {
+				.reason = PoliceLinkReason::About,
+				.from = { PoliceNodeKind::Statement, statement },
+				.to = {
+					PoliceNodeKind::Person,
+					police_case_persona_person(policeCase),
+				},
+				.weight = 0,
+			}
+		);
+	}
 	if (report.victim && caller != skPoliceNone) {
 		police_case_link_add(
 			policeCase,

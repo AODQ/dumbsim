@@ -3,6 +3,7 @@
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
 #include <sim/character-appearance.hpp>
+#include <sim/character-burglary.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-household.hpp>
 #include <sim/character-memory.hpp>
@@ -28,6 +29,11 @@
 // how long people look closer at someone clearly up to something
 static constexpr csim::CalendarDuration skImplCrimeLookCloser = (
 	csim::calendar_minutes(10u)
+);
+
+// how long someone has to be about to be more than passing by
+static constexpr csim::CalendarDuration skImplCrimeAWhile = (
+	csim::calendar_minutes(3u)
 );
 
 // days a case is open for, and after which any hunch will do
@@ -144,6 +150,19 @@ auto csim::crime_witnesses_notice(
 ) -> void
 {
 	csim::Crime const & crime = csim::crime_mut(index);
+
+	// -- the thief at the door or inside is clearly up to something, and
+	//   somewhere open to all, nobody else is worth remembering
+	auto const * const burglar = (
+		registry.try_get<csim::CharacterComponentBurglar>(thief)
+	);
+	bool const breakingIn = (
+		burglar && burglar->stage == csim::BurglarStage::Robbing
+	);
+	bool const home = (
+		csim::world_site_valid(crime.home)
+		&& csim::world_site_kind(crime.home) == csim::WorldSiteKind::Home
+	);
 	auto const view = registry.view<
 		csim::CharacterComponentWitness,
 		csim::CharacterComponentMemory,
@@ -173,13 +192,21 @@ auto csim::crime_witnesses_notice(
 			std::optional<csim::CharacterName> const name = (
 				known ? memory.personas().data(seen.persona).name : std::nullopt
 			);
+			u8 const familiarity = known ? static_cast<u8>(
+				csim::memory_persona_familiarity_percent(
+					memory.personas().data(seen.persona).familiarity
+				)
+			) : u8 { 0u };
 			if (!name && seen.traits.count() == 0u) { continue; }
 			bool const inside = (
 				running || csim::world_site_contains(crime.home, at)
 			);
 
 			// -- and looks closer, when it is clearly up to something
-			bool const suspicious = inside && seen.entity == thief;
+			bool const suspicious = (
+				seen.entity == thief && (inside || breakingIn)
+			);
+			if (!home && !suspicious) { continue; }
 			auto * const watch = (
 				registry.try_get<csim::CharacterComponentWatch>(witness)
 			);
@@ -203,7 +230,13 @@ auto csim::crime_witnesses_notice(
 			if (it != notices.end()) {
 				it->traits.learn(seen.traits);
 				it->inside = it->inside || inside;
-				if (name && (!seen.guess || !it->name)) { it->name = name; }
+				if (name && (!seen.guess || !it->name)) {
+					it->name = name;
+					it->familiarity = familiarity;
+				}
+				it->faceSeen = it->faceSeen || !seen.guess;
+				it->suspicious = it->suspicious || suspicious;
+				it->last = now;
 				continue;
 			}
 			notices.emplace_back(
@@ -214,10 +247,45 @@ auto csim::crime_witnesses_notice(
 					.traits = seen.traits,
 					.inside = inside,
 					.timestamp = now,
+					.faceSeen = !seen.guess,
+					.familiarity = familiarity,
+					.suspicious = suspicious,
+					.last = now,
 				}
 			);
 		}
 	}
+}
+
+auto csim::crime_notice_about(CrimeNotice const & notice) -> CalendarDuration
+{
+	return CalendarDuration {
+		notice.last.tick - std::min(notice.timestamp.tick, notice.last.tick)
+	};
+}
+
+auto csim::crime_notice_telling(CrimeNotice const & notice) -> bool
+{
+	return (
+		notice.suspicious
+		|| notice.inside
+		|| crime_notice_about(notice) >= skImplCrimeAWhile
+	);
+}
+
+auto csim::crime_notice_worth(CrimeNotice const & notice) -> u64
+{
+	u64 const about = std::min<u64>(
+		crime_notice_about(notice).ticks / calendar_minutes(1u).ticks,
+		999u
+	);
+	return (
+		(notice.suspicious ? 1'000'000'000u : 0u)
+		+ (notice.inside ? 100'000'000u : 0u)
+		+ about * 1000u
+		+ (notice.name ? 100u : 0u)
+		+ notice.traits.count()
+	);
 }
 
 auto csim::crime_suspects(

@@ -55,6 +55,8 @@ namespace csim
 		ParcelDepot,
 		// where officers work cases from, and people are held
 		PoliceStation,
+		// where the town's records are kept
+		CityHall,
 	};
 
 	struct WorkplaceCreateInfo {

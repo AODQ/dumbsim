@@ -4,6 +4,7 @@
 #include <api/character-name.hpp>
 #include <api/character-traits.hpp>
 #include <api/memory-action.hpp>
+#include <api/records.hpp>
 
 #include <srat/core-array.hpp>
 #include <srat/core-types.hpp>
@@ -28,28 +29,12 @@
 
 namespace csim::api
 {
-	// somewhere in town, such as a house, a store or the station
-	struct Place {
-		u64 id;
-
-		auto operator<=>(Place const &) const = default;
-	};
-
 	enum struct PlaceKind : u8 {
 		Home,
 		Workplace,
 		Store,
 		Meeting,
 		Other,
-	};
-
-	// the number on someone's id: the same person always has the same one,
-	//   and it can only be had from an id they show, an arrest, caller id or
-	//   the town's records
-	struct IdNumber {
-		u32 value;
-
-		auto operator<=>(IdNumber const &) const = default;
 	};
 
 	// how someone comes across to anyone watching
@@ -73,23 +58,38 @@ namespace csim::api
 		bool inside;
 	};
 
-	// how a witness describes someone
+	// how a witness describes someone they saw: what they made out of their
+	//   looks, which they are sure of, apart from who they think it was,
+	//   which may be a guess
 	struct Description {
-		std::optional<CharacterName> name;
 		CharacterTraits looks;
-	};
-
-	// an entry in the town's records
-	struct Record {
-		IdNumber id;
-		CharacterName name;
-		std::optional<Place> home;
+		// how sure they are of the looks, out of 100
+		u8 looksConfidence;
+		std::optional<CharacterName> suspected {};
+		// how sure they are of who it was, out of 100
+		u8 suspectedConfidence { 0u };
+		// they made out the face, rather than going by the rest
+		bool faceSeen { false };
 	};
 
 	// someone an officer knows by name and face
 	struct Acquaintance {
 		CharacterName name;
 		CharacterTraits looks;
+	};
+
+	// how someone is tied to the one asked about
+	enum struct Relation : u8 {
+		Family,
+		Partner,
+		Friend,
+		Colleague,
+	};
+
+	// someone the one asked about knows, as far as whoever was asked knows
+	struct Relative {
+		CharacterName name;
+		Relation relation;
 	};
 }
 
@@ -123,8 +123,27 @@ namespace csim::api
 		// in the place, rather than about it
 		bool inside;
 		CalendarTimestamp at;
-		// how sure they are, out of 100
+	};
+
+	// what someone knows of another's looks
+	struct DescribeAnswer {
+		Answered answered;
+		CharacterTraits looks;
+		// how well they know them, out of 100
 		u8 confidence;
+	};
+
+	// who someone knows the one asked about to be close to
+	struct RelativesAnswer {
+		Answered answered;
+		std::vector<Relative> relatives;
+	};
+
+	struct LooksLikeAnswer {
+		Answered answered;
+		// people the one asked knows by name whose looks fit, best first, at
+		//   most 3
+		std::vector<Acquaintance> people;
 	};
 
 	struct WhereaboutsAnswer {
@@ -191,18 +210,6 @@ namespace csim::api
 		[[nodiscard]]
 		virtual auto officers() const -> srat::slice<OfficerStatus const> = 0;
 
-		// -- the town's records
-		[[nodiscard]]
-		virtual auto residents(Place const home) const -> std::vector<Record> = 0;
-
-		[[nodiscard]]
-		virtual auto staff(Place const workplace) const
-			-> std::vector<Record> = 0;
-
-		[[nodiscard]]
-		virtual auto recordsByName(CharacterName const name) const
-			-> std::optional<Record> = 0;
-
 		// -- requests, carried out by the world after this tick's logic
 		// notes which case the call went into, so the world can keep its own
 		//   debug account of what each case is really about
@@ -241,6 +248,9 @@ namespace csim::api
 
 		[[nodiscard]] virtual auto atStation() const -> bool = 0;
 
+		// returns true if it stands in the area, such as a floor of desks
+		[[nodiscard]] virtual auto inArea(Area const area) const -> bool = 0;
+
 		// everyone in sight, looking into the place it stands at or by
 		[[nodiscard]] virtual auto seen() const -> srat::slice<Seen const> = 0;
 
@@ -269,8 +279,38 @@ namespace csim::api
 			CalendarTimestamp const at
 		) -> WhereaboutsAnswer = 0;
 
+		// what the one named looks like
+		virtual auto askDescribe(
+			Seen const & who,
+			CharacterName const about
+		) -> DescribeAnswer = 0;
+
+		// who the one named is close to: family, partner, friends, colleagues
+		virtual auto askRelatives(
+			Seen const & who,
+			CharacterName const about
+		) -> RelativesAnswer = 0;
+
+		// who they know that looks like that, a question anyone may ask
+		virtual auto askWhoLooksLike(
+			Seen const & who,
+			CharacterTraits const & looks
+		) -> LooksLikeAnswer = 0;
+
+		// -- the town's records, asked for on city hall's records line and
+		//   answered when someone there gets to it
+		// returns the ticket the answer will carry
+		virtual auto recordsAsk(RecordsQuery const & query) -> u32 = 0;
+
+		// answers to what this officer or its partner asked, not taken yet
+		[[nodiscard]]
+		virtual auto recordsAnswers() -> std::vector<RecordsAnswer> = 0;
+
 		// -- requests, carried out by the world after this tick's logic
 		virtual auto goTo(Place const place) -> void = 0;
+
+		// to an area of a place, such as someone's floor at work
+		virtual auto goToArea(Area const area) -> void = 0;
 
 		virtual auto goToStation() -> void = 0;
 

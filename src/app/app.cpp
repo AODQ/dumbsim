@@ -64,6 +64,7 @@
 #include <scenario/scenario.hpp>
 #include <sim/schedule.hpp>
 #include <sim/police.hpp>
+#include <sim/city-hall.hpp>
 #include <sim/character-police.hpp>
 #include <app/police-board.hpp>
 #include <app/police-panel.hpp>
@@ -3733,6 +3734,7 @@ auto impl_app_workplace_kind_name(
 		case csim::WorkplaceKind::TramDepot: return "tram depots";
 		case csim::WorkplaceKind::ParcelDepot: return "parcel depots";
 		case csim::WorkplaceKind::PoliceStation: return "police stations";
+		case csim::WorkplaceKind::CityHall: return "city halls";
 	}
 	return "?";
 }
@@ -3749,6 +3751,7 @@ auto impl_app_job_role_name(csim::JobRole const role) -> std::string_view
 		case csim::JobRole::TramDriver: return "drivers";
 		case csim::JobRole::Courier: return "couriers";
 		case csim::JobRole::Officer: return "officers";
+		case csim::JobRole::CityAdmin: return "city admins";
 	}
 	return "?";
 }
@@ -3891,15 +3894,16 @@ auto impl_app_panel_jobs(csim::App & app) -> void
 
 	// -- each kind of workplace, then each role in it
 	std::optional<entt::entity> select;
-	srat::array<csim::WorkplaceKind, 6> const kinds {{
+	srat::array<csim::WorkplaceKind, 7> const kinds {{
 		csim::WorkplaceKind::Office,
 		csim::WorkplaceKind::Store,
 		csim::WorkplaceKind::Tavern,
 		csim::WorkplaceKind::TramDepot,
 		csim::WorkplaceKind::ParcelDepot,
 		csim::WorkplaceKind::PoliceStation,
+		csim::WorkplaceKind::CityHall,
 	}};
-	srat::array<csim::JobRole, 7> const roles {{
+	srat::array<csim::JobRole, 8> const roles {{
 		csim::JobRole::Manager,
 		csim::JobRole::Worker,
 		csim::JobRole::Clerk,
@@ -3907,10 +3911,13 @@ auto impl_app_panel_jobs(csim::App & app) -> void
 		csim::JobRole::TramDriver,
 		csim::JobRole::Courier,
 		csim::JobRole::Officer,
+		csim::JobRole::CityAdmin,
 	}};
 	for (csim::WorkplaceKind const kind : kinds) {
 		auto const ofKind = [&](entt::entity const worker) {
-			auto const & job = app.registry.get<csim::CharacterComponentJob>(worker);
+			auto const & job = (
+				app.registry.get<csim::CharacterComponentJob>(worker)
+			);
 			return csim::workplace_kind(job.workplace) == kind;
 		};
 		usize const inKind = static_cast<usize>(
@@ -6176,6 +6183,11 @@ auto impl_app_comms_message_text(
 		|| content.kind == csim::CommunicationKind::Radio
 	);
 	if (police) { return csim::police_message_text(content); }
+	bool const records = (
+		content.kind == csim::CommunicationKind::RecordsRequest
+		|| content.kind == csim::CommunicationKind::RecordsAnswer
+	);
+	if (records) { return csim::city_hall_message_text(content); }
 
 	// -- order
 	if (content.kind == csim::CommunicationKind::Order) {

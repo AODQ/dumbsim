@@ -32,7 +32,31 @@ namespace csim
 		// in the house, rather than only close to it
 		bool inside;
 		CalendarTimestamp timestamp;
+		// made out the face, rather than taking them for whoever they looked
+		//   like, and how well the witness knows who it took them for, out of
+		//   100
+		bool faceSeen { false };
+		u8 familiarity { 0u };
+		// caught up to something, rather than only being about
+		bool suspicious { false };
+		// when it was last seen, against timestamp for when first: how long
+		//   it was about
+		CalendarTimestamp last {};
 	};
+
+	// returns how long the one noticed was about for
+	[[nodiscard]]
+	auto crime_notice_about(CrimeNotice const & notice) -> CalendarDuration;
+
+	// returns true if the notice is worth telling the police about: someone
+	//   up to something, inside, or about for a while rather than passing by
+	[[nodiscard]]
+	auto crime_notice_telling(CrimeNotice const & notice) -> bool;
+
+	// returns how telling a notice is: up to something, then inside, then
+	//   about for longest, then known by name, then made out in most detail
+	[[nodiscard]]
+	auto crime_notice_worth(CrimeNotice const & notice) -> u64;
 
 	// someone asked about someone else's home
 	struct CrimeAsked {

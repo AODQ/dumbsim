@@ -11,7 +11,32 @@
 
 namespace csim::logic
 {
+	// what a question on the records line was asked for
+	enum struct ImplPoliceWaitKind : u8 {
+		// who lives, and who works, at the scene
+		SceneResidents,
+		SceneStaff,
+		// the person of the name
+		Person,
+		// who lives where someone says they were, to ask about them
+		AlibiResidents,
+		// someone an officer knows who fits the persona
+		Acquaintance,
+	};
+
+	// a question waiting on the records line
+	struct ImplPoliceWait {
+		u32 ticket;
+		u32 caseId;
+		ImplPoliceWaitKind kind;
+		// who it is about, if anyone
+		u32 person { skPoliceNone };
+		// what is already known of their looks
+		CharacterTraits looks {};
+	};
+
 	struct ImplPoliceState {
+		std::vector<ImplPoliceWait> waits {};
 		std::vector<PolicePerson> people {};
 		std::vector<PoliceCase> cases {};
 		std::vector<PoliceOfficer> officers {};
@@ -25,4 +50,12 @@ namespace csim::logic
 
 	// counts someone held running from a scene
 	auto impl_police_tally_arrest() -> void;
+
+	// returns true if the person lives or works at the scene, as far as the
+	//   case knows
+	[[nodiscard]]
+	auto impl_police_belongs_there(
+		PoliceCase const & policeCase,
+		u32 const person
+	) -> bool;
 }

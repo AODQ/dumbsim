@@ -16,6 +16,7 @@
 #include <sim/character-routine.hpp>
 #include <sim/address.hpp>
 #include <sim/police.hpp>
+#include <sim/city-hall.hpp>
 #include <sim/delivery.hpp>
 #include <sim/door.hpp>
 #include <sim/parcel.hpp>
@@ -2510,6 +2511,63 @@ auto impl_scenario_police_create(
 	};
 }
 
+// size of city hall, walls included, and where it stands in the small town
+static constexpr i32v2 skImplScenarioCityHallDim { 12, 10 };
+static constexpr i32v2 skImplScenarioTownCityHall { 113, 108 };
+
+// builds city hall with its door to the street above or below, one room of
+//   desks where the town's records are kept
+static
+auto impl_scenario_city_hall_create(
+	ImplScenarioData & data,
+	csim::Zone const zone,
+	i32v2 const min,
+	bool const doorUp,
+	std::string const & name
+) -> void
+{
+	i32v2 const max = min + skImplScenarioCityHallDim - i32v2 { 1, 1 };
+	i32 const doorY = doorUp ? min.y : max.y;
+	i32 const doorX = (min.x + max.x) / 2;
+	srat::array<i32v2, 2> const doors {{
+		{ doorX, doorY },
+		{ doorX + 1, doorY },
+	}};
+	impl_scenario_walls_build(zone, { min, max }, { doors.ptr(), 2u });
+
+	// -- paved out to the street
+	i32 const out = doorUp ? -1 : 1;
+	for (i32v2 const door : doors) {
+		for (i32 step = 1; step <= 2; ++step) {
+			csim::zone_tile_set(
+				zone,
+				door + i32v2 { 0, out * step },
+				skImplScenarioConcrete
+			);
+		}
+	}
+
+	// -- the site, and its desks
+	csim::WorldSite const site = csim::world_site_create(
+		csim::WorldSiteCreateInfo {
+			.name = name.c_str(),
+			.kind = csim::WorldSiteKind::Workplace,
+		}
+	);
+	data.sites.emplace_back(site);
+	csim::ZoneRegion const desks = impl_scenario_area_create(
+		data,
+		ImplScenarioAreaCreateInfo {
+			.zone = zone,
+			.name = name + " desks",
+			.bounds = { min + i32v2 { 1, 1 }, max - i32v2 { 1, 1 } },
+			.site = site,
+			.role = csim::WorldSiteAreaRole::Desks,
+		}
+	);
+	data.cityHall = ImplScenarioCityHall { .site = site, .desks = desks };
+}
+
 static
 auto impl_scenario_town_create(
 	ImplScenarioData & data,
@@ -2538,6 +2596,13 @@ auto impl_scenario_town_create(
 		skImplScenarioTownPolice,
 		true,
 		"police station"
+	);
+	impl_scenario_city_hall_create(
+		data,
+		data.zone,
+		skImplScenarioTownCityHall,
+		false,
+		"city hall"
 	);
 
 	// -- rows of houses along the streets
@@ -3201,6 +3266,35 @@ auto impl_scenario_medium_houses_create(
 			min,
 			lot.facesUp,
 			district.prefix + "police station"
+		);
+	}
+
+	// -- and another for city hall
+	bool const hall = (
+		district.police
+		&& !data.cityHall
+		&& (lots.size() - 1u) * skImplScenarioMediumHouseResidentsMax
+			>= district.houseResidents
+	);
+	if (hall) {
+		Lot const lot = lots.back();
+		lots.pop_back();
+		i32 const gap = 2;
+		i32v2 const dim = skImplScenarioCityHallDim;
+		i32v2 const min {
+			lot.position.x + (skImplScenarioMediumLot - dim.x) / 2,
+			(
+				lot.facesUp
+				? lot.position.y + gap
+				: lot.position.y + skImplScenarioMediumLot - gap - dim.y
+			),
+		};
+		impl_scenario_city_hall_create(
+			data,
+			data.zone,
+			min,
+			lot.facesUp,
+			district.prefix + "city hall"
 		);
 	}
 
@@ -4760,6 +4854,83 @@ auto impl_scenario_police_hire(ImplScenarioData & data, usize & next) -> void
 	}
 }
 
+// admins at city hall, the hours they keep, and the days they work
+static constexpr usize skImplScenarioCityAdmins = 2u;
+static constexpr csim::CalendarDuration skImplScenarioCityHallOpens = (
+	csim::calendar_hours(8u)
+);
+static constexpr csim::CalendarDuration skImplScenarioCityHallHours = (
+	csim::calendar_hours(9u)
+);
+
+// opens city hall, with its records line, and admins taken from those
+//   working in offices
+static
+auto impl_scenario_city_hall_hire(ImplScenarioData & data, usize & next) -> void
+{
+	if (!data.cityHall) { return; }
+	entt::registry & registry = *data.registry;
+	ImplScenarioCityHall const & hall = *data.cityHall;
+	std::string const name { csim::world_site_name(hall.site) };
+	csim::Workplace const workplace = (
+		csim::workplace_create(
+			csim::WorkplaceCreateInfo {
+				.name = name.c_str(),
+				.site = hall.site,
+				.kind = csim::WorkplaceKind::CityHall,
+			}
+		)
+	);
+	data.workplaces.emplace_back(workplace);
+
+	// -- anyone may ask, only the admins answer
+	std::string const lineName = name + " records";
+	csim::CommsChannel const line = (
+		csim::comms_channel_create(
+			csim::CommsChannelCreateInfo {
+				.name = lineName.c_str(),
+				.kind = csim::CommsChannelKind::Service,
+				.open = true,
+			}
+		)
+	);
+	data.channels.emplace_back(line);
+	csim::city_hall_create(
+		csim::CityHallCreateInfo {
+			.workplace = workplace,
+			.desks = hall.desks,
+			.recordsLine = line,
+		}
+	);
+
+	// -- weekdays, office hours
+	usize hired = 0u;
+	for (
+		;
+		next < data.characters.size() && hired < skImplScenarioCityAdmins;
+		++next
+	) {
+		entt::entity const character = data.characters[next];
+		if (!impl_scenario_staff_candidate(registry, character, next)) {
+			continue;
+		}
+		auto & job = registry.get<csim::CharacterComponentJob>(character);
+		csim::workplace_worker_remove(job.workplace, character);
+		csim::workplace_worker_add(workplace, character);
+		job = csim::CharacterComponentJob {
+			.workplace = workplace,
+			.desks = hall.desks,
+			.shift = {
+				.weekdays = 0b011111u,
+				.start = skImplScenarioCityHallOpens,
+				.length = skImplScenarioCityHallHours,
+			},
+			.role = csim::JobRole::CityAdmin,
+		};
+		hired += 1u;
+	}
+}
+
 // staffs every store, tavern, transit line and parcel depot, and gives
 //   everyone the keys to where they work, as far as they get one
 auto impl_scenario_staff_create(ImplScenarioData & data) -> void
@@ -4822,6 +4993,7 @@ auto impl_scenario_staff_create(ImplScenarioData & data) -> void
 
 	// -- the police
 	impl_scenario_police_hire(data, next);
+	impl_scenario_city_hall_hire(data, next);
 
 	// -- what is left of each office spread over its desks again
 	for (csim::Workplace const workplace : data.workplaces) {
@@ -4858,6 +5030,7 @@ auto impl_scenario_staff_create(ImplScenarioData & data) -> void
 			job->role == csim::JobRole::Manager
 			|| job->role == csim::JobRole::Courier
 			|| job->role == csim::JobRole::Officer
+			|| job->role == csim::JobRole::CityAdmin
 			|| csim::workplace_kind(job->workplace) == csim::WorkplaceKind::Office
 		);
 		if (!keyed) { continue; }
@@ -5378,6 +5551,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	cults_clear();
 	crimes_clear();
 	police_clear();
+	city_hall_clear();
 	houses_clear();
 	doors_clear();
 	character_appointments_clear();

@@ -1,4 +1,5 @@
 #include <sim/character-police.hpp>
+#include <sim/city-hall.hpp>
 
 #include <sim/character-activity.hpp>
 #include <sim/character-agenda.hpp>
@@ -98,7 +99,7 @@ auto impl_police_action(csim::CrimeKind const kind) -> csim::MemoryAction
 	);
 }
 
-// returns how someone seen would be described, by name or looks
+// returns who someone seen is taken for, by name, unknown when nobody
 static
 auto impl_police_describe(
 	csim::CrimeNotice const * const notice
@@ -109,15 +110,27 @@ auto impl_police_describe(
 		.name = {},
 		.looks = {},
 	};
-	if (!notice) { return actor; }
-	if (notice->name) {
-		actor.kind = csim::MemoryReportActorKind::Named;
-		actor.name = *notice->name;
-		return actor;
-	}
-	actor.kind = csim::MemoryReportActorKind::Looks;
-	actor.looks = notice->traits;
+	if (!notice || !notice->name) { return actor; }
+	actor.kind = csim::MemoryReportActorKind::Named;
+	actor.name = *notice->name;
 	return actor;
+}
+
+// adds what was made out of someone seen to a call, apart from who they were
+//   taken for
+static
+auto impl_police_seen(
+	csim::CommunicationPolice police,
+	csim::CrimeNotice const * const notice
+) -> csim::CommunicationPolice
+{
+	if (!notice) { return police; }
+	csim::api::Description const said = csim::police_notice_description(*notice);
+	police.looks = said.looks;
+	police.looksConfidence = said.looksConfidence;
+	police.suspectedConfidence = said.suspectedConfidence;
+	police.faceSeen = said.faceSeen;
+	return police;
 }
 
 // returns the most telling notice of the crime, if any
@@ -133,16 +146,15 @@ auto impl_police_notice_best(
 	);
 	if (!witness) { return nullptr; }
 	csim::CrimeNotice const * best = nullptr;
-	auto const worth = [](csim::CrimeNotice const & notice) {
-		return (
-			(notice.inside ? 1000u : 0u)
-			+ (notice.name ? 100u : 0u)
-			+ notice.traits.count()
-		);
-	};
 	for (csim::CrimeNotice const & notice : witness->notices) {
 		if (notice.crime != crime) { continue; }
-		if (!best || worth(notice) > worth(*best)) { best = &notice; }
+		if (!csim::crime_notice_telling(notice)) { continue; }
+		bool const better = (
+			!best
+			|| csim::crime_notice_worth(notice)
+				> csim::crime_notice_worth(*best)
+		);
+		if (better) { best = &notice; }
 	}
 	return best;
 }
@@ -258,14 +270,17 @@ auto impl_police_victim_report(
 				registry,
 				victim,
 				report,
-				csim::CommunicationPolice {
-					.kind = (
-						live
-						? csim::CommunicationPoliceKind::Live
-						: csim::CommunicationPoliceKind::Past
-					),
-					.debugCrime = known.crime,
-				}
+				impl_police_seen(
+					csim::CommunicationPolice {
+						.kind = (
+							live
+							? csim::CommunicationPoliceKind::Live
+							: csim::CommunicationPoliceKind::Past
+						),
+						.debugCrime = known.crime,
+					},
+					notice
+				)
 			);
 		}
 
@@ -376,15 +391,18 @@ auto impl_police_witness_report(
 			registry,
 			witness,
 			report,
-			csim::CommunicationPolice {
-				.kind = (
-					now - best->timestamp <= skImplPoliceLive
-					? csim::CommunicationPoliceKind::Live
-					: csim::CommunicationPoliceKind::Past
-				),
-				.debugCrime = notice.crime,
-				.anonymous = !lawful,
-			}
+			impl_police_seen(
+				csim::CommunicationPolice {
+					.kind = (
+						now - best->timestamp <= skImplPoliceLive
+						? csim::CommunicationPoliceKind::Live
+						: csim::CommunicationPoliceKind::Past
+					),
+					.debugCrime = notice.crime,
+					.anonymous = !lawful,
+				},
+				best
+			)
 		);
 	}
 }
@@ -424,24 +442,7 @@ auto csim::character_officer_on_shift(
 	CalendarTimestamp const now
 ) -> bool
 {
-	auto const * const job = registry.try_get<CharacterComponentJob>(officer);
-	if (!job) { return false; }
-	u64 const day = calendar_day_index(now);
-	u64 const time = now.tick % skCalendarTicksPerDay;
-	u64 const start = job->shift.start.ticks;
-	u64 const end = start + job->shift.length.ticks;
-	bool const today = (
-		work_shift_on_weekday(job->shift, calendar_weekday(day))
-		&& time >= start
-		&& time < end
-	);
-	bool const lastNight = (
-		day > 0u
-		&& end > skCalendarTicksPerDay
-		&& work_shift_on_weekday(job->shift, calendar_weekday(day - 1u))
-		&& time < end - skCalendarTicksPerDay
-	);
-	return today || lastNight;
+	return character_on_shift(registry, officer, now);
 }
 
 // -----------------------------------------------------------------------------
@@ -647,6 +648,13 @@ auto csim::characters_police_schedule_add(
 					.worker = executor_worker_index(context.executor),
 				};
 				characters_police_report(info);
+				city_hall_update(
+					CityHallUpdateInfo {
+						.registry = info.registry,
+						.timestamp = info.timestamp,
+						.worker = info.worker,
+					}
+				);
 				police_bridge_update(
 					PoliceBridgeInfo {
 						.registry = info.registry,

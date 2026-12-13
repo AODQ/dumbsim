@@ -265,9 +265,38 @@ auto impl_board_statement_title(
 		case logic::PoliceStatementKind::IdRefused: return "refused id";
 		case logic::PoliceStatementKind::Arrested: return "arrested";
 		case logic::PoliceStatementKind::Records: return "records";
+		case logic::PoliceStatementKind::Described: return "described";
+		case logic::PoliceStatementKind::Relations: return "close to";
 		case logic::PoliceStatementKind::Count: break;
 	}
 	return "?";
+}
+
+// returns what a witness made out, and who it took them for, in words
+static
+auto impl_board_seen(
+	logic::PoliceStatement const & statement,
+	std::string const & subject
+) -> std::string
+{
+	std::string text = (
+		statement.looks.count() == 0u
+		? std::string { "Made out nothing of their looks" }
+		: std::format(
+			"Made out {} details of their looks, {}% sure",
+			statement.looks.count(),
+			statement.looksConfidence
+		)
+	);
+	if (statement.subject != logic::skPoliceNone) {
+		text += std::format(
+			"; thinks it was {}, {}% sure, {}",
+			subject,
+			statement.suspectedConfidence,
+			statement.faceSeen ? "having seen the face" : "without seeing the face"
+		);
+	}
+	return text + ".";
 }
 
 // returns what a statement means, in a sentence
@@ -291,38 +320,38 @@ auto impl_board_statement_meaning(
 	switch (statement.kind) {
 		case logic::PoliceStatementKind::ReportLive:
 			return std::format(
-				"{} called the tip line while it was happening: a {} at {}{}.",
+				"{} called the tip line while it was happening: a {} at {}. {}",
 				source,
 				impl_board_action(policeCase),
 				place,
-				named ? std::format(", by {}", subject) : std::string {}
+				impl_board_seen(statement, subject)
 			);
 		case logic::PoliceStatementKind::Report:
 			return std::format(
-				"{} called the tip line about a {} at {}, around {}{}.",
+				"{} called the tip line about a {} at {}, around {}. {}",
 				source,
 				impl_board_action(policeCase),
 				place,
 				at,
-				named ? std::format(", saying it was {}", subject) : std::string {}
+				impl_board_seen(statement, subject)
 			);
 		case logic::PoliceStatementKind::Accusation:
 			return std::format("{} believes {} did it.", source, subject);
 		case logic::PoliceStatementKind::SeenInside:
 			return std::format(
-				"{} saw {} inside {} around {}.",
+				"{} saw someone inside {} around {}. {}",
 				source,
-				subject,
 				place,
-				at
+				at,
+				impl_board_seen(statement, subject)
 			);
 		case logic::PoliceStatementKind::SeenNear:
 			return std::format(
-				"{} saw {} at or about {} around {}.",
+				"{} saw someone at or about {} around {}. {}",
 				source,
-				subject,
 				place,
-				at
+				at,
+				impl_board_seen(statement, subject)
 			);
 		case logic::PoliceStatementKind::NothingSeen:
 			return std::format(
@@ -338,6 +367,12 @@ auto impl_board_statement_meaning(
 				subject
 			);
 		case logic::PoliceStatementKind::Alibi:
+			if (!statement.place) {
+				return std::format(
+					"{} doesn't remember where they were when it happened.",
+					subject
+				);
+			}
 			return std::format(
 				"{} says they were at {} when it happened.",
 				subject,
@@ -375,6 +410,18 @@ auto impl_board_statement_meaning(
 				"The town's records give {}'s home as {}.",
 				subject,
 				place
+			);
+		case logic::PoliceStatementKind::Described:
+			return std::format(
+				"Someone who knows {} described them, {} details, {}% sure.",
+				subject,
+				statement.looks.count(),
+				statement.looksConfidence
+			);
+		case logic::PoliceStatementKind::Relations:
+			return std::format(
+				"Someone who knows {} said who they are close to.",
+				subject
 			);
 		case logic::PoliceStatementKind::Count: break;
 	}
@@ -729,11 +776,31 @@ auto impl_board_describe(
 		switch (node.kind) {
 			case logic::PoliceNodeKind::Person: {
 				node.title = logic::police_person_text(node.person);
-				std::optional<i32> const score = (
-					impl_board_score(policeCase, node.person)
+				logic::PoliceCandidate const * const candidate = (
+					logic::police_case_candidate(policeCase, node.person)
 				);
-				if (score) {
-					node.lines.emplace_back(std::format("suspected {}", *score));
+				if (candidate) {
+					node.lines.emplace_back(
+						candidate->ruledOut
+						? std::string { "ruled out" }
+						: std::format("{}% match", candidate->match)
+					);
+					if (candidate->coverage > 0u) {
+						node.lines.emplace_back(
+							std::format(
+								"fits {}% of the persona",
+								candidate->fit
+							)
+						);
+					}
+				}
+				if (node.person == policeCase.personaPerson) {
+					node.lines.emplace_back(
+						std::format(
+							"from {} sightings",
+							policeCase.persona.sightings
+						)
+					);
 				}
 				logic::PolicePerson const & person = (
 					logic::police_people()[node.person]
