@@ -616,6 +616,8 @@ struct csim::Viewport {
 	ImplViewportMesh bodies;
 	// the panes of windows, blended over the rest
 	ImplViewportMesh glass;
+	// the panes of vehicle windows, rebuilt as they move
+	ImplViewportMesh bodyGlass;
 	ImplViewportMesh printMesh;
 	ImplViewportMesh outlineMesh;
 	std::vector<ImplViewportPrint> prints;
@@ -1003,22 +1005,101 @@ auto impl_viewport_actor(
 	);
 }
 
-// adds a box turned around the up axis to head along the body's heading
+// thickness in meters of a vehicle cabin's walls and pillars, of its roof,
+//   and of its floor, which stays under the feet of whoever stands on it
+static constexpr f32 skImplViewportBodyShell = 0.06f;
+static constexpr f32 skImplViewportBodyRoof = 0.12f;
+static constexpr f32 skImplViewportBodyFloor = 0.008f;
+// share of a cabin's height that its windows start at
+static constexpr f32 skImplViewportBodySill = 0.42f;
+// widest a window of a vehicle gets before a pillar splits it, in meters
+static constexpr f32 skImplViewportBodyPaneMax = 1.4f;
+
+// adds the hollow cabin of a body, in its own frame, from `back` to its front,
+//   with its own back wall and rear window unless `closedBack`
 static
-auto impl_viewport_body(
+auto impl_viewport_body_cabin(
 	std::vector<ImplViewportVertex> & out,
+	std::vector<ImplViewportVertex> & panes,
+	csim::ViewportBody const & body,
+	f32 const back,
+	bool const closedBack
+) -> void
+{
+	f32 const s = skImplViewportBodyShell;
+	f32 const height = body.size.y;
+	f32 const sill = height * skImplViewportBodySill;
+	f32 const roof = height - skImplViewportBodyRoof;
+	f32 const x0 = back;
+	f32 const x1 = body.size.x * 0.5f;
+	f32 const z0 = -body.size.z * 0.5f;
+	f32 const z1 = body.size.z * 0.5f;
+	f32v3 const color = body.color;
+	f32v3 const tint = { 0.55f, 0.75f, 0.86f };
+	u8 const all = csim::skViewportFacesAll;
+
+	// -- floor, roof, and the walls below the windows
+	f32 const floor = skImplViewportBodyFloor;
+	impl_viewport_box(out, { x0, 0.0f, z0 }, { x1, floor, z1 }, color, all);
+	impl_viewport_box(out, { x0, roof, z0 }, { x1, height, z1 }, color, all);
+	impl_viewport_box(out, { x0, 0.0f, z0 }, { x1, sill, z0 + s }, color, all);
+	impl_viewport_box(out, { x0, 0.0f, z1 - s }, { x1, sill, z1 }, color, all);
+	impl_viewport_box(out, { x1 - s, 0.0f, z0 }, { x1, sill, z1 }, color, all);
+
+	// -- pillars along both sides, with panes between them
+	f32 const length = x1 - x0;
+	u32 const count = static_cast<u32>(
+		std::max(1.0f, std::ceil(length / skImplViewportBodyPaneMax))
+	);
+	for (u32 index = 0u; index <= count; ++index) {
+		f32 const at = x0 + length * static_cast<f32>(index) / count;
+		f32 const lo = std::max(x0, at - s);
+		f32 const hi = std::min(x1, at + s);
+		impl_viewport_box(
+			out, { lo, sill, z0 }, { hi, roof, z0 + s }, color, all
+		);
+		impl_viewport_box(
+			out, { lo, sill, z1 - s }, { hi, roof, z1 }, color, all
+		);
+	}
+	for (u32 index = 0u; index < count; ++index) {
+		f32 const lo = x0 + length * static_cast<f32>(index) / count + s;
+		f32 const hi = x0 + length * static_cast<f32>(index + 1u) / count - s;
+		impl_viewport_box(
+			panes, { lo, sill, z0 + s * 0.25f }, { hi, roof, z0 + s * 0.75f },
+			tint, all
+		);
+		impl_viewport_box(
+			panes, { lo, sill, z1 - s * 0.75f }, { hi, roof, z1 - s * 0.25f },
+			tint, all
+		);
+	}
+
+	// -- the windscreen, and the rear window when nothing is behind
+	impl_viewport_box(
+		panes, { x1 - s * 0.75f, sill, z0 + s }, { x1 - s * 0.25f, roof, z1 - s },
+		tint, all
+	);
+	if (!closedBack) {
+		impl_viewport_box(
+			out, { x0, 0.0f, z0 }, { x0 + s, sill, z1 }, color, all
+		);
+		impl_viewport_box(
+			panes,
+			{ x0 + s * 0.25f, sill, z0 + s }, { x0 + s * 0.75f, roof, z1 - s },
+			tint, all
+		);
+	}
+}
+
+// turns vertices in a body's frame to head along its heading, from its middle
+static
+auto impl_viewport_body_place(
+	std::vector<ImplViewportVertex> & out,
+	std::vector<ImplViewportVertex> const & local,
 	csim::ViewportBody const & body
 ) -> void
 {
-	std::vector<ImplViewportVertex> local;
-	f32v3 const half = body.size * 0.5f;
-	impl_viewport_box(
-		local,
-		{ -half.x, 0.0f, -half.z },
-		{ half.x, body.size.y, half.z },
-		body.color,
-		csim::skViewportFacesAll
-	);
 	f32v2 const h = body.heading;
 	for (ImplViewportVertex vertex : local) {
 		vertex.position = {
@@ -1033,6 +1114,37 @@ auto impl_viewport_body(
 		};
 		out.push_back(vertex);
 	}
+}
+
+// adds a body turned around the up axis to head along its heading: a solid
+//   box behind its cabin, if any, and the cabin's windows to `panes`
+static
+auto impl_viewport_body(
+	std::vector<ImplViewportVertex> & out,
+	std::vector<ImplViewportVertex> & panes,
+	csim::ViewportBody const & body
+) -> void
+{
+	std::vector<ImplViewportVertex> local;
+	std::vector<ImplViewportVertex> localPanes;
+	f32v3 const half = body.size * 0.5f;
+	f32 const cabin = std::clamp(body.cabin, 0.0f, 1.0f);
+	f32 const back = half.x - cabin * body.size.x;
+	bool const solid = cabin < 1.0f;
+	if (solid) {
+		impl_viewport_box(
+			local,
+			{ -half.x, 0.0f, -half.z },
+			{ back, body.size.y, half.z },
+			body.color,
+			csim::skViewportFacesAll
+		);
+	}
+	if (cabin > 0.0f) {
+		impl_viewport_body_cabin(local, localPanes, body, back, solid);
+	}
+	impl_viewport_body_place(out, local, body);
+	impl_viewport_body_place(panes, localPanes, body);
 }
 
 // the target the scene is drawn into
@@ -1603,7 +1715,12 @@ auto impl_viewport_draw_scene(
 
 	// -- footprints and the panes of windows over everything solid, which
 	//   shows through
-	if (viewport.glass.vertexCount > 0 || viewport.printMesh.vertexCount > 0) {
+	bool const blended = (
+		viewport.glass.vertexCount > 0
+		|| viewport.bodyGlass.vertexCount > 0
+		|| viewport.printMesh.vertexCount > 0
+	);
+	if (blended) {
 		glDepthMask(GL_FALSE);
 		glEnable(GL_BLEND);
 		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1614,6 +1731,7 @@ auto impl_viewport_draw_scene(
 			program, "uGlassAlpha", skImplViewportGlassAlpha
 		);
 		impl_viewport_mesh_draw(viewport.glass);
+		impl_viewport_mesh_draw(viewport.bodyGlass);
 		glDisable(GL_BLEND);
 		glDepthMask(GL_TRUE);
 		glUniform1i(glGetUniformLocation(program, "uGlass"), 0);
@@ -2437,6 +2555,7 @@ auto csim::viewport_create(ViewportLoader const loader) -> Viewport *
 	viewport->actors = impl_viewport_mesh_create();
 	viewport->bodies = impl_viewport_mesh_create();
 	viewport->glass = impl_viewport_mesh_create();
+	viewport->bodyGlass = impl_viewport_mesh_create();
 	viewport->printMesh = impl_viewport_mesh_create();
 	viewport->outlineMesh = impl_viewport_mesh_create();
 	viewport->wet = skImplViewportWetDefault;
@@ -2513,6 +2632,7 @@ auto csim::viewport_destroy(Viewport * const viewport) -> void
 	impl_viewport_mesh_destroy(viewport->actors);
 	impl_viewport_mesh_destroy(viewport->bodies);
 	impl_viewport_mesh_destroy(viewport->glass);
+	impl_viewport_mesh_destroy(viewport->bodyGlass);
 	impl_viewport_mesh_destroy(viewport->printMesh);
 	impl_viewport_mesh_destroy(viewport->outlineMesh);
 	glDeleteFramebuffers(1, &viewport->shadowFbo);
@@ -2830,10 +2950,12 @@ auto csim::viewport_bodies_set(
 ) -> void
 {
 	std::vector<ImplViewportVertex> vertices;
+	std::vector<ImplViewportVertex> panes;
 	for (usize index = 0u; index < bodies.size(); ++index) {
-		impl_viewport_body(vertices, bodies[index]);
+		impl_viewport_body(vertices, panes, bodies[index]);
 	}
 	impl_viewport_mesh_set(viewport.bodies, vertices);
+	impl_viewport_mesh_set(viewport.bodyGlass, panes);
 }
 
 auto csim::viewport_labels_first_set(

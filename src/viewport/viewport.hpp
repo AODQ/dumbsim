@@ -64,6 +64,9 @@ namespace csim
 		// along its length, up and across
 		f32v3 size;
 		f32v3 color;
+		// share of its length, from the front, that is a hollow cabin with
+		//   windows all round, zero for a solid box
+		f32 cabin { 0.0f };
 	};
 
 	// text or a circle floating over a spot, drawn over the view and hidden

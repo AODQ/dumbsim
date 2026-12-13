@@ -22,6 +22,8 @@ static constexpr f32 skImplPlayWaist = 0.45f;
 static constexpr f32 skImplPlayHeader = 0.8f;
 // strength of the light a window of the ground floor spills outside
 static constexpr f32 skImplPlayWindowEmit = 0.7f;
+// share of a van's length, from the front, that is its windowed cab
+static constexpr f32 skImplPlayVanCabin = 0.35f;
 
 // returns the color the material is drawn in
 static
@@ -663,6 +665,7 @@ auto impl_play_vans_compose(
 						meters * 0.95f,
 					},
 					.color = { 0.62f, 0.40f, 0.18f },
+					.cabin = skImplPlayVanCabin,
 				}
 			);
 		}
@@ -732,8 +735,9 @@ auto csim::play_bodies_compose(
 							place.middle.y * skTileSizeMeters,
 						},
 						.heading = place.heading,
-						.size = { size, skPlayLevelHeight * 0.9f, size * 0.8f },
+						.size = { size, skPlayLevelHeight * 0.9f, size },
 						.color = color,
+						.cabin = 1.0f,
 					}
 				);
 			}
