@@ -50,7 +50,7 @@ static constexpr u64 skImplTimelineSliceTicks = (
 	csim::calendar_minutes(10u).ticks
 );
 static constexpr f32 skImplTimelineHour = 120.0f;
-static constexpr f32 skImplTimelineHeight = 70.0f;
+static constexpr f32 skImplTimelineHeight = 96.0f;
 
 namespace
 {
@@ -1610,14 +1610,16 @@ auto csim::app_police_timeline(
 
 	ImGui::BeginChild(
 		"timeline",
-		ImVec2(0.0f, skImplTimelineHeight + ImGui::GetStyle().ScrollbarSize),
-		ImGuiChildFlags_Borders,
+		ImVec2(0.0f, 0.0f),
+		ImGuiChildFlags_None,
 		ImGuiWindowFlags_HorizontalScrollbar
 	);
 	ImVec2 const origin = ImGui::GetCursorScreenPos();
 	ImGui::Dummy(ImVec2(width, skImplTimelineHeight));
 	ImDrawList * const draw = ImGui::GetWindowDrawList();
-	f32 const axis = origin.y + skImplTimelineHeight * 0.55f;
+	f32 const text = ImGui::GetTextLineHeight();
+	// two rows of labels on top, the counts under them, then the line
+	f32 const axis = origin.y + text * 3.0f + 18.0f;
 	ImU32 const grey = IM_COL32(130, 130, 130, 255);
 	draw->AddLine({ origin.x, axis }, { origin.x + width, axis }, grey);
 
@@ -1630,18 +1632,36 @@ auto csim::app_police_timeline(
 		draw->AddText({ at + 2.0f, axis + 6.0f }, grey, label.c_str());
 	}
 
-	// -- when it happened, and when it was called in
+	// -- when it happened, and when it was called in, labelled over the line,
+	//   the second a row lower when the first would be in its way
+	f32 taken = -1.0e9f;
 	auto const marker = [&](
 		u64 const tick,
 		ImU32 const color,
 		char const * const name
 	) {
 		f32 const at = origin.x + x(tick);
-		draw->AddLine({ at, origin.y + 2.0f }, { at, axis + 4.0f }, color, 2.0f);
-		draw->AddText({ at + 3.0f, origin.y + 2.0f }, color, name);
+		bool const lower = at < taken;
+		f32 const top = origin.y + 2.0f + (lower ? text : 0.0f);
+		draw->AddLine({ at, top + text }, { at, axis + 4.0f }, color, 2.0f);
+		draw->AddText({ at + 3.0f, top }, color, name);
+		if (!lower) {
+			taken = at + 3.0f + ImGui::CalcTextSize(name).x + 6.0f;
+		}
 	};
-	marker(policeCase.happened.tick, IM_COL32(255, 90, 90, 255), "happened");
-	marker(policeCase.reported.tick, IM_COL32(255, 170, 60, 255), "reported");
+	u64 const first = (
+		std::min(policeCase.happened.tick, policeCase.reported.tick)
+	);
+	bool const happenedFirst = first == policeCase.happened.tick;
+	ImU32 const happenedColor = IM_COL32(255, 90, 90, 255);
+	ImU32 const reportedColor = IM_COL32(255, 170, 60, 255);
+	if (happenedFirst) {
+		marker(policeCase.happened.tick, happenedColor, "happened");
+		marker(policeCase.reported.tick, reportedColor, "reported");
+	} else {
+		marker(policeCase.reported.tick, reportedColor, "reported");
+		marker(policeCase.happened.tick, happenedColor, "happened");
+	}
 
 	// -- the slices, lit up when hovered here or by their node on the board
 	std::optional<i64> lit {};

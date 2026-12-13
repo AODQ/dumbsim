@@ -8883,6 +8883,7 @@ auto impl_app_panel_police(csim::App & app) -> void
 	};
 	csim::app_panel_cases(info);
 	csim::app_panel_evidence(info);
+	csim::app_panel_timeline(info);
 	if (select) { app.selected = select; }
 }
 

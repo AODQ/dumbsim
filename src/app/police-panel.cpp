@@ -232,6 +232,10 @@ auto csim::app_panel_cases(AppPolicePanelInfo const & info) -> void
 		return;
 	}
 
+	if (!info.state.timelineOpen && ImGui::SmallButton("timeline")) {
+		info.state.timelineOpen = true;
+	}
+
 	// -- how it is going
 	logic::PoliceTally const & tally = logic::police_tally();
 	ImGui::Text(
@@ -527,7 +531,6 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		policeCase,
 		ImVec2(0.0f, ImGui::GetContentRegionAvail().y * 0.6f)
 	);
-	app_police_timeline(info, policeCase);
 
 	// -- what is left to do, and what was said
 	// -- the radio lines said when the clicked node's statements were taken
@@ -624,5 +627,19 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		ImGui::EndTabBar();
 	}
 	board.showOnRadio = false;
+	ImGui::End();
+}
+
+auto csim::app_panel_timeline(AppPolicePanelInfo const & info) -> void
+{
+	if (!info.state.timelineOpen) { return; }
+	if (!ImGui::Begin("Timeline", &info.state.timelineOpen)) {
+		ImGui::End();
+		return;
+	}
+	std::optional<u32> const selected = info.state.selectedCase;
+	if (selected && *selected < logic::police_cases().size()) {
+		app_police_timeline(info, logic::police_cases()[*selected]);
+	}
 	ImGui::End();
 }
