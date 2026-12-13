@@ -3131,7 +3131,15 @@ auto impl_app_world_glyph_draw(
 	impl_app_world_text_draw(drawList, min, cellSize, cell);
 }
 
-// shows who a character is, in brief
+static
+auto impl_app_character_perspective(
+	csim::App const & app,
+	entt::entity const viewer,
+	entt::entity const character
+) -> void;
+
+// shows who a character is, in brief, or when the camera is locked to someone
+//   else, what that one thinks of them
 static
 auto impl_app_character_tooltip(
 	csim::App const & app,
@@ -3140,6 +3148,17 @@ auto impl_app_character_tooltip(
 {
 	entt::registry const & registry = app.registry;
 	ImGui::BeginTooltip();
+
+	// -- through the eyes of whoever the camera is locked to
+	if (
+		app.cameraLock
+		&& *app.cameraLock != character
+		&& registry.valid(*app.cameraLock)
+	) {
+		impl_app_character_perspective(app, *app.cameraLock, character);
+		ImGui::EndTooltip();
+		return;
+	}
 
 	// -- name, and what it is up to
 	std::string const name = impl_app_character_label(app, character);
@@ -4574,6 +4593,109 @@ auto impl_app_memory_bonds(
 		ImGui::TextUnformatted(text.c_str());
 	}
 	ImGui::TreePop();
+}
+
+// draws what the viewer thinks of someone, only from its own memory: how it
+//   knows them, how they look to it, how it feels, and what it believes
+static
+auto impl_app_character_perspective(
+	csim::App const & app,
+	entt::entity const viewer,
+	entt::entity const character
+) -> void
+{
+	std::string const viewerName = impl_app_character_label(app, viewer);
+	ImGui::TextDisabled("as %s sees them", viewerName.c_str());
+	ImGui::Separator();
+	auto const * const memory = (
+		app.registry.try_get<csim::CharacterComponentMemory>(viewer)
+	);
+	std::optional<csim::MemoryPersona> const persona = (
+		memory ? memory->personas().believedPersona(character) : std::nullopt
+	);
+	if (!persona) {
+		ImGui::TextUnformatted("a stranger, never noticed before");
+		return;
+	}
+	csim::MemoryPersonaTable const & table = memory->personas();
+	csim::MemoryPersonaData const & data = table.data(*persona);
+
+	// -- who they are taken for, and how well
+	std::string const name = csim::render_memory_persona_text(table, *persona);
+	ImGui::TextUnformatted(name.c_str());
+	std::optional<csim::MemoryExchange> const exchange = (
+		memory->exchangeWith(*persona)
+	);
+	ImGui::Text(
+		"familiar %u%%, talked %u times, last seen %s",
+		csim::memory_persona_familiarity_percent(data.familiarity),
+		exchange ? exchange->count : 0u,
+		impl_app_time_text(data.lastSeen).c_str()
+	);
+	if (data.cues != 0u) {
+		std::string const looks = csim::render_traits_text(data.appearance.traits);
+		ImGui::TextWrapped("looks like %s", looks.c_str());
+	}
+
+	// -- feelings both ways, as far as the viewer knows
+	csim::MemorySubject const them { *persona };
+	csim::MemorySubject const self { csim::skMemoryPersonaSelf };
+	bool feelings = false;
+	for (csim::MemoryTie const & tie : memory->ties().tiesOf(*persona)) {
+		bool const mine = tie.from == csim::skMemoryPersonaSelf && tie.to == them;
+		bool const theirs = tie.from == *persona && tie.to == self;
+		if ((!mine && !theirs) || tie.strength == 0) { continue; }
+		if (!feelings) { ImGui::Separator(); feelings = true; }
+		ImVec4 const color = (
+			tie.kind == csim::MemoryTieKind::Irritation
+			? ImVec4(1.0f, 0.7f, 0.3f, 1.0f)
+			: tie.strength >= 0
+			? ImVec4(0.5f, 1.0f, 0.6f, 1.0f)
+			: ImVec4(1.0f, 0.45f, 0.4f, 1.0f)
+		);
+		std::string_view const word = (
+			csim::render_memory_tie_text(tie.kind, tie.strength)
+		);
+		ImGui::TextColored(
+			color,
+			mine ? "%.*s them  %+d" : "thinks they %.*s me  %+d",
+			static_cast<int>(word.size()),
+			word.data(),
+			tie.strength
+		);
+	}
+
+	// -- what they are believed to be to others
+	auto const who = [&](csim::MemoryPersona const of) -> std::string {
+		if (of == csim::skMemoryPersonaSelf) { return "me"; }
+		if (of == *persona) { return "them"; }
+		return csim::render_memory_persona_text(table, of);
+	};
+	bool bonds = false;
+	for (csim::MemoryBondBelief const & belief : memory->bonds().beliefs()) {
+		if (belief.a != *persona && belief.b != *persona) { continue; }
+		if (!bonds) { ImGui::Separator(); bonds = true; }
+		ImGui::Text(
+			"%s - %s - %s  %u%%",
+			who(belief.a).c_str(),
+			impl_app_bond_text(belief.kind, belief.stage, std::nullopt).c_str(),
+			who(belief.b).c_str(),
+			static_cast<u32>(belief.confidence)
+		);
+	}
+
+	// -- what is known about them
+	std::vector<csim::MemoryFact> const facts = memory->factsAbout(*persona);
+	if (!facts.empty()) { ImGui::Separator(); }
+	for (csim::MemoryFact const & fact : facts) {
+		std::string const text = impl_app_fact_text(fact);
+		ImGui::BulletText("%s", text.c_str());
+	}
+
+	// -- and who it really is, which the viewer may not know
+	ImGui::Separator();
+	std::string const real = impl_app_character_label(app, character);
+	ImGui::TextDisabled("really %s", real.c_str());
 }
 
 // draws where a character was, what it expects of those close to it, and what
