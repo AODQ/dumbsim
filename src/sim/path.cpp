@@ -360,10 +360,13 @@ auto csim::zone_path_find(
 		);
 	};
 
-	// -- main search loop
+	// -- main search loop, until the goal or the budget is reached
+	u32 visits = 0u;
 	while (!scratch.open.empty()) {
 		ImplPathOpenNode const node = impl_path_open_pop(scratch.open);
 		if (node.index == goal) { break; }
+		visits += 1u;
+		if (info.visitMax != 0u && visits > info.visitMax) { return {}; }
 		i32v2 const position = tilePosition(node.index);
 		u32 const cost = impl_path_cost(scratch, node.index);
 		// -- skip entries superseded by a cheaper route
@@ -692,9 +695,14 @@ auto impl_world_path_search(
 	);
 	u32 const startZone = impl_world_path_zone_index(scratch, info.src.zone);
 	relax(zones[startZone], info.src.position, skImplPathUnreachable, 0u);
+	u32 visits = 0u;
 	while (!scratch.open.empty()) {
 		ImplPathOpenNode const node = impl_path_open_pop(scratch.open);
 		if (node.index == goal) { return goal; }
+		visits += 1u;
+		if (info.visitMax != 0u && visits > info.visitMax) {
+			return skImplPathUnreachable;
+		}
 
 		// -- skip entries superseded by a cheaper route
 		csim::ZonePosition const at = (
@@ -810,6 +818,7 @@ auto csim::world_path_find(
 				.doors = info.doors,
 				.trespass = info.trespass,
 				.crowd = info.crowd,
+				.visitMax = info.visitMax,
 			}
 		);
 		for (i32v2 const position : walk) {

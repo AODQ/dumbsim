@@ -86,6 +86,9 @@ namespace csim
 		// cuts across lawns as if they were anywhere else
 		bool trespass { false };
 		PathCrowd crowd {};
+		// most tiles the search visits before it gives up as if there were no
+		//   way, none when zero
+		u32 visitMax { 0u };
 	};
 
 	// returns the steps to travel from `src` to `dst` within a single zone
@@ -133,6 +136,9 @@ namespace csim
 		// cuts across lawns as if they were anywhere else
 		bool trespass { false };
 		PathCrowd crowd {};
+		// most tiles the search visits before it gives up as if there were no
+		//   way, none when zero
+		u32 visitMax { 0u };
 	};
 
 	// returns the steps to travel from `src` to `dst`, crossing zone links

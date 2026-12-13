@@ -230,6 +230,30 @@ TEST_CASE("path [steps cost counts the crowd on them]") {
 	csim::zone_destroy(zone);
 }
 
+TEST_CASE("path [a search past its visit budget finds no way]") {
+	// arrange
+	csim::Zone const zone = test_two_corridors_create();
+	csim::PathScratch const scratch = csim::path_scratch_create();
+	csim::WorldPathFindInfo info {
+		.src = { .zone = zone, .position = { 2, 0 } },
+		.dst = { .zone = zone, .position = { 2, 10 } },
+		.scratch = scratch,
+		.visitMax = 4u,
+	};
+
+	// act
+	bool const starved = csim::world_path_find(info).empty();
+	info.visitMax = 4096u;
+	bool const found = !csim::world_path_find(info).empty();
+
+	// check
+	CHECK(starved);
+	CHECK(found);
+
+	csim::path_scratch_destroy(scratch);
+	csim::zone_destroy(zone);
+}
+
 // -----------------------------------------------------------------------------
 // -- reroute
 // -----------------------------------------------------------------------------

@@ -165,6 +165,9 @@ auto csim::character_travel_due(
 
 // how far a walker sees the crowd it would go around, in tiles
 static constexpr i32 skImplCharacterCrowdRadius = 20;
+// most tiles a search for a way around a crowd visits, past which the line
+//   is waited out: a crowd too thick to see round costs a whole city search
+static constexpr u32 skImplCharacterRerouteVisits = 16384u;
 // a way around a crowd is taken when it costs at most this share of the way
 //   ahead, as a fraction over 100
 static constexpr u32 skImplCharacterRerouteGain = 75u;
@@ -180,6 +183,12 @@ auto csim::character_reroute(CharacterRerouteInfo const & rerouteInfo) -> bool
 	auto & path = registry.get<csim::CharacterComponentPath>(character);
 	bool const judged = movement.queuedTicks > 0u && movement.paceTicks == 0u;
 	if (!judged) { return false; }
+
+	// -- less and less often the longer it has queued: after 1, 2, 4, 8...
+	//   windows, as a line not worth leaving seldom becomes one
+	u32 const windows = movement.queuedTicks / csim::skCharacterPaceWindow;
+	bool const looks = windows != 0u && (windows & (windows - 1u)) == 0u;
+	if (!looks) { return false; }
 	if (path.reroutes >= skCharacterRerouteMax) { return false; }
 	if (path.cursor >= path.steps.size()) { return false; }
 
@@ -206,6 +215,19 @@ auto csim::character_reroute(CharacterRerouteInfo const & rerouteInfo) -> bool
 		}
 	);
 
+	// -- no way round can be shorter enough when little of that is crowd
+	u32 const plain = csim::path_steps_cost(
+		csim::PathStepsCostInfo {
+			.src = position,
+			.steps = ahead,
+			.trespass = rerouteInfo.trespass,
+		}
+	);
+	u32 const crowded = before - plain;
+	if (crowded * 100u < before * (100u - skImplCharacterRerouteGain)) {
+		return false;
+	}
+
 	// -- and the best way around it, to the same tile
 	csim::ZonePosition const destination = path.steps.back();
 	csim::DoorRouteInfo const doors {
@@ -223,6 +245,7 @@ auto csim::character_reroute(CharacterRerouteInfo const & rerouteInfo) -> bool
 			.doors = csim::door_route_filter(doors),
 			.trespass = rerouteInfo.trespass,
 			.crowd = crowd,
+			.visitMax = skImplCharacterRerouteVisits,
 		}
 	);
 	if (steps.empty()) { return false; }

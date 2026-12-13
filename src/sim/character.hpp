@@ -160,8 +160,9 @@ namespace csim
 	};
 
 	// swaps the route of a walker crawling along in a line for one around the
-	//   crowd it can see, when that is clearly shorter, right after a pace
-	//   window found it queued, and at most skCharacterRerouteMax times a trip
+	//   crowd it can see, when that is clearly shorter; it looks after 1, 2,
+	//   4, 8... pace windows queued, and swaps at most skCharacterRerouteMax
+	//   times a trip
 	// returns true if the route changed
 	auto character_reroute(CharacterRerouteInfo const & rerouteInfo) -> bool;
 

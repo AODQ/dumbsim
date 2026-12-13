@@ -45,6 +45,10 @@ static constexpr i32 skImplWatchFamiliar = 15;
 static constexpr i32 skImplWatchNear = 3;
 static constexpr i32 skImplWatchFar = 5;
 
+// most tiles a search for the way to whoever is watched visits: someone deep
+//   in a crowd, or somewhere out of reach, would cost a search of the city
+static constexpr u32 skImplWatchVisits = 16384u;
+
 struct ImplWatchDistance {
 	i32 near;
 	i32 far;
@@ -306,6 +310,7 @@ auto impl_watch_approach(
 			.src = from,
 			.dst = spot.value_or(to),
 			.scratch = csim::path_scratch_worker(worker),
+			.visitMax = skImplWatchVisits,
 		}
 	);
 	usize const apart = spot ? 0u : static_cast<usize>(distance.near);
@@ -460,6 +465,9 @@ static constexpr csim::CalendarDuration skImplFollowGuess { 5u };
 static constexpr i32 skImplFollowLookNear = 1;
 static constexpr i32 skImplFollowLookAhead = 7;
 static constexpr usize skImplFollowLookDetour = 12u;
+// most tiles a search for where a lost subject went visits, when they were
+//   last seen close by and only a short way there will do
+static constexpr u32 skImplFollowLookNearVisits = 512u;
 
 // walks to where someone was last seen
 static
@@ -511,6 +519,9 @@ auto impl_follow_look(
 			.src = from,
 			.dst = goal,
 			.scratch = csim::path_scratch_worker(worker),
+			.visitMax = (
+				near ? skImplFollowLookNearVisits : skImplWatchVisits
+			),
 		}
 	);
 
