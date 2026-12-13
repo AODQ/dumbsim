@@ -64,6 +64,8 @@
 
 #include <srat/core-handle.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <format>
 #include <string>
 #include <vector>
@@ -5007,93 +5009,349 @@ auto impl_scenario_city_plan_info(
 	};
 }
 
+// what a build is on, in the order it goes
+enum struct ImplScenarioStage : u8 {
+	World,
+	Buildings,
+	Town,
+	Staff,
+	Transit,
+	Houses,
+	Doors,
+	Depots,
+	Hours,
+	Genesis,
+	Done,
+};
+
+static constexpr usize skImplScenarioStageCount = (
+	static_cast<usize>(ImplScenarioStage::Done)
+);
+
+// what each stage is shown as
+static constexpr srat::array<char const *, skImplScenarioStageCount>
+skImplScenarioStageNames {{
+	"laying out the world",
+	"raising buildings",
+	"moving people in",
+	"hiring staff",
+	"linking transit",
+	"watching houses",
+	"hanging doors",
+	"opening parcel depots",
+	"posting hours",
+	"playing out the past",
+}};
+
+// rough share of a build each stage takes, in milliseconds of a metropolis;
+//   the past is given per year played out, or once when made up
+static constexpr srat::array<f32, skImplScenarioStageCount>
+skImplScenarioStageWeights {{
+	30.0f, 110.0f, 25.0f, 1.0f, 4.0f, 130.0f, 8.0f, 225.0f, 1.0f, 0.0f,
+}};
+static constexpr f32 skImplScenarioGenesisYearWeight = 1500.0f;
+static constexpr f32 skImplScenarioGenesisMadeUpWeight = 20.0f;
+
+struct csim::ScenarioBuild {
+	ScenarioCreateInfo info;
+	ImplScenarioData data;
+	ImplScenarioStage stage { ImplScenarioStage::World };
+	// a generated town's next building, and who moved into those before it
+	usize building { 0u };
+	std::vector<ImplScenarioCityResidents> residents {};
+	SocialGenesisRun * genesis { nullptr };
+};
+
+// returns true for the kinds generated from a city plan
+static
+auto impl_scenario_generated(csim::ScenarioKind const kind) -> bool
+{
+	return (
+		kind == csim::ScenarioKind::City
+		|| kind == csim::ScenarioKind::Metropolis
+	);
+}
+
+// builds the world of a scenario, or the plan and ground of a generated one
+static
+auto impl_scenario_world_create(csim::ScenarioBuild & build) -> void
+{
+	ImplScenarioData & data = build.data;
+	csim::ScenarioCreateInfo const & createInfo = build.info;
+	switch (createInfo.kind) {
+		case csim::ScenarioKind::Doorway:
+			impl_scenario_doorway_create(data, createInfo);
+			break;
+		case csim::ScenarioKind::Eavesdrop:
+			impl_scenario_eavesdrop_create(data, createInfo);
+			break;
+		case csim::ScenarioKind::Plaza:
+			impl_scenario_plaza_create(data, createInfo);
+			break;
+		case csim::ScenarioKind::SmallTown:
+			impl_scenario_town_create(data, createInfo);
+			break;
+		case csim::ScenarioKind::MediumTown:
+			impl_scenario_medium_create(data, createInfo);
+			break;
+		case csim::ScenarioKind::LargeTown:
+			impl_scenario_large_create(data, createInfo, { 2u, 1u });
+			break;
+		case csim::ScenarioKind::HugeTown:
+			impl_scenario_large_create(data, createInfo, { 2u, 2u });
+			break;
+		case csim::ScenarioKind::City:
+			impl_scenario_city_begin(
+				data,
+				impl_scenario_city_plan_info(createInfo.worldSeed, false)
+			);
+			break;
+		case csim::ScenarioKind::Metropolis:
+			impl_scenario_city_begin(
+				data,
+				impl_scenario_city_plan_info(createInfo.worldSeed, true)
+			);
+			break;
+	}
+}
+
+// builds the next piece of the scenario, given the time left for it
+static
+auto impl_scenario_build_piece(
+	csim::ScenarioBuild & build,
+	f64 const milliseconds
+) -> void
+{
+	using Stage = ImplScenarioStage;
+	ImplScenarioData & data = build.data;
+	auto const next = [&build]() {
+		build.stage = static_cast<Stage>(static_cast<u8>(build.stage) + 1u);
+	};
+	bool const generated = impl_scenario_generated(build.info.kind);
+	switch (build.stage) {
+		case Stage::World:
+			impl_scenario_world_create(build);
+			next();
+			return;
+
+		// -- a generated town's buildings, one at a time
+		case Stage::Buildings:
+			if (
+				generated
+				&& build.building < impl_scenario_city_building_count(data)
+			) {
+				impl_scenario_city_building_add(
+					data,
+					build.info,
+					build.building,
+					build.residents
+				);
+				build.building += 1u;
+				return;
+			}
+			next();
+			return;
+		case Stage::Town:
+			if (generated) {
+				impl_scenario_city_finish(data, build.info, build.residents);
+				build.residents = {};
+			}
+			next();
+			return;
+
+		// -- ways between stops, and homes to be watched
+		case Stage::Staff:
+			impl_scenario_staff_create(data);
+			next();
+			return;
+		case Stage::Transit:
+			csim::transit_network_build();
+			next();
+			return;
+		case Stage::Houses:
+			csim::houses_create();
+			next();
+			return;
+		case Stage::Doors:
+			csim::doors_create();
+			next();
+			return;
+		case Stage::Depots:
+			impl_scenario_parcel_depots_create(data);
+			next();
+			return;
+		case Stage::Hours:
+			impl_scenario_hours_post(data);
+			next();
+			return;
+
+		// -- who everyone already is to each other
+		case Stage::Genesis:
+			if (!build.genesis) {
+				build.genesis = csim::social_genesis_begin(
+					csim::SocialGenesisInfo {
+						.registry = build.info.registry,
+						.worldSeed = build.info.worldSeed,
+						.households = {
+							data.households.data(),
+							data.households.size(),
+						},
+						.timestamp = {},
+						.historyYears = build.info.historyYears,
+					}
+				);
+			}
+			if (!csim::social_genesis_step(*build.genesis, milliseconds)) {
+				return;
+			}
+			csim::social_genesis_end(build.genesis);
+			build.genesis = nullptr;
+			next();
+			return;
+
+		case Stage::Done:
+			return;
+	}
+}
+
 auto csim::scenario_create(
 	ScenarioCreateInfo const & createInfo,
 	std::source_location const loc
 ) -> Scenario
 {
+	ScenarioBuild * const build = scenario_build_begin(createInfo);
+	while (!scenario_build_step(*build, 1000.0)) {}
+	return scenario_build_end(build, loc);
+}
+
+auto csim::scenario_build_begin(
+	ScenarioCreateInfo const & createInfo
+) -> ScenarioBuild *
+{
 	// -- start with no speech from earlier scenarios
 	speech_clear();
-
-	// -- build the world
-	ImplScenarioData data {
-		.kind = createInfo.kind,
-		.registry = &createInfo.registry,
-		.zone = {},
-		.floors = {},
-		.regions = {},
-		.characters = {},
-		.channels = {},
-		.households = {},
-		.workplaces = {},
-		.sites = {},
-		.venues = {},
-		.strollSpots = {},
-		.crosswalks = {},
-		.transitLines = {},
-		.churches = {},
-		.parcelDepots = {},
-		.police = std::nullopt,
+	return new ScenarioBuild {
+		.info = createInfo,
+		.data = ImplScenarioData {
+			.kind = createInfo.kind,
+			.registry = &createInfo.registry,
+			.zone = {},
+			.floors = {},
+			.regions = {},
+			.characters = {},
+			.channels = {},
+			.households = {},
+			.workplaces = {},
+			.sites = {},
+			.venues = {},
+			.strollSpots = {},
+			.crosswalks = {},
+			.transitLines = {},
+			.churches = {},
+			.parcelDepots = {},
+			.police = std::nullopt,
+		},
 	};
-	switch (createInfo.kind) {
-		case ScenarioKind::Doorway:
-			impl_scenario_doorway_create(data, createInfo);
-			break;
-		case ScenarioKind::Eavesdrop:
-			impl_scenario_eavesdrop_create(data, createInfo);
-			break;
-		case ScenarioKind::Plaza:
-			impl_scenario_plaza_create(data, createInfo);
-			break;
-		case ScenarioKind::SmallTown:
-			impl_scenario_town_create(data, createInfo);
-			break;
-		case ScenarioKind::MediumTown:
-			impl_scenario_medium_create(data, createInfo);
-			break;
-		case ScenarioKind::LargeTown:
-			impl_scenario_large_create(data, createInfo, { 2u, 1u });
-			break;
-		case ScenarioKind::HugeTown:
-			impl_scenario_large_create(data, createInfo, { 2u, 2u });
-			break;
-		case ScenarioKind::City:
-			impl_scenario_city_create(
-				data,
-				createInfo,
-				impl_scenario_city_plan_info(createInfo.worldSeed, false)
-			);
-			break;
-		case ScenarioKind::Metropolis:
-			impl_scenario_city_create(
-				data,
-				createInfo,
-				impl_scenario_city_plan_info(createInfo.worldSeed, true)
-			);
-			break;
+}
+
+auto csim::scenario_build_step(
+	ScenarioBuild & build,
+	f64 const milliseconds
+) -> bool
+{
+	auto const start = std::chrono::steady_clock::now();
+	f64 left = milliseconds;
+	while (build.stage != ImplScenarioStage::Done) {
+		impl_scenario_build_piece(build, std::max(left, 0.0));
+		std::chrono::duration<f64, std::milli> const spent = (
+			std::chrono::steady_clock::now() - start
+		);
+		left = milliseconds - spent.count();
+		if (left <= 0.0) { break; }
+	}
+	return build.stage == ImplScenarioStage::Done;
+}
+
+auto csim::scenario_build_progress(
+	ScenarioBuild const & build
+) -> ScenarioBuildProgress
+{
+	// -- how much of its stage is done
+	f32 part = 0.0f;
+	if (build.stage == ImplScenarioStage::Buildings && build.data.cityPlan) {
+		usize const count = impl_scenario_city_building_count(build.data);
+		if (count > 0u) {
+			part = static_cast<f32>(build.building) / static_cast<f32>(count);
+		}
+	}
+	if (build.stage == ImplScenarioStage::Genesis && build.genesis) {
+		part = social_genesis_progress(*build.genesis);
 	}
 
-	// -- ways between stops, and homes to be watched
-	impl_scenario_staff_create(data);
-	transit_network_build();
-	houses_create();
-	doors_create();
-	impl_scenario_parcel_depots_create(data);
-	impl_scenario_hours_post(data);
-
-	// -- who everyone already is to each other
-	social_genesis(
-		SocialGenesisInfo {
-			.registry = createInfo.registry,
-			.worldSeed = createInfo.worldSeed,
-			.households = { data.households.data(), data.households.size() },
-			.timestamp = {},
-			.historyYears = createInfo.historyYears,
+	// -- and how much of the whole that is, by each stage's share
+	bool const generated = impl_scenario_generated(build.info.kind);
+	f32 total = 0.0f;
+	f32 done = 0.0f;
+	for (usize index = 0u; index < skImplScenarioStageCount; ++index) {
+		auto const stage = static_cast<ImplScenarioStage>(index);
+		f32 weight = skImplScenarioStageWeights[index];
+		if (stage == ImplScenarioStage::Genesis) {
+			weight = (
+				build.info.historyYears == 0u
+				? skImplScenarioGenesisMadeUpWeight
+				: (
+					skImplScenarioGenesisYearWeight
+					* static_cast<f32>(build.info.historyYears)
+				)
+			);
 		}
-	);
+		bool const cityOnly = (
+			stage == ImplScenarioStage::Buildings
+			|| stage == ImplScenarioStage::Town
+		);
+		if (cityOnly && !generated) { weight = 0.0f; }
+		total += weight;
+		if (index < static_cast<usize>(build.stage)) { done += weight; }
+		if (index == static_cast<usize>(build.stage)) { done += weight * part; }
+	}
+	bool const over = build.stage == ImplScenarioStage::Done;
+	return ScenarioBuildProgress {
+		.stage = (
+			over
+			? "done"
+			: skImplScenarioStageNames[static_cast<usize>(build.stage)]
+		),
+		.fraction = over || total <= 0.0f ? 1.0f : done / total,
+	};
+}
 
-	// -- store it
-	return impl_scenario_pool().allocate(std::move(data), loc);
+auto csim::scenario_build_end(
+	ScenarioBuild * const build,
+	std::source_location const loc
+) -> Scenario
+{
+	SRAT_ASSERT(build->stage == ImplScenarioStage::Done);
+	Scenario const scenario = (
+		impl_scenario_pool().allocate(std::move(build->data), loc)
+	);
+	delete build;
+	return scenario;
+}
+
+auto csim::scenario_build_cancel(ScenarioBuild * const build) -> void
+{
+	if (build->genesis) { social_genesis_end(build->genesis); }
+
+	// -- nothing built yet, nothing to undo
+	if (build->stage == ImplScenarioStage::World) {
+		delete build;
+		return;
+	}
+	Scenario const scenario = (
+		impl_scenario_pool().allocate(std::move(build->data), {})
+	);
+	delete build;
+	scenario_destroy(scenario);
 }
 
 auto csim::scenario_destroy(Scenario const scenario) -> void

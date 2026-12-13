@@ -14,6 +14,7 @@
 #include <sim/sampler.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <string_view>
 #include <vector>
@@ -85,7 +86,7 @@ struct ImplGenesisMade {
 };
 
 struct ImplGenesis {
-	csim::SocialGenesisInfo const & info;
+	csim::SocialGenesisInfo info;
 	std::vector<ImplGenesisPerson> people;
 	// people of each household, by index into people
 	std::vector<std::vector<u32>> members;
@@ -1694,91 +1695,85 @@ auto impl_history_founding(ImplGenesis const & genesis) -> void
 
 // plays out years of people running into each other, week by week, then
 //   puts all of it long in the past
+// days of history to play out
 static
-auto impl_history_run(ImplGenesis & genesis) -> void
+auto impl_history_days(ImplGenesis const & genesis) -> u64
 {
-	entt::registry & registry = genesis.info.registry;
-	u64 const days = (
+	return (
 		static_cast<u64>(genesis.info.historyYears)
 		* static_cast<u64>(csim::skLoreDaysPerYear)
 	);
-	u64 const week = csim::skCalendarDaysPerWeek;
-	csim::lore_clock_offset_set(-static_cast<i64>(days));
-	for (u64 day = 0u; day < days; day += week) {
-		csim::CalendarTimestamp const start = (
-			genesis.info.timestamp + csim::calendar_days(day)
+}
+
+// sets the lore's clock back to when history starts
+static
+auto impl_history_begin(ImplGenesis const & genesis) -> void
+{
+	csim::lore_clock_offset_set(-static_cast<i64>(impl_history_days(genesis)));
+}
+
+// has a person run into a few people over the week starting on the day
+static
+auto impl_history_person_week(
+	ImplGenesis & genesis,
+	u64 const day,
+	u32 const person
+) -> void
+{
+	entt::registry & registry = genesis.info.registry;
+	csim::CalendarTimestamp const start = (
+		genesis.info.timestamp + csim::calendar_days(day)
+	);
+	csim::SampleStream stream = impl_genesis_stream(
+		genesis,
+		csim::hash_tag("social-history-week"),
+		csim::hash_u64_combine(day, person)
+	);
+	ImplGenesisPerson const & self = genesis.people[person];
+	u32 const count = (
+		skImplHistoryEncounters
+		+ self.personality.sociability / skImplHistorySociable
+	);
+	for (u32 encounter = 0u; encounter < count; ++encounter) {
+		entt::entity const other = (
+			impl_history_encounter_pick(genesis, person, stream)
 		);
+		if (other == entt::null || other == self.entity) { continue; }
+		csim::CalendarTimestamp const now = (
+			start + csim::CalendarDuration { encounter + 1u }
+		);
+		u32 const friction = csim::character_personality_friction(
+			self.personality,
+			csim::character_personality_base(registry, other)
+		);
+		impl_history_get_on(registry, self.entity, other, friction, stream, now);
+		impl_history_get_on(registry, other, self.entity, friction, stream, now);
+		impl_history_argue(registry, self.entity, other, friction, stream, now);
+		impl_history_talk(genesis, self.entity, other, now);
+		csim::character_friendship_update(registry, self.entity, other, now);
+	}
+}
 
-		// -- everyone runs into a few people
-		for (u32 person = 0u; person < genesis.people.size(); ++person) {
-			csim::SampleStream stream = impl_genesis_stream(
-				genesis,
-				csim::hash_tag("social-history-week"),
-				csim::hash_u64_combine(day, person)
-			);
-			ImplGenesisPerson const & self = genesis.people[person];
-			u32 const count = (
-				skImplHistoryEncounters
-				+ self.personality.sociability / skImplHistorySociable
-			);
-			for (u32 encounter = 0u; encounter < count; ++encounter) {
-				entt::entity const other = (
-					impl_history_encounter_pick(genesis, person, stream)
-				);
-				if (other == entt::null || other == self.entity) { continue; }
-				csim::CalendarTimestamp const now = (
-					start + csim::CalendarDuration { encounter + 1u }
-				);
-				u32 const friction = csim::character_personality_friction(
-					self.personality,
-					csim::character_personality_base(registry, other)
-				);
-				impl_history_get_on(
-					registry,
-					self.entity,
-					other,
-					friction,
-					stream,
-					now
-				);
-				impl_history_get_on(
-					registry,
-					other,
-					self.entity,
-					friction,
-					stream,
-					now
-				);
-				impl_history_argue(
-					registry,
-					self.entity,
-					other,
-					friction,
-					stream,
-					now
-				);
-				impl_history_talk(genesis, self.entity, other, now);
-				csim::character_friendship_update(
-					registry,
-					self.entity,
-					other,
-					now
-				);
-			}
-		}
-
-		// -- and feelings settle over the week
-		for (ImplGenesisPerson const & self : genesis.people) {
-			auto & memory = (
-				registry.get<csim::CharacterComponentMemory>(self.entity)
-			);
-			for (u64 night = 0u; night < week; ++night) {
-				memory.tiesMut().fade();
-			}
+// has feelings settle over a week
+static
+auto impl_history_week_settle(ImplGenesis const & genesis) -> void
+{
+	entt::registry & registry = genesis.info.registry;
+	for (ImplGenesisPerson const & self : genesis.people) {
+		auto & memory = (
+			registry.get<csim::CharacterComponentMemory>(self.entity)
+		);
+		for (u64 night = 0u; night < csim::skCalendarDaysPerWeek; ++night) {
+			memory.tiesMut().fade();
 		}
 	}
+}
 
-	// -- all of it long past by the time the world begins
+// puts all of it long past by the time the world begins
+static
+auto impl_history_end(ImplGenesis const & genesis) -> void
+{
+	entt::registry & registry = genesis.info.registry;
 	csim::lore_clock_offset_set(0);
 	csim::bonds_timestamps_cap(genesis.info.timestamp);
 	for (ImplGenesisPerson const & self : genesis.people) {
@@ -1820,73 +1815,178 @@ auto impl_history_contacts(ImplGenesis const & genesis) -> void
 	}
 }
 
-// -----------------------------------------------------------------------------
-// -- social genesis
-// -----------------------------------------------------------------------------
-
-auto csim::social_genesis(SocialGenesisInfo const & genesisInfo) -> void
+// finds everyone taking part
+static
+auto impl_genesis_people(ImplGenesis & genesis) -> void
 {
-	// -- everyone taking part
-	entt::registry & registry = genesisInfo.registry;
-	ImplGenesis genesis {
-		.info = genesisInfo,
-		.people = {},
-		.members = {},
-		.links = {},
-		.made = {},
-	};
-	for (Household const household : genesisInfo.households) {
+	entt::registry & registry = genesis.info.registry;
+	for (csim::Household const household : genesis.info.households) {
 		auto const index = static_cast<u32>(genesis.members.size());
 		std::vector<u32> & members = genesis.members.emplace_back();
-		for (entt::entity const member : household_members(household)) {
-			PersonId const person = character_person(registry, member);
+		for (entt::entity const member : csim::household_members(household)) {
+			csim::PersonId const person = csim::character_person(registry, member);
 			bool const takes = (
-				person_valid(person)
+				csim::person_valid(person)
 				&& registry.all_of<
-					CharacterComponentMemory,
-					CharacterComponentAppearance,
-					CharacterComponentName
+					csim::CharacterComponentMemory,
+					csim::CharacterComponentAppearance,
+					csim::CharacterComponentName
 				>(member)
 			);
 			if (!takes) { continue; }
 			u32 const age = (
-				registry.get<CharacterComponentAppearance>(member)
-				.value.traits.get(CharacterTrait::Age)
+				registry.get<csim::CharacterComponentAppearance>(member)
+				.value.traits.get(csim::CharacterTrait::Age)
 			);
 			members.emplace_back(static_cast<u32>(genesis.people.size()));
 			genesis.people.emplace_back(
 				ImplGenesisPerson {
 					.entity = member,
 					.person = person,
-					.sex = person_sex(person),
+					.sex = csim::person_sex(person),
 					.age = age == 0u ? 3 : static_cast<i32>(age),
-					.personality = character_personality_base(registry, member),
+					.personality = (
+						csim::character_personality_base(registry, member)
+					),
 					.household = index,
 				}
 			);
 		}
 	}
 	genesis.links.resize(genesis.people.size());
+}
 
-	// -- families at home, then years played out
-	if (genesisInfo.historyYears > 0u) {
-		impl_genesis_households(genesis);
-		impl_genesis_feelings_apply(genesis);
-		impl_genesis_beliefs(genesis);
-		impl_history_founding(genesis);
-		impl_history_run(genesis);
-		impl_history_contacts(genesis);
-		return;
+// -----------------------------------------------------------------------------
+// -- social genesis
+// -----------------------------------------------------------------------------
+
+enum struct ImplGenesisPhase : u8 {
+	Start,
+	History,
+	Finish,
+	Done,
+};
+
+struct csim::SocialGenesisRun {
+	ImplGenesis genesis;
+	ImplGenesisPhase phase { ImplGenesisPhase::Start };
+	// the week being played out, by its first day, and who is next in it
+	u64 day { 0u };
+	u32 person { 0u };
+};
+
+auto csim::social_genesis(SocialGenesisInfo const & genesisInfo) -> void
+{
+	SocialGenesisRun * const run = social_genesis_begin(genesisInfo);
+	while (!social_genesis_step(*run, 1000.0)) {}
+	social_genesis_end(run);
+}
+
+auto csim::social_genesis_begin(
+	SocialGenesisInfo const & genesisInfo
+) -> SocialGenesisRun *
+{
+	return new SocialGenesisRun {
+		.genesis = ImplGenesis {
+			.info = genesisInfo,
+			.people = {},
+			.members = {},
+			.links = {},
+			.made = {},
+		},
+	};
+}
+
+auto csim::social_genesis_step(
+	SocialGenesisRun & run,
+	f64 const milliseconds
+) -> bool
+{
+	ImplGenesis & genesis = run.genesis;
+	switch (run.phase) {
+		// -- families at home, or who they are to each other, made up
+		case ImplGenesisPhase::Start:
+			impl_genesis_people(genesis);
+			impl_genesis_households(genesis);
+			if (genesis.info.historyYears == 0u) {
+				impl_genesis_friends(genesis);
+				impl_genesis_exes(genesis);
+				impl_genesis_seeing(genesis);
+				impl_genesis_affairs(genesis);
+				impl_genesis_feelings_apply(genesis);
+				impl_genesis_beliefs(genesis);
+				impl_genesis_contacts(genesis);
+				impl_genesis_chronicle(genesis);
+				run.phase = ImplGenesisPhase::Done;
+				return true;
+			}
+			impl_genesis_feelings_apply(genesis);
+			impl_genesis_beliefs(genesis);
+			impl_history_founding(genesis);
+			impl_history_begin(genesis);
+			run.phase = ImplGenesisPhase::History;
+			return false;
+
+		// -- years played out, a person's week at a time, until out of time
+		case ImplGenesisPhase::History: {
+			auto const start = std::chrono::steady_clock::now();
+			std::chrono::duration<f64, std::milli> const budget { milliseconds };
+			u64 const days = impl_history_days(genesis);
+			auto const count = static_cast<u32>(genesis.people.size());
+			while (run.day < days) {
+				if (run.person < count) {
+					impl_history_person_week(genesis, run.day, run.person);
+					run.person += 1u;
+				} else {
+					impl_history_week_settle(genesis);
+					run.day += skCalendarDaysPerWeek;
+					run.person = 0u;
+				}
+				if (std::chrono::steady_clock::now() - start >= budget) {
+					return false;
+				}
+			}
+			run.phase = ImplGenesisPhase::Finish;
+			return false;
+		}
+
+		// -- all of it long past, and contacts as they stand
+		case ImplGenesisPhase::Finish:
+			impl_history_end(genesis);
+			impl_history_contacts(genesis);
+			run.phase = ImplGenesisPhase::Done;
+			return true;
+
+		case ImplGenesisPhase::Done:
+			return true;
 	}
+	return true;
+}
 
-	// -- or who they are to each other, and what they make of it, made up
-	impl_genesis_households(genesis);
-	impl_genesis_friends(genesis);
-	impl_genesis_exes(genesis);
-	impl_genesis_seeing(genesis);
-	impl_genesis_affairs(genesis);
-	impl_genesis_feelings_apply(genesis);
-	impl_genesis_beliefs(genesis);
-	impl_genesis_contacts(genesis);
-	impl_genesis_chronicle(genesis);
+auto csim::social_genesis_progress(SocialGenesisRun const & run) -> f32
+{
+	switch (run.phase) {
+		case ImplGenesisPhase::Start: return 0.0f;
+		case ImplGenesisPhase::Finish:
+		case ImplGenesisPhase::Done:
+			return 1.0f;
+		case ImplGenesisPhase::History: break;
+	}
+	u64 const days = impl_history_days(run.genesis);
+	if (days == 0u) { return 1.0f; }
+	f64 const people = static_cast<f64>(run.genesis.people.size()) + 1.0;
+	f64 const week = (
+		static_cast<f64>(run.person) / people
+		* static_cast<f64>(skCalendarDaysPerWeek)
+	);
+	return static_cast<f32>(
+		std::min((static_cast<f64>(run.day) + week) / static_cast<f64>(days), 1.0)
+	);
+}
+
+auto csim::social_genesis_end(SocialGenesisRun * const run) -> void
+{
+	// -- stopped part way, the lore's clock is put back
+	if (run->phase == ImplGenesisPhase::History) { lore_clock_offset_set(0); }
+	delete run;
 }

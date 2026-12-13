@@ -12,6 +12,7 @@
 
 #include <optional>
 #include <source_location>
+#include <string_view>
 #include <vector>
 
 // -----------------------------------------------------------------------------
@@ -59,6 +60,44 @@ namespace csim
 		ScenarioCreateInfo const & createInfo,
 		std::source_location loc = std::source_location::current()
 	) -> Scenario;
+
+
+	// the same, built a little at a time, such as a little each frame
+	struct ScenarioBuild;
+
+	[[nodiscard]]
+	auto scenario_build_begin(
+		ScenarioCreateInfo const & createInfo
+	) -> ScenarioBuild *;
+
+	// builds about the given time of it, at least a piece unless it is done,
+	//   returns true once all of it is built
+	auto scenario_build_step(
+		ScenarioBuild & build,
+		f64 const milliseconds
+	) -> bool;
+
+	struct ScenarioBuildProgress {
+		// what is being built now
+		std::string_view stage;
+		// how much is built, from zero to one
+		f32 fraction;
+	};
+
+	[[nodiscard]]
+	auto scenario_build_progress(
+		ScenarioBuild const & build
+	) -> ScenarioBuildProgress;
+
+	// returns the scenario once all of it is built, and frees the build
+	[[nodiscard]]
+	auto scenario_build_end(
+		ScenarioBuild * const build,
+		std::source_location loc = std::source_location::current()
+	) -> Scenario;
+
+	// stops a build part way, undoing what it built, and frees it
+	auto scenario_build_cancel(ScenarioBuild * const build) -> void;
 
 	auto scenario_destroy(Scenario const scenario) -> void;
 

@@ -35,6 +35,16 @@ struct ImplScenarioPolice {
 	csim::ZoneRegion release;
 };
 
+// people who live somewhere, as they were moved in
+struct ImplScenarioCityResidents {
+	// world tile in the middle of their home
+	i32v2 home;
+	usize first;
+	usize end;
+	// the farm they work on, if any
+	std::optional<csim::Workplace> farm;
+};
+
 struct ImplScenarioData {
 	csim::ScenarioKind kind;
 	entt::registry * registry;
@@ -191,9 +201,25 @@ auto impl_scenario_parcel_depots_create(ImplScenarioData & data) -> void;
 
 auto impl_scenario_hours_post(ImplScenarioData & data) -> void;
 
-// builds a generated town
-auto impl_scenario_city_create(
+// a generated town is built in steps: the plan and its ground, each of its
+//   buildings with the people living in them, then the rest of the town
+auto impl_scenario_city_begin(
+	ImplScenarioData & data,
+	csim::CityPlanCreateInfo const & planInfo
+) -> void;
+
+[[nodiscard]]
+auto impl_scenario_city_building_count(ImplScenarioData const & data) -> usize;
+
+auto impl_scenario_city_building_add(
 	ImplScenarioData & data,
 	csim::ScenarioCreateInfo const & createInfo,
-	csim::CityPlanCreateInfo const & planInfo
+	usize const index,
+	std::vector<ImplScenarioCityResidents> & residents
+) -> void;
+
+auto impl_scenario_city_finish(
+	ImplScenarioData & data,
+	csim::ScenarioCreateInfo const & createInfo,
+	std::vector<ImplScenarioCityResidents> const & residents
 ) -> void;

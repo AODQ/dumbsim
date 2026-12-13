@@ -43,4 +43,26 @@ namespace csim
 	// makes the bonds between everyone in the households, and what they feel
 	//   and believe about them
 	auto social_genesis(SocialGenesisInfo const & genesisInfo) -> void;
+
+	// the same, played out a little at a time, such as a little each frame
+	struct SocialGenesisRun;
+
+	[[nodiscard]]
+	auto social_genesis_begin(
+		SocialGenesisInfo const & genesisInfo
+	) -> SocialGenesisRun *;
+
+	// plays out about the given time of it, at least a little, returns true
+	//   once all of it is
+	auto social_genesis_step(
+		SocialGenesisRun & run,
+		f64 const milliseconds
+	) -> bool;
+
+	// how much of it has been played out, from zero to one
+	[[nodiscard]]
+	auto social_genesis_progress(SocialGenesisRun const & run) -> f32;
+
+	// frees the run, done or not; stopped early, what was made stays
+	auto social_genesis_end(SocialGenesisRun * const run) -> void;
 }

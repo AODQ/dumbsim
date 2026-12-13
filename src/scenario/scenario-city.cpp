@@ -16,16 +16,6 @@
 // -- impl
 // -----------------------------------------------------------------------------
 
-// people who live somewhere, as they were moved in
-struct ImplScenarioCityResidents {
-	// world tile in the middle of their home
-	i32v2 home;
-	usize first;
-	usize end;
-	// the farm they work on, if any
-	std::optional<csim::Workplace> farm;
-};
-
 // lays the roads of the plan, sidewalks first so roads meet at crossings
 static
 auto impl_scenario_city_roads_lay(
@@ -457,9 +447,8 @@ auto impl_scenario_city_people_settle(
 // -- city
 // -----------------------------------------------------------------------------
 
-auto impl_scenario_city_create(
+auto impl_scenario_city_begin(
 	ImplScenarioData & data,
-	csim::ScenarioCreateInfo const & createInfo,
 	csim::CityPlanCreateInfo const & planInfo
 ) -> void
 {
@@ -480,18 +469,37 @@ auto impl_scenario_city_create(
 		}
 	);
 	impl_scenario_city_roads_lay(data, csim::city_plan_roads(plan));
+}
 
-	// -- every building, and the people living in them
-	std::vector<ImplScenarioCityResidents> residents {};
-	for (csim::CityBuilding const & building : csim::city_plan_buildings(plan)) {
-		impl_scenario_city_building_create(
-			data,
-			createInfo,
-			building,
-			csim::city_plan_address_text(plan, building.lot),
-			residents
-		);
-	}
+auto impl_scenario_city_building_count(ImplScenarioData const & data) -> usize
+{
+	return csim::city_plan_buildings(*data.cityPlan).size();
+}
+
+auto impl_scenario_city_building_add(
+	ImplScenarioData & data,
+	csim::ScenarioCreateInfo const & createInfo,
+	usize const index,
+	std::vector<ImplScenarioCityResidents> & residents
+) -> void
+{
+	csim::CityPlan const plan = *data.cityPlan;
+	csim::CityBuilding const & building = csim::city_plan_buildings(plan)[index];
+	impl_scenario_city_building_create(
+		data,
+		createInfo,
+		building,
+		csim::city_plan_address_text(plan, building.lot),
+		residents
+	);
+}
+
+auto impl_scenario_city_finish(
+	ImplScenarioData & data,
+	csim::ScenarioCreateInfo const & createInfo,
+	std::vector<ImplScenarioCityResidents> const & residents
+) -> void
+{
 	if (data.strollSpots.empty()) {
 		data.strollSpots.emplace_back(data.regions.front());
 	}
@@ -505,6 +513,6 @@ auto impl_scenario_city_create(
 		data.characters.size() > 1500u ? 3u : 2u
 	);
 	impl_scenario_city_people_settle(data, createInfo, residents);
-	impl_scenario_city_transit_create(data, plan);
+	impl_scenario_city_transit_create(data, *data.cityPlan);
 	impl_scenario_town_systems_add(data, createInfo);
 }

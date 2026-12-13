@@ -468,6 +468,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-character-memory.cpp
 		tests/test-world-site.cpp
 		tests/test-scenario-town.cpp
+		tests/test-scenario-build.cpp
 		tests/test-scenario-medium.cpp
 		tests/test-city.cpp
 	)
