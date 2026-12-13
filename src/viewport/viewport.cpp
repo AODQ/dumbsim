@@ -695,16 +695,18 @@ struct csim::Viewport {
 	bool captureDone;
 };
 
+// compiles a shader, after the shared cut away code when `cutaway` is set
 static
 auto impl_viewport_shader(
 	u32 const kind,
-	char const * const source
+	char const * const source,
+	bool const cutaway
 ) -> u32
 {
 	u32 const shader = glCreateShader(kind);
 	srat::array<char const *, 3> const sources {
 		"#version 330 core\n",
-		kind == GL_FRAGMENT_SHADER ? skImplViewportHiddenFrag : "",
+		cutaway ? skImplViewportHiddenFrag : "",
 		source,
 	};
 	glShaderSource(shader, 3, sources.ptr(), nullptr);
@@ -719,15 +721,20 @@ auto impl_viewport_shader(
 	return shader;
 }
 
+// links a program, whose fragment shader can call the shared cut away code
+//   when `cutaway` is set
 static
 auto impl_viewport_program(
 	char const * const vert,
-	char const * const frag
+	char const * const frag,
+	bool const cutaway
 ) -> u32
 {
 	u32 const program = glCreateProgram();
-	u32 const vertShader = impl_viewport_shader(GL_VERTEX_SHADER, vert);
-	u32 const fragShader = impl_viewport_shader(GL_FRAGMENT_SHADER, frag);
+	u32 const vertShader = impl_viewport_shader(GL_VERTEX_SHADER, vert, false);
+	u32 const fragShader = (
+		impl_viewport_shader(GL_FRAGMENT_SHADER, frag, cutaway)
+	);
 	glAttachShader(program, vertShader);
 	glAttachShader(program, fragShader);
 	glLinkProgram(program);
@@ -2540,13 +2547,13 @@ auto csim::viewport_create(ViewportLoader const loader) -> Viewport *
 	glGetIntegerv(GL_MAX_SAMPLES, &viewport->samplesMax);
 	viewport->samples = std::min(4, viewport->samplesMax);
 	viewport->sceneProgram = impl_viewport_program(
-		skImplViewportSceneVert, skImplViewportSceneFrag
+		skImplViewportSceneVert, skImplViewportSceneFrag, true
 	);
 	viewport->depthProgram = impl_viewport_program(
-		skImplViewportDepthVert, skImplViewportDepthFrag
+		skImplViewportDepthVert, skImplViewportDepthFrag, true
 	);
 	viewport->skyProgram = impl_viewport_program(
-		skImplViewportSkyVert, skImplViewportSkyFrag
+		skImplViewportSkyVert, skImplViewportSkyFrag, false
 	);
 	glGenVertexArrays(1, &viewport->skyVao);
 
