@@ -18,6 +18,13 @@ Several agents often work on this repo at the same time. These rules keep them o
   cmake --build --preset debug -j8
   ```
 
+## Tests and simulations: one at a time, kept small
+
+- **Only one agent runs tests or a simulation at a time, and only one set of them.** Run every test binary, headless sim or diagnostic through the lock, which waits for whoever holds it:
+  `tools/exclusive-run.sh build/debug/crime-sim-tests -tc="police*"`
+- Never start several test runs or simulations at once, whether in parallel, in the background or one per seed. Run them one after another.
+- Keep each one small. Run only the test cases the change touches (`-tc=`/`-ts=`), and the full suite only before integrating. Give sim executors at most 2 workers, and use the smallest town and shortest run that answers the question.
+
 ## Commit often
 
 - Commit at every working step: small, coherent commits that build and pass the tests. Don't sit on large uncommitted changes. Other agents can only build on what has been committed.
