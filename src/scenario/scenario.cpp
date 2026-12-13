@@ -40,6 +40,7 @@
 #include <sim/character-delivery.hpp>
 #include <sim/character-transit.hpp>
 #include <sim/conversation-space.hpp>
+#include <sim/computer.hpp>
 #include <sim/crosswalk.hpp>
 #include <sim/faith.hpp>
 #include <sim/match.hpp>
@@ -5447,6 +5448,7 @@ auto impl_scenario_build_piece(
 			return;
 		case Stage::Doors:
 			csim::doors_create();
+			csim::computers_install();
 			next();
 			return;
 		case Stage::Depots:
@@ -5653,6 +5655,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	police_clear();
 	city_hall_clear();
 	houses_clear();
+	computers_clear();
 	doors_clear();
 	character_appointments_clear();
 	for (Household const household : data.households) {
