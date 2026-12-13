@@ -57,6 +57,10 @@ namespace csim
 		std::optional<i64> openSlice {};
 		std::optional<i64> focusSlice {};
 		ImVec2 canvasSize { 0.0f, 0.0f };
+		// the timeline's zoom, as how wide an hour is drawn, nothing until
+		//   it is first fitted to the case, and how far it is dragged along
+		std::optional<f32> timelineHour {};
+		f32 timelinePan { 0.0f };
 	};
 
 	struct AppPoliceState {

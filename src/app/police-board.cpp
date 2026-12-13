@@ -49,8 +49,14 @@ static constexpr f32 skImplBoardEdgePick = 5.0f;
 static constexpr u64 skImplTimelineSliceTicks = (
 	csim::calendar_minutes(10u).ticks
 );
-static constexpr f32 skImplTimelineHour = 120.0f;
-static constexpr f32 skImplTimelineHeight = 96.0f;
+static constexpr f32 skImplTimelineHeight = 104.0f;
+
+// how wide an hour can be drawn, zoomed all the way out and in, and how far
+//   apart ticks, and labelled ticks, are at least, in pixels
+static constexpr f32 skImplTimelineHourLeast = 4.0f;
+static constexpr f32 skImplTimelineHourMost = 6000.0f;
+static constexpr f32 skImplTimelineTickGap = 10.0f;
+static constexpr f32 skImplTimelineLabelGap = 80.0f;
 
 namespace
 {
@@ -316,7 +322,6 @@ auto impl_board_statement_meaning(
 	);
 	std::string const at = impl_board_clock(statement.at);
 	std::string const officer = impl_board_officer(registry, statement.officer);
-	bool const named = statement.subject != logic::skPoliceNone;
 	switch (statement.kind) {
 		case logic::PoliceStatementKind::ReportLive:
 			return std::format(
@@ -1668,46 +1673,137 @@ auto csim::app_police_timeline(
 		);
 		end = std::max(end, after);
 	}
-	f32 const perTick = (
-		skImplTimelineHour / static_cast<f32>(csim::skCalendarTicksPerHour)
-	);
-	f32 const margin = 60.0f;
-	f32 const width = static_cast<f32>(end - begin) * perTick + margin * 2.0f;
-	auto const x = [&](u64 const tick) {
-		return margin + static_cast<f32>(tick - std::min(tick, begin)) * perTick;
-	};
+	end = std::max(end, begin + skImplTimelineSliceTicks);
 
-	// -- only as tall as the line and its scrollbar
+	// -- only as tall as the strip, which is all the window shows
 	ImGuiStyle const & style = ImGui::GetStyle();
-	f32 const height = (
-		skImplTimelineHeight + style.ScrollbarSize + style.WindowPadding.y * 2.0f
-	);
+	f32 const height = skImplTimelineHeight + style.WindowPadding.y * 2.0f;
 	ImGui::BeginChild(
 		"timeline",
 		ImVec2(0.0f, height),
 		ImGuiChildFlags_None,
-		ImGuiWindowFlags_HorizontalScrollbar
+		ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse
 	);
 	ImVec2 const origin = ImGui::GetCursorScreenPos();
-	ImGui::Dummy(ImVec2(width, skImplTimelineHeight));
-	ImDrawList * const draw = ImGui::GetWindowDrawList();
-	f32 const text = ImGui::GetTextLineHeight();
-	// two rows of labels on top, the counts under them, then the line
-	f32 const axis = origin.y + text * 3.0f + 18.0f;
-	ImU32 const grey = IM_COL32(130, 130, 130, 255);
-	draw->AddLine({ origin.x, axis }, { origin.x + width, axis }, grey);
+	f32 const width = ImGui::GetContentRegionAvail().x;
+	ImGui::InvisibleButton(
+		"strip",
+		ImVec2(std::max(width, 1.0f), skImplTimelineHeight),
+		ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight
+	);
+	bool const inWindow = ImGui::IsItemHovered();
+	ImGuiIO const & io = ImGui::GetIO();
+	ImVec2 const mouse = io.MousePos;
 
-	// -- the hours
-	u64 const hour = csim::skCalendarTicksPerHour;
-	for (u64 tick = begin - begin % hour + hour; tick <= end; tick += hour) {
-		f32 const at = origin.x + x(tick);
-		draw->AddLine({ at, axis - 4.0f }, { at, axis + 4.0f }, grey);
-		std::string const label = impl_board_clock({ tick });
-		draw->AddText({ at + 2.0f, axis + 6.0f }, grey, label.c_str());
+	// -- fitted to the case the first time, or when double clicked
+	f32 const margin = 70.0f;
+	f32 const ticksPerHour = static_cast<f32>(csim::skCalendarTicksPerHour);
+	bool const refit = (
+		inWindow && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)
+	);
+	if (!state.timelineHour || refit) {
+		f32 const span = static_cast<f32>(end - begin) / ticksPerHour;
+		state.timelineHour = std::clamp(
+			(width - margin * 2.0f) / std::max(span, 0.01f),
+			skImplTimelineHourLeast,
+			skImplTimelineHourMost
+		);
+		state.timelinePan = margin;
 	}
 
-	// -- when it happened, and when it was called in, labelled over the line,
-	//   the second a row lower when the first would be in its way
+	// -- zoomed about the mouse with the wheel, dragged with the right button
+	if (inWindow && io.MouseWheel != 0.0f) {
+		f32 const before = *state.timelineHour;
+		f32 const after = std::clamp(
+			before * std::pow(skImplBoardZoomStep, io.MouseWheel * 2.0f),
+			skImplTimelineHourLeast,
+			skImplTimelineHourMost
+		);
+		f32 const under = mouse.x - origin.x;
+		state.timelinePan = under - (under - state.timelinePan) * after / before;
+		state.timelineHour = after;
+	}
+	if (inWindow && ImGui::IsMouseDragging(ImGuiMouseButton_Right, 0.0f)) {
+		state.timelinePan += io.MouseDelta.x;
+	}
+	f32 const perTick = *state.timelineHour / ticksPerHour;
+	auto const x = [&](u64 const tick) {
+		f32 const since = (
+			static_cast<f32>(tick) - static_cast<f32>(begin)
+		);
+		return state.timelinePan + since * perTick;
+	};
+	auto const tickAt = [&](f32 const at) -> i64 {
+		return static_cast<i64>(begin) + static_cast<i64>(
+			std::floor((at - state.timelinePan) / perTick)
+		);
+	};
+
+	// -- a strip of its own colour to stand out from the panel
+	ImDrawList * const draw = ImGui::GetWindowDrawList();
+	draw->PushClipRect(
+		origin,
+		{ origin.x + width, origin.y + skImplTimelineHeight },
+		true
+	);
+	draw->AddRectFilled(
+		origin,
+		{ origin.x + width, origin.y + skImplTimelineHeight },
+		IM_COL32(30, 36, 50, 255),
+		4.0f
+	);
+	f32 const text = ImGui::GetTextLineHeight();
+	// two rows of labels on top, the counts under them, then the line, then
+	//   the times under it
+	f32 const axis = origin.y + text * 3.0f + 22.0f;
+	ImU32 const grey = IM_COL32(150, 155, 170, 255);
+	ImU32 const faint = IM_COL32(95, 100, 115, 255);
+	draw->AddLine({ origin.x, axis }, { origin.x + width, axis }, grey);
+
+	// -- ticks, as fine as the zoom leaves room for, the coarser ones labelled
+	static constexpr srat::array<u64, 12> skSteps {{
+		1u, 2u, 5u, 10u, 15u, 30u, 60u, 120u, 180u, 360u, 720u, 1440u,
+	}};
+	u64 const minute = csim::calendar_minutes(1u).ticks;
+	f32 const perMinute = perTick * static_cast<f32>(minute);
+	auto const step = [&](f32 const least) {
+		for (u64 const each : skSteps) {
+			if (static_cast<f32>(each) * perMinute >= least) {
+				return each * minute;
+			}
+		}
+		return skSteps[skSteps.size() - 1u] * minute;
+	};
+	u64 const fine = step(skImplTimelineTickGap);
+	u64 const labelled = step(skImplTimelineLabelGap);
+	i64 const from = std::max<i64>(tickAt(0.0f), 0);
+	i64 const to = std::max<i64>(tickAt(width), 0);
+	for (
+		u64 tick = static_cast<u64>(from) - static_cast<u64>(from) % fine;
+		tick <= static_cast<u64>(to) + fine;
+		tick += fine
+	) {
+		f32 const at = origin.x + x(tick);
+		bool const major = tick % labelled == 0u;
+		f32 const reach = major ? 6.0f : 3.0f;
+		draw->AddLine(
+			{ at, axis - reach },
+			{ at, axis + reach },
+			major ? grey : faint
+		);
+		if (!major) { continue; }
+		std::string const label = (
+			tick % csim::calendar_days(1u).ticks == 0u
+			? impl_board_time({ tick })
+			: impl_board_clock({ tick })
+		);
+		f32 const half = ImGui::CalcTextSize(label.c_str()).x * 0.5f;
+		draw->AddText({ at - half, axis + 8.0f }, grey, label.c_str());
+	}
+
+	// -- when it happened, and when it was called in, with the time, labelled
+	//   over the line, the second a row lower when the first would be in its
+	//   way
 	f32 taken = -1.0e9f;
 	auto const marker = [&](
 		u64 const tick,
@@ -1716,11 +1812,16 @@ auto csim::app_police_timeline(
 	) {
 		f32 const at = origin.x + x(tick);
 		bool const lower = at < taken;
-		f32 const top = origin.y + 2.0f + (lower ? text : 0.0f);
-		draw->AddLine({ at, top + text }, { at, axis + 4.0f }, color, 2.0f);
-		draw->AddText({ at + 3.0f, top }, color, name);
+		f32 const top = origin.y + 3.0f + (lower ? text : 0.0f);
+		std::string const label = std::format(
+			"{} {}",
+			name,
+			impl_board_clock({ tick })
+		);
+		draw->AddLine({ at, top + text }, { at, axis + 6.0f }, color, 2.0f);
+		draw->AddText({ at + 3.0f, top }, color, label.c_str());
 		if (!lower) {
-			taken = at + 3.0f + ImGui::CalcTextSize(name).x + 6.0f;
+			taken = at + 3.0f + ImGui::CalcTextSize(label.c_str()).x + 6.0f;
 		}
 	};
 	u64 const first = (
@@ -1743,8 +1844,6 @@ auto csim::app_police_timeline(
 		ImplBoardNode const * const node = board.node(state.hoveredNode);
 		if (node) { lit = node->slice; }
 	}
-	ImVec2 const mouse = ImGui::GetIO().MousePos;
-	bool const inWindow = ImGui::IsWindowHovered();
 	std::optional<i64> hoveredSlice {};
 	for (Slice const & slice : slices) {
 		u64 const tick = static_cast<u64>(slice.key) * skImplTimelineSliceTicks;
@@ -1823,10 +1922,11 @@ auto csim::app_police_timeline(
 		u64 const tick = (
 			static_cast<u64>(*state.scrollToSlice) * skImplTimelineSliceTicks
 		);
-		ImGui::SetScrollX(x(tick) - ImGui::GetWindowWidth() * 0.5f);
+		state.timelinePan += width * 0.5f - x(tick);
 		state.focusSlice = state.scrollToSlice;
 		state.scrollToSlice.reset();
 	}
+	draw->PopClipRect();
 	ImGui::EndChild();
 }
 
