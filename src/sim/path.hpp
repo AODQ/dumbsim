@@ -49,6 +49,22 @@ namespace csim
 	// how much more a step onto someone's lawn costs, unless trespassing
 	static constexpr u32 skPathCostLawnScale = 8u;
 
+	// how much more a step onto a tile someone stands on costs, in searches
+	//   that mind the crowd: about what each person ahead in a line adds
+	static constexpr u32 skPathCostCrowd = 30u;
+
+	// the people a walker can see, which a search minding them goes around
+	struct PathCrowd {
+		// zone the walker is in, only people in it count, none when zero
+		Zone zone { 0u };
+		// where the walker stands
+		i32v2 viewer {};
+		// how far from the walker people still count, in tiles
+		i32 radius { 0 };
+		// the walker, who is never in their own way
+		Occupant self { skOccupantSentinel };
+	};
+
 	// which doors may be walked through, every one of them when unset
 	struct PathDoorFilter {
 		auto (*open)(
@@ -67,6 +83,7 @@ namespace csim
 		PathDoorFilter doors {};
 		// cuts across lawns as if they were anywhere else
 		bool trespass { false };
+		PathCrowd crowd {};
 	};
 
 	// returns the steps to travel from `src` to `dst` within a single zone
@@ -113,6 +130,7 @@ namespace csim
 		PathDoorFilter doors {};
 		// cuts across lawns as if they were anywhere else
 		bool trespass { false };
+		PathCrowd crowd {};
 	};
 
 	// returns the steps to travel from `src` to `dst`, crossing zone links
@@ -122,4 +140,15 @@ namespace csim
 	auto world_path_find(
 		WorldPathFindInfo const & info
 	) -> srat::slice<ZonePosition const>;
+
+	struct PathStepsCostInfo {
+		ZonePosition src;
+		srat::slice<ZonePosition const> steps;
+		bool trespass { false };
+		PathCrowd crowd {};
+	};
+
+	// returns what walking the steps from `src` costs, as a search prices them
+	[[nodiscard]]
+	auto path_steps_cost(PathStepsCostInfo const & info) -> u32;
 }

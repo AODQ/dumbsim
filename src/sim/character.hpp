@@ -34,6 +34,8 @@ namespace csim
 		u32 cursor;
 		// no new route is looked for before this, after not finding one
 		CalendarTimestamp retryAt {};
+		// times the route was swapped for one around a crowd, this trip
+		u32 reroutes { 0u };
 	};
 
 	struct CharacterComponentMovement {
@@ -47,7 +49,23 @@ namespace csim
 		CalendarTimestamp backedUntil {};
 		// who it lets trade places with it, or entt::null
 		entt::entity tradeWith { entt::null };
+		// steps taken and ticks counted in the current pace window
+		u32 paceSteps { 0u };
+		u32 paceTicks { 0u };
+		// ticks spent crawling along far slower than it walks, as in a line,
+		//   zero when not
+		u32 queuedTicks { 0u };
+		// times it has ever swapped its route for one around a crowd
+		u32 reroutesTotal { 0u };
 	};
+
+	// ticks over which a walker's pace is judged
+	static constexpr u32 skCharacterPaceWindow = 10u;
+	// a walker is queued once it covers under this share of what it would
+	//   walk freely in a pace window, as a fraction over 100
+	static constexpr u32 skCharacterQueuedPace = 50u;
+	// steps that must still be left for a crawl to count as queued
+	static constexpr u32 skCharacterQueuedStepsLeft = 6u;
 
 	// everywhere the character was during the last tick, from where it started
 	//   the tick to where it is now
@@ -126,6 +144,24 @@ namespace csim
 		// cuts across other people's lawns, as when fleeing
 		bool trespass { false };
 	};
+
+	// most times a walker swaps its route for one around a crowd in a trip
+	static constexpr u32 skCharacterRerouteMax = 2u;
+
+	struct CharacterRerouteInfo {
+		entt::registry & registry;
+		entt::entity character;
+		PathScratch scratch;
+		CalendarTimestamp timestamp;
+		// cuts across other people's lawns, as when fleeing
+		bool trespass { false };
+	};
+
+	// swaps the route of a walker crawling along in a line for one around the
+	//   crowd it can see, when that is clearly shorter, right after a pace
+	//   window found it queued, and at most skCharacterRerouteMax times a trip
+	// returns true if the route changed
+	auto character_reroute(CharacterRerouteInfo const & rerouteInfo) -> bool;
 
 	// travels the character to a free tile of the region, unless already
 	//   inside or travelling there, riding part of the way if that is quicker

@@ -430,6 +430,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-character-conversation.cpp
 		tests/test-character-communication.cpp
 		tests/test-character-facing.cpp
+		tests/test-character-reroute.cpp
 		tests/test-conversation-space.cpp
 		tests/test-house.cpp
 		tests/test-house-belief.cpp

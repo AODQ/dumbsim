@@ -154,6 +154,28 @@ auto impl_path_left(i32v2 const src, i32v2 const dst) -> u32
 	return estimate * 2u;
 }
 
+// returns the extra cost of stepping onto the tile for someone minding the
+//   crowd, when another person they can see stands on it
+static
+auto impl_path_crowd_cost(
+	csim::PathCrowd const & crowd,
+	csim::Zone const zone,
+	i32v2 const position
+) -> u32
+{
+	if (crowd.zone.id == 0u || crowd.zone.id != zone.id) { return 0u; }
+	i32v2 const apart = position - crowd.viewer;
+	bool const near = (
+		i32_abs(apart.x) <= crowd.radius && i32_abs(apart.y) <= crowd.radius
+	);
+	if (!near) { return 0u; }
+	csim::Occupant const occupant = csim::zone_occupant(zone, position);
+	bool const someone = (
+		occupant != csim::skOccupantSentinel && occupant != crowd.self
+	);
+	return someone ? csim::skPathCostCrowd : 0u;
+}
+
 // returns true if `a` should be visited after `b`
 static
 auto impl_path_open_node_after(
@@ -376,7 +398,10 @@ auto csim::zone_path_find(
 				: lawn ? skPathCostLawnScale
 				: 1u
 			);
-			u32 const nextCost = cost + step.cost * scale;
+			u32 const nextCost = (
+				cost + step.cost * scale
+				+ impl_path_crowd_cost(info.crowd, info.zone, next)
+			);
 			if (nextCost >= impl_path_cost(scratch, nextIndex)) { continue; }
 			// -- update scratch with cheaper found path to this tile
 			scratch.tiles[nextIndex] = {
@@ -734,7 +759,8 @@ auto impl_world_path_search(
 				: lawn ? csim::skPathCostLawnScale
 				: 1u
 			);
-			relax(zone, next, node.index, cost + step.cost * scale);
+			u32 const crowd = impl_path_crowd_cost(info.crowd, at.zone, next);
+			relax(zone, next, node.index, cost + step.cost * scale + crowd);
 		}
 
 		// -- cross the links here
@@ -783,6 +809,7 @@ auto csim::world_path_find(
 				.scratch = info.scratch,
 				.doors = info.doors,
 				.trespass = info.trespass,
+				.crowd = info.crowd,
 			}
 		);
 		for (i32v2 const position : walk) {
@@ -829,4 +856,36 @@ auto csim::path_walk_estimate(
 	i32 const levels = zone_level(to.zone) - zone_level(from.zone);
 	u32 const climb = static_cast<u32>(levels < 0 ? -levels : levels);
 	return walk + climb * skImplPathLevelCost;
+}
+
+auto csim::path_steps_cost(PathStepsCostInfo const & info) -> u32
+{
+	u32 total = 0u;
+	ZonePosition from = info.src;
+	for (ZonePosition const & to : info.steps) {
+		if (to.zone.id != from.zone.id) {
+			total += skPathCostLink;
+			from = to;
+			continue;
+		}
+		bool const diagonal = (
+			to.position.x != from.position.x && to.position.y != from.position.y
+		);
+		Tile const tile = zone_tile(to.zone, to.position);
+		bool const lawn = (
+			!info.trespass && tile.material == TileMaterial::Lawn
+		);
+		u32 const scale = (
+			tile_road(tile) ? skPathCostRoadScale
+			: lawn ? skPathCostLawnScale
+			: 1u
+		);
+		u32 const step = diagonal ? skPathCostDiagonal : skPathCostStraight;
+		total += (
+			step * scale
+			+ impl_path_crowd_cost(info.crowd, to.zone, to.position)
+		);
+		from = to;
+	}
+	return total;
 }

@@ -118,11 +118,15 @@ auto csim::character_path_set(
 	);
 	path.steps.assign(steps.begin(), steps.end());
 	path.cursor = 0u;
+	path.reroutes = 0u;
 	CharacterComponentMovement & movement = (
 		registry.get<CharacterComponentMovement>(character)
 	);
 	movement.progress = 0u;
 	movement.blockedTicks = 0u;
+	movement.paceSteps = 0u;
+	movement.paceTicks = 0u;
+	movement.queuedTicks = 0u;
 }
 
 // ticks between a character looking for a route
@@ -157,6 +161,87 @@ auto csim::character_travel_due(
 	if (timestamp < path.retryAt) { return false; }
 	u64 const stagger = entt::to_integral(character);
 	return (timestamp.tick + stagger) % skImplCharacterTravelInterval == 0u;
+}
+
+// how far a walker sees the crowd it would go around, in tiles
+static constexpr i32 skImplCharacterCrowdRadius = 20;
+// a way around a crowd is taken when it costs at most this share of the way
+//   ahead, as a fraction over 100
+static constexpr u32 skImplCharacterRerouteGain = 75u;
+
+auto csim::character_reroute(CharacterRerouteInfo const & rerouteInfo) -> bool
+{
+	// -- only right after a pace window found it queued
+	entt::registry & registry = rerouteInfo.registry;
+	entt::entity const character = rerouteInfo.character;
+	auto & movement = (
+		registry.get<csim::CharacterComponentMovement>(character)
+	);
+	auto & path = registry.get<csim::CharacterComponentPath>(character);
+	bool const judged = movement.queuedTicks > 0u && movement.paceTicks == 0u;
+	if (!judged) { return false; }
+	if (path.reroutes >= skCharacterRerouteMax) { return false; }
+	if (path.cursor >= path.steps.size()) { return false; }
+
+	// -- price the way ahead, minding the crowd in sight
+	csim::ZonePosition const position = (
+		registry.get<csim::CharacterComponentPosition>(character).value
+	);
+	csim::PathCrowd const crowd {
+		.zone = position.zone,
+		.viewer = position.position,
+		.radius = skImplCharacterCrowdRadius,
+		.self = csim::character_occupant(character),
+	};
+	srat::slice<csim::ZonePosition const> const ahead {
+		path.steps.data() + path.cursor,
+		path.steps.size() - path.cursor,
+	};
+	u32 const before = csim::path_steps_cost(
+		csim::PathStepsCostInfo {
+			.src = position,
+			.steps = ahead,
+			.trespass = rerouteInfo.trespass,
+			.crowd = crowd,
+		}
+	);
+
+	// -- and the best way around it, to the same tile
+	csim::ZonePosition const destination = path.steps.back();
+	csim::DoorRouteInfo const doors {
+		.registry = &registry,
+		.character = character,
+		.destination = csim::world_site_at(destination),
+		.origin = csim::world_site_at(position),
+		.timestamp = rerouteInfo.timestamp,
+	};
+	srat::slice<csim::ZonePosition const> const steps = csim::world_path_find(
+		csim::WorldPathFindInfo {
+			.src = position,
+			.dst = destination,
+			.scratch = rerouteInfo.scratch,
+			.doors = csim::door_route_filter(doors),
+			.trespass = rerouteInfo.trespass,
+			.crowd = crowd,
+		}
+	);
+	if (steps.empty()) { return false; }
+	u32 const after = csim::path_steps_cost(
+		csim::PathStepsCostInfo {
+			.src = position,
+			.steps = steps,
+			.trespass = rerouteInfo.trespass,
+			.crowd = crowd,
+		}
+	);
+	if (after * 100u > before * skImplCharacterRerouteGain) { return false; }
+
+	// -- take it
+	u32 const reroutes = path.reroutes + 1u;
+	csim::character_path_set(registry, character, steps);
+	path.reroutes = reroutes;
+	movement.reroutesTotal += 1u;
+	return true;
 }
 
 auto csim::character_travel_to_region(
@@ -201,8 +286,19 @@ auto csim::character_travel_to_region(
 		return true;
 	}
 
-	// -- check if already travelling there
-	if (travellingInto) { return true; }
+	// -- check if already travelling there, and not stuck in a line
+	if (travellingInto) {
+		character_reroute(
+			CharacterRerouteInfo {
+				.registry = registry,
+				.character = character,
+				.scratch = travelInfo.scratch,
+				.timestamp = travelInfo.timestamp,
+				.trespass = travelInfo.trespass,
+			}
+		);
+		return true;
+	}
 
 	// -- need to create a route to destination
 	std::optional<ZonePosition> const tile = (
@@ -265,6 +361,44 @@ auto impl_character_step_cost(
 	return isDiagonal ? csim::skPathCostDiagonal : csim::skPathCostStraight;
 }
 
+// counts the steps of the last tick into the pace window, and at the end of
+//   each window marks whether the walker crawls along as if in a line
+static
+auto impl_character_pace(
+	csim::CharacterComponentMovement & movement,
+	csim::CharacterComponentPath const & path,
+	u32 const stepped
+) -> void
+{
+	// -- only walkers have a pace
+	usize const left = path.steps.size() - std::min(
+		path.steps.size(), static_cast<usize>(path.cursor)
+	);
+	if (left == 0u) {
+		movement.paceSteps = 0u;
+		movement.paceTicks = 0u;
+		movement.queuedTicks = 0u;
+		return;
+	}
+	movement.paceSteps += stepped;
+	movement.paceTicks += 1u;
+	if (movement.paceTicks < csim::skCharacterPaceWindow) { return; }
+
+	// -- a window is over: crawling, with a way still to go, is queueing
+	u32 const free = (
+		movement.speed * csim::skCharacterPaceWindow / csim::skPathCostStraight
+	);
+	bool const crawling = (
+		movement.paceSteps * 100u < free * csim::skCharacterQueuedPace
+	);
+	bool const far = left >= csim::skCharacterQueuedStepsLeft;
+	movement.queuedTicks = (
+		crawling && far ? movement.queuedTicks + movement.paceTicks : 0u
+	);
+	movement.paceSteps = 0u;
+	movement.paceTicks = 0u;
+}
+
 auto csim::characters_move_intent(
 	entt::registry & registry,
 	Executor const executor
@@ -293,11 +427,13 @@ auto csim::characters_move_intent(
 				);
 				CharacterComponentIntent & intent = intents.get(character);
 
-				// -- start a new trail
-				trails.get(character).positions.assign(
-					1u,
-					positions.get(character).value
+				// -- judge the pace of the last tick, then start a new trail
+				auto & trail = trails.get(character).positions;
+				u32 const stepped = (
+					trail.empty() ? 0u : static_cast<u32>(trail.size() - 1u)
 				);
+				impl_character_pace(movement, path, stepped);
+				trail.assign(1u, positions.get(character).value);
 
 				// -- build up progress towards the next step
 				if (path.cursor >= path.steps.size()) {
@@ -1203,6 +1339,11 @@ auto csim::characters_state_hash(entt::registry const & registry) -> u64
 		combine(movement.speed);
 		combine(movement.progress);
 		combine(movement.blockedTicks);
+		combine(movement.paceSteps);
+		combine(movement.paceTicks);
+		combine(movement.queuedTicks);
+		combine(movement.reroutesTotal);
+		combine(path.reroutes);
 		i32v2 const facing = (
 			registry.get<CharacterComponentFacing>(character).direction
 		);
