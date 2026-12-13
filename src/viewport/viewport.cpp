@@ -68,7 +68,9 @@ out vec3 vColor;
 out vec3 vWorld;
 out vec3 vWall;
 out float vIndoor;
-out float vBuilding;
+// the same for a whole face, never blended, as its exact value picks the
+//   pattern
+flat out float vBuilding;
 void main()
 {
 	vBuilding = aBuilding;
@@ -90,7 +92,7 @@ in vec3 vColor;
 in vec3 vWorld;
 in vec3 vWall;
 in float vIndoor;
-in float vBuilding;
+flat in float vBuilding;
 uniform sampler2DArrayShadow uShadow;
 uniform mat4 uLightViewProj[3];
 uniform float uCascadeBias[3];
@@ -277,8 +279,10 @@ void main()
 		float diffuse = max(dot(n, uSunDir), 0.0) * lit;
 		vec3 albedo = vColor;
 		if (vBuilding > 0.5 && vWorld.y > 0.02) {
+			// whole, so that every pixel of a building hashes the same seed
+			float building = floor(vBuilding + 0.5);
 			albedo *= surfaceGrain(
-				vWorld, n, vBuilding, distance(vWorld, uEye), texel
+				vWorld, n, building, distance(vWorld, uEye), texel
 			);
 		}
 		color = albedo * (uAmbient + uSunColor * diffuse);
