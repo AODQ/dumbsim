@@ -178,7 +178,9 @@ auto impl_mount(
 				static_cast<f32>(tile.position.x),
 				static_cast<f32>(tile.position.y),
 			};
-			f32 const length = std::sqrt(toward.x * toward.x + toward.y * toward.y);
+			f32 const length = (
+				std::sqrt(toward.x * toward.x + toward.y * toward.y)
+			);
 			f32v2 const facing = (
 				length > 0.0f
 				? toward / length

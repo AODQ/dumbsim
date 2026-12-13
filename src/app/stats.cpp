@@ -20,6 +20,7 @@
 #include <sim/crime.hpp>
 #include <sim/delivery.hpp>
 #include <sim/door.hpp>
+#include <sim/computer.hpp>
 #include <sim/household.hpp>
 #include <sim/memory-event.hpp>
 #include <sim/parcel.hpp>
@@ -1046,6 +1047,40 @@ auto impl_stats_vehicles(
 // -- stats
 // -----------------------------------------------------------------------------
 
+// computers, and the cctv cameras plugged into them
+static
+auto impl_stats_computers(ImplStatsRecorder & record) -> void
+{
+	usize const computers = csim::computers().size();
+	usize const cameras = csim::cameras().size();
+	f32 quality = 0.0f;
+	for (csim::Camera const camera : csim::cameras()) {
+		quality += csim::camera_data(camera).quality;
+	}
+	record.gauge("computers", "computers", static_cast<f32>(computers));
+	record.gauge("computers", "cameras", static_cast<f32>(cameras));
+	record.gauge(
+		"computers", "cameras per computer",
+		computers > 0u
+			? static_cast<f32>(cameras) / static_cast<f32>(computers)
+			: 0.0f,
+		{
+			.expected = ImplStatsRange {
+				.low = 0.0f,
+				.high = static_cast<f32>(csim::skCamerasPerBuildingMax),
+			},
+		}
+	);
+	record.gauge(
+		"computers", "camera quality",
+		cameras > 0u ? 100.0f * quality / static_cast<f32>(cameras) : 100.0f,
+		{
+			.unit = "%",
+			.expected = ImplStatsRange { .low = 0.0f, .high = 100.0f },
+		}
+	);
+}
+
 auto csim::stats_sample(StatsSampleInfo const & sampleInfo) -> void
 {
 	// -- the next slot
@@ -1074,6 +1109,7 @@ auto csim::stats_sample(StatsSampleInfo const & sampleInfo) -> void
 	impl_stats_police(record, registry, now);
 	impl_stats_demeanour(record, registry);
 	impl_stats_vehicles(record, now);
+	impl_stats_computers(record);
 
 	// -- and what looks wrong
 	u32 const hour = calendar_date(now).hour;

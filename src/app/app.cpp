@@ -59,6 +59,7 @@
 #include <sim/character-stalk.hpp>
 #include <sim/character-watch.hpp>
 #include <sim/character-transit.hpp>
+#include <sim/computer.hpp>
 #include <sim/crosswalk.hpp>
 #include <sim/transit.hpp>
 #include <scenario/scenario.hpp>
@@ -148,6 +149,14 @@ struct csim::App {
 	std::optional<ZonePosition> cameraGoToPlace;
 	// character the world view keeps centered on
 	std::optional<entt::entity> cameraLock;
+
+	// -- computers
+	struct {
+		// the computer whose panel is open
+		std::optional<csim::Computer> open;
+		// its panel was asked to come to the front
+		bool focus = false;
+	} computers;
 	// whether the play view has been put on the shared camera yet
 	bool cameraSynced;
 	// what the world view's camera was when the play view last matched it
@@ -222,6 +231,7 @@ struct csim::App {
 		bool heat = false;
 		bool transit = false;
 		bool crosswalks = false;
+		bool networks = false;
 		bool selectedTrip = true;
 		bool selectedFeelings = false;
 		bool selectedHearing = false;
@@ -1828,6 +1838,7 @@ auto impl_app_panel_layers(csim::App & app) -> void
 	ImGui::Checkbox("watching", &app.layers.watching);
 	ImGui::Checkbox("transit", &app.layers.transit);
 	ImGui::Checkbox("crosswalk locks", &app.layers.crosswalks);
+	ImGui::Checkbox("computer networks", &app.layers.networks);
 	ImGui::Checkbox("heatmap", &app.layers.heat);
 	if (app.layers.heat && ImGui::Button("reset heatmap")) {
 		app.heat.clear();
@@ -3223,6 +3234,90 @@ auto impl_app_character_tooltip(
 	ImGui::EndTooltip();
 }
 
+// draws every computer, and with the networks layer, its cameras, what they
+//   look at, and what they are plugged into
+static
+auto impl_app_world_computers_draw(
+	csim::App const & app,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize
+) -> void
+{
+	ImVec2 const extent { cellSize, cellSize };
+	auto const middle = [&](csim::ZonePosition const & tile) {
+		i32v2 const cell = impl_app_view_cell(app, tile);
+		return (
+			origin
+			+ ImVec2(static_cast<f32>(cell.x), static_cast<f32>(cell.y))
+				* cellSize
+			+ extent * 0.5f
+		);
+	};
+	for (csim::Computer const computer : csim::computers()) {
+		csim::ComputerData const & data = csim::computer_data(computer);
+		bool const shown = impl_app_view_shows(app, data.position.zone);
+		ImVec2 const at = middle(data.position);
+
+		// -- the network: cameras, where they look, and the wires to them
+		for (csim::Camera const camera : csim::computer_cameras(computer)) {
+			if (!app.layers.networks) { break; }
+			csim::CameraData const & seen = csim::camera_data(camera);
+			if (seen.computer != computer) { continue; }
+			if (!impl_app_view_shows(app, seen.position.zone)) { continue; }
+			ImVec2 const mount = middle(seen.position);
+			f32 const facing = std::atan2(seen.facing.y, seen.facing.x);
+			f32 const half = seen.fieldOfView * 0.5f;
+			f32 const reach = static_cast<f32>(seen.range) * cellSize;
+			std::array<ImVec2, 18u> cone {};
+			cone[0] = mount;
+			for (usize index = 1u; index < cone.size(); ++index) {
+				f32 const t = (
+					static_cast<f32>(index - 1u)
+					/ static_cast<f32>(cone.size() - 2u)
+				);
+				f32 const angle = facing - half + t * half * 2.0f;
+				cone[index] = mount + ImVec2(
+					std::cos(angle) * reach,
+					std::sin(angle) * reach
+				);
+			}
+			u8 const alpha = static_cast<u8>(20.0f + 40.0f * seen.quality);
+			drawList->AddConvexPolyFilled(
+				cone.data(),
+				static_cast<int>(cone.size()),
+				IM_COL32(255, 90, 90, alpha)
+			);
+			if (shown) {
+				drawList->AddLine(at, mount, IM_COL32(90, 220, 255, 200), 1.5f);
+			}
+			impl_app_world_glyph_draw(
+				drawList,
+				mount - extent * 0.5f,
+				cellSize,
+				csim::RenderCell {
+					.glyph = U'o',
+					.foreground = { 255, 110, 110, 255 },
+					.background = { 40, 20, 20, 255 },
+				}
+			);
+		}
+
+		// -- the computer itself
+		if (!shown) { continue; }
+		impl_app_world_glyph_draw(
+			drawList,
+			at - extent * 0.5f,
+			cellSize,
+			csim::RenderCell {
+				.glyph = U'C',
+				.foreground = { 90, 220, 255, 255 },
+				.background = { 20, 35, 45, 255 },
+			}
+		);
+	}
+}
+
 static
 auto impl_app_panel_world(csim::App & app) -> void
 {
@@ -3350,6 +3445,9 @@ auto impl_app_panel_world(csim::App & app) -> void
 			);
 		}
 	}
+
+	// -- computers, and with the networks layer their cameras
+	impl_app_world_computers_draw(app, drawList, origin, cellSize);
 
 	// -- vehicles and parcels, with everyone aboard on top
 	impl_app_world_vehicles_draw(app, drawList, origin, cellSize);
@@ -3543,9 +3641,27 @@ auto impl_app_panel_world(csim::App & app) -> void
 					address->data()
 				);
 			}
+			std::optional<csim::Computer> const computer = (
+				csim::computer_at(*picked)
+			);
+			if (computer) {
+				std::string const & name = csim::computer_data(*computer).name;
+				ImGui::Text("%s, click to open", name.c_str());
+			}
 			ImGui::EndTooltip();
 		}
-		if (ImGui::IsItemClicked()) { app.selected = character; }
+		if (ImGui::IsItemClicked()) {
+			app.selected = character;
+			std::optional<csim::Computer> const computer = (
+				picked && !character
+				? csim::computer_at(*picked)
+				: std::nullopt
+			);
+			if (computer) {
+				app.computers.open = computer;
+				app.computers.focus = true;
+			}
+		}
 	}
 
 	ImGui::EndChild();
@@ -9165,6 +9281,177 @@ auto impl_app_panel_play(csim::App & app) -> void
 	}
 }
 
+// lists every computer, where it is, and how many cameras it can see through
+static
+auto impl_app_panel_computers(csim::App & app) -> void
+{
+	if (!ImGui::Begin("Computers")) {
+		ImGui::End();
+		return;
+	}
+	srat::slice<csim::Computer const> const computers = csim::computers();
+	ImGui::Text(
+		"%zu computers, %zu networks, %zu cameras",
+		computers.size(),
+		csim::computer_networks().size(),
+		csim::cameras().size()
+	);
+	if (computers.empty()) {
+		ImGui::TextDisabled("none in this scenario");
+		ImGui::End();
+		return;
+	}
+	if (!ImGui::BeginTable("computers", 4, skImplAppTableFlags)) {
+		ImGui::End();
+		return;
+	}
+	ImGui::TableSetupScrollFreeze(0, 1);
+	ImGui::TableSetupColumn("computer");
+	ImGui::TableSetupColumn("where");
+	ImGui::TableSetupColumn(
+		"cameras",
+		ImGuiTableColumnFlags_WidthFixed,
+		ImGui::GetFontSize() * 4.0f
+	);
+	ImGui::TableSetupColumn(
+		"##go",
+		ImGuiTableColumnFlags_WidthFixed,
+		ImGui::GetFontSize() * 2.5f
+	);
+	ImGui::TableHeadersRow();
+	ImGuiListClipper clipper;
+	clipper.Begin(static_cast<int>(computers.size()));
+	while (clipper.Step()) {
+		for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+			csim::Computer const computer = computers[static_cast<usize>(row)];
+			csim::ComputerData const & data = csim::computer_data(computer);
+			ImGui::PushID(row);
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			bool const open = app.computers.open == computer;
+			if (ImGui::Selectable(data.name.c_str(), open)) {
+				app.computers.open = computer;
+				app.computers.focus = true;
+			}
+			ImGui::TableNextColumn();
+			std::optional<std::string_view> const address = (
+				csim::address_of_site(data.site)
+			);
+			std::string_view const where = (
+				address ? *address : csim::world_site_name(data.site)
+			);
+			ImGui::Text("%.*s", static_cast<int>(where.size()), where.data());
+			ImGui::TableNextColumn();
+			ImGui::Text("%zu", csim::computer_cameras(computer).size());
+			ImGui::TableNextColumn();
+			if (ImGui::SmallButton("go")) {
+				app.cameraGoToPlace = data.position;
+			}
+			ImGui::PopID();
+		}
+	}
+	ImGui::EndTable();
+	ImGui::End();
+}
+
+// shows the open computer: its network, and the cameras it can see through
+static
+auto impl_app_panel_computer(csim::App & app) -> void
+{
+	if (!app.computers.open || !csim::computer_valid(*app.computers.open)) {
+		app.computers.open.reset();
+		return;
+	}
+	csim::Computer const computer = *app.computers.open;
+	csim::ComputerData const & data = csim::computer_data(computer);
+	if (app.computers.focus) {
+		ImGui::SetNextWindowFocus();
+		app.computers.focus = false;
+	}
+	bool open = true;
+	std::string const title = std::format("{}###computer", data.name);
+	if (!ImGui::Begin(title.c_str(), &open)) {
+		ImGui::End();
+		if (!open) { app.computers.open.reset(); }
+		return;
+	}
+
+	// -- where it is
+	std::string_view const site = csim::world_site_name(data.site);
+	ImGui::Text("in %.*s", static_cast<int>(site.size()), site.data());
+	std::optional<std::string_view> const address = (
+		csim::address_of_site(data.site)
+	);
+	if (address) {
+		ImGui::TextDisabled(
+			"%.*s",
+			static_cast<int>(address->size()),
+			address->data()
+		);
+	}
+	if (ImGui::SmallButton("go to it")) {
+		app.cameraGoToPlace = data.position;
+	}
+
+	// -- the network
+	if (data.network) {
+		csim::ComputerNetworkData const & network = (
+			csim::computer_network_data(*data.network)
+		);
+		ImGui::SeparatorText(network.name.c_str());
+		for (csim::Computer const other : network.computers) {
+			std::string const & name = csim::computer_data(other).name;
+			if (other == computer) {
+				ImGui::BulletText("%s (this one)", name.c_str());
+				continue;
+			}
+			ImGui::Bullet();
+			ImGui::SameLine();
+			ImGui::PushID(static_cast<int>(other.id));
+			if (ImGui::SmallButton(name.c_str())) {
+				app.computers.open = other;
+			}
+			ImGui::PopID();
+		}
+	}
+
+	// -- the cameras
+	std::vector<csim::Camera> const cameras = csim::computer_cameras(computer);
+	std::string const label = std::format("cameras ({})", cameras.size());
+	ImGui::SeparatorText(label.c_str());
+	if (cameras.empty()) { ImGui::TextDisabled("none"); }
+	bool const table = (
+		!cameras.empty()
+		&& ImGui::BeginTable("cameras", 4, skImplAppTableFlags)
+	);
+	if (table) {
+		ImGui::TableSetupColumn("camera");
+		ImGui::TableSetupColumn("quality");
+		ImGui::TableSetupColumn("range");
+		ImGui::TableSetupColumn("##go");
+		ImGui::TableHeadersRow();
+		for (csim::Camera const camera : cameras) {
+			csim::CameraData const & seen = csim::camera_data(camera);
+			ImGui::PushID(static_cast<int>(camera.id));
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(seen.name.c_str());
+			ImGui::TableNextColumn();
+			ImGui::Text("%.0f%%", seen.quality * 100.0f);
+			ImGui::TableNextColumn();
+			ImGui::Text("%d tiles", seen.range);
+			ImGui::TableNextColumn();
+			if (ImGui::SmallButton("go")) {
+				app.cameraGoToPlace = seen.position;
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+	}
+	ImGui::End();
+	if (!open) { app.computers.open.reset(); }
+}
+
 // the case list and the evidence board
 static
 auto impl_app_panel_police(csim::App & app) -> void
@@ -9259,6 +9546,8 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_stalking(app);
 	impl_app_panel_crimes(app);
 	impl_app_panel_police(app);
+	impl_app_panel_computers(app);
+	impl_app_panel_computer(app);
 	impl_app_panel_comms(app);
 	impl_app_panel_households(app);
 	impl_app_panel_lore(app);
