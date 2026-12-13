@@ -35,8 +35,8 @@ static constexpr f32 skImplPersonaCovers = 0.6f;
 static constexpr u32 skImplPersonaCorroborated = 2u;
 
 // how many people the town is taken to hold, when guessing how many of them
-//   would fit a persona: on the large side, so looks alone stay weak
-static constexpr f32 skImplPersonaTown = 400.0f;
+//   would fit a persona, until the station says
+static constexpr u32 skImplPersonaTownGuess = 400u;
 
 // the kinds of statement that describe who was seen
 static
@@ -299,6 +299,16 @@ auto impl_persona_share(logic::PolicePersona const & persona) -> f32
 	return share;
 }
 
+// returns how many live in town
+static
+auto impl_persona_town() -> f32
+{
+	u32 const population = logic::impl_police().population;
+	return static_cast<f32>(
+		population == 0u ? skImplPersonaTownGuess : population
+	);
+}
+
 // weighs one candidate against the persona, the names and the alibis
 static
 auto impl_persona_weigh(
@@ -334,7 +344,7 @@ auto impl_persona_weigh(
 	//   everyone who fits, it is any one of them
 	f32 const others = std::max(
 		static_cast<f32>(candidate.fitting) - 1.0f,
-		share * skImplPersonaTown
+		share * impl_persona_town()
 	);
 	candidate.alike = static_cast<u32>(std::lround(others));
 	// -- any trait that disagrees counts for a lot: the persona's traits are

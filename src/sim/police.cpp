@@ -579,6 +579,13 @@ namespace
 			return { implOfficers.data(), implOfficers.size() };
 		}
 
+		auto population() const -> u32 override
+		{
+			return static_cast<u32>(
+				implInfo.registry.view<csim::CharacterComponentName>().size()
+			);
+		}
+
 		auto file(u32 const ticket, u32 const caseId) -> void override
 		{
 			ImplPoliceState & state = impl_police();

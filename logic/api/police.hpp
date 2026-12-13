@@ -210,6 +210,9 @@ namespace csim::api
 		[[nodiscard]]
 		virtual auto officers() const -> srat::slice<OfficerStatus const> = 0;
 
+		// how many people live in town, as anyone at the station would know
+		[[nodiscard]] virtual auto population() const -> u32 = 0;
+
 		// -- requests, carried out by the world after this tick's logic
 		// notes which case the call went into, so the world can keep its own
 		//   debug account of what each case is really about

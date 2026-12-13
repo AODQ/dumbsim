@@ -251,6 +251,9 @@ namespace csim::logic
 		Family,
 		// asking at the person's work where they were, and what they look like
 		Colleagues,
+		// asking around where the person says it was whether anyone saw it
+		//   there
+		AlibiPlace,
 		Count,
 	};
 

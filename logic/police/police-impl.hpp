@@ -43,6 +43,8 @@ namespace csim::logic
 		// the case each pair works, by pair index
 		std::vector<u32> pairCases {};
 		PoliceTally tally {};
+		// how many live in town, from the station, 0 until first heard
+		u32 population { 0u };
 	};
 
 	[[nodiscard]]

@@ -24,6 +24,11 @@ static constexpr u64 skImplPoliceTalkTicks = 6u;
 static constexpr csim::CalendarDuration skImplPoliceDoorPatience = (
 	csim::calendar_minutes(20u)
 );
+
+// how long officers ask around where someone says it was
+static constexpr csim::CalendarDuration skImplPoliceAlibiAsking = (
+	csim::calendar_minutes(30u)
+);
 static constexpr csim::CalendarDuration skImplPoliceRetry = (
 	csim::calendar_hours(3u)
 );
@@ -797,7 +802,9 @@ auto impl_police_canvass(
 	ImplWork const & work,
 	PoliceCase & policeCase,
 	api::Officer & officer,
-	PoliceOfficer & state
+	PoliceOfficer & state,
+	// whoever to ask about, rather than what they saw
+	u32 const about = skPoliceNone
 ) -> void
 {
 	if (state.talkedCase != policeCase.id) {
@@ -837,8 +844,16 @@ auto impl_police_canvass(
 		u32 const person = (
 			impl_police_identified(work, policeCase, officer, answer)
 		);
-		if (answer.record) {
+		if (!answer.record) { return; }
+		if (about == skPoliceNone) {
 			impl_police_interview(work, policeCase, officer, seen, person);
+			return;
+		}
+		bool const self = (
+			police_person_resolve(person) == police_person_resolve(about)
+		);
+		if (!self) {
+			impl_police_ask_about(work, policeCase, officer, seen, person, about);
 		}
 		return;
 	}
@@ -1271,17 +1286,30 @@ auto impl_police_desk_alibi(
 			(agrees ? corroborated : contradicted) += 1u;
 		}
 
-		// -- whoever lives where it says it was would know
-		impl_police_ask(
-			policeCase,
-			officer,
-			api::RecordsQuery {
-				.kind = api::RecordsQueryKind::Residents,
-				.place = claim.place,
-			},
-			ImplPoliceWaitKind::AlibiResidents,
-			resolved
-		);
+		// -- whoever lives where it says it was would know, or anyone about
+		//   somewhere open to all
+		if (work.station.placeKind(*claim.place) == api::PlaceKind::Home) {
+			impl_police_ask(
+				policeCase,
+				officer,
+				api::RecordsQuery {
+					.kind = api::RecordsQueryKind::Residents,
+					.place = claim.place,
+				},
+				ImplPoliceWaitKind::AlibiResidents,
+				resolved
+			);
+		} else {
+			police_case_lead_add(
+				policeCase,
+				PoliceLead {
+					.kind = PoliceLeadKind::AlibiPlace,
+					.person = resolved,
+					.place = claim.place,
+					.added = work.now,
+				}
+			);
+		}
 	}
 	impl_police_radio(
 		work,
@@ -1376,6 +1404,7 @@ auto impl_police_desk_resolve(
 		case PoliceLeadKind::AskAbout:
 		case PoliceLeadKind::Family:
 		case PoliceLeadKind::Colleagues:
+		case PoliceLeadKind::AlibiPlace:
 		case PoliceLeadKind::Count:
 			break;
 	}
@@ -1629,6 +1658,10 @@ auto impl_police_lead_place(
 	if (lead.kind == PoliceLeadKind::Canvass) {
 		return std::optional { lead.place.value_or(policeCase.place) };
 	}
+	if (lead.kind == PoliceLeadKind::AlibiPlace) {
+		if (!lead.place) { return std::nullopt; }
+		return std::optional { *lead.place };
+	}
 	PolicePerson const & person = (
 		police_people()[police_person_resolve(lead.person)]
 	);
@@ -1673,6 +1706,11 @@ auto impl_police_lead_take(
 	state.lead = *it;
 	state.headed = *impl_police_lead_place(policeCase, *it);
 	state.headedArea.reset();
+	if (it->kind == PoliceLeadKind::AlibiPlace) {
+		// -- anyone there may be asked, whoever they were asked about before
+		state.talkedTo.clear();
+		state.turnedAway.clear();
+	}
 	if (it->kind == PoliceLeadKind::Colleagues) {
 		state.headedArea = police_people()[police_person_resolve(it->person)]
 			.workArea;
@@ -1705,6 +1743,7 @@ auto impl_police_lead_length(
 {
 	switch (kind) {
 		case PoliceLeadKind::Canvass: return skImplPoliceCanvass;
+		case PoliceLeadKind::AlibiPlace: return skImplPoliceAlibiAsking;
 		case PoliceLeadKind::Visit:
 		case PoliceLeadKind::AskAbout:
 		case PoliceLeadKind::Family:
@@ -1776,6 +1815,19 @@ auto impl_police_lead_work(
 		case PoliceLeadKind::Canvass:
 			impl_police_runners(work, policeCase, officer);
 			if (turn) { impl_police_canvass(work, policeCase, officer, state); }
+			return work.now >= state.busyUntil;
+
+		// -- asks whoever is around where the person says it was
+		case PoliceLeadKind::AlibiPlace:
+			if (turn) {
+				impl_police_canvass(
+					work,
+					policeCase,
+					officer,
+					state,
+					lead.person
+				);
+			}
 			return work.now >= state.busyUntil;
 
 		// -- knocks now and then, until someone comes to the door
@@ -2302,6 +2354,7 @@ auto csim::logic::police_update(
 		.now = station.now(),
 	};
 	impl_police_roster(work);
+	impl_police().population = station.population();
 
 	// -- calls
 	for (api::TipReport const & report : station.tipLine()) {

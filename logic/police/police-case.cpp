@@ -273,6 +273,7 @@ auto csim::logic::police_lead_desk(PoliceLeadKind const kind) -> bool
 		case PoliceLeadKind::AskAbout:
 		case PoliceLeadKind::Family:
 		case PoliceLeadKind::Colleagues:
+		case PoliceLeadKind::AlibiPlace:
 			return false;
 		case PoliceLeadKind::Residents:
 		case PoliceLeadKind::Records:
@@ -300,6 +301,7 @@ auto csim::logic::police_lead_kind_name(
 		case PoliceLeadKind::OtherCases: return "check other cases";
 		case PoliceLeadKind::Family: return "ask the family";
 		case PoliceLeadKind::Colleagues: return "ask at work";
+		case PoliceLeadKind::AlibiPlace: return "ask where they said they were";
 		case PoliceLeadKind::Count: break;
 	}
 	return "?";

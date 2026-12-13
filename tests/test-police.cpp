@@ -38,6 +38,7 @@ namespace
 		std::vector<std::pair<u32, u32>> filed {};
 		std::vector<std::pair<api::IdNumber, u32>> sentenced {};
 		std::vector<u32> released {};
+		u32 town { 400u };
 
 		auto now() const -> csim::CalendarTimestamp override { return at; }
 
@@ -61,6 +62,8 @@ namespace
 		{
 			return {};
 		}
+
+		auto population() const -> u32 override { return town; }
 
 		auto file(u32 const ticket, u32 const caseId) -> void override
 		{
