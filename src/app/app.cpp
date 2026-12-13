@@ -9104,6 +9104,10 @@ auto csim::app_frame(App & app) -> void
 	// -- panels
 	impl_app_panel_clock(app);
 	impl_app_panel_controls(app);
+
+	// -- a new scenario was picked: the old one is gone, so nothing more of it
+	//   is drawn, and the build takes over from the next frame
+	if (app.scenarioBuild) { return; }
 	impl_app_panel_world(app);
 	impl_app_panel_systems(app);
 	impl_app_panel_perf(app);
