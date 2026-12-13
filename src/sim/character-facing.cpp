@@ -1,11 +1,14 @@
 #include <sim/character-facing.hpp>
 
 #include <sim/character-activity.hpp>
+#include <sim/character-burglary.hpp>
 #include <sim/character-conversation.hpp>
 #include <sim/character-glance.hpp>
 #include <sim/character-watch.hpp>
 #include <sim/character.hpp>
 #include <sim/conversation.hpp>
+#include <sim/crime-plan.hpp>
+#include <sim/house.hpp>
 #include <sim/sampler.hpp>
 #include <sim/speech.hpp>
 
@@ -170,6 +173,35 @@ auto impl_facing_watched(
 	);
 }
 
+// returns the direction towards the door a burglar is trying or picking, which
+//   takes all of its attention
+static
+auto impl_facing_door(
+	entt::registry const & registry,
+	entt::entity const character,
+	csim::ZonePosition const & position
+) -> std::optional<i32v2>
+{
+	auto const * const burglar = (
+		registry.try_get<csim::CharacterComponentBurglar>(character)
+	);
+	if (!burglar || !burglar->atDoor) { return std::nullopt; }
+	csim::CrimePlanStep const * const step = (
+		csim::crime_plan_step(burglar->plan)
+	);
+	bool const working = (
+		step
+		&& (
+			step->kind == csim::CrimePlanStepKind::TryDoor
+			|| step->kind == csim::CrimePlanStepKind::PickLock
+		)
+	);
+	if (!working) { return std::nullopt; }
+	csim::House const * const house = csim::house_of_site(burglar->belief.site);
+	if (!house) { return std::nullopt; }
+	return impl_facing_towards(position, csim::house_door(*house).tile);
+}
+
 // returns the direction towards whoever the character caught watching it
 static
 auto impl_facing_glance(
@@ -275,13 +307,16 @@ auto csim::characters_face(CharactersFaceInfo const & faceInfo) -> void
 				entt::entity const character = characters[index];
 				ZonePosition const position = positions.get(character).value;
 				std::optional<i32v2> direction = (
-					impl_facing_glance(
+					impl_facing_door(registry, character, position)
+				);
+				if (!direction) {
+					direction = impl_facing_glance(
 						registry,
 						character,
 						position,
 						faceInfo.timestamp
-					)
-				);
+					);
+				}
 				if (!direction) {
 					direction = impl_facing_walking(registry, character, position);
 				}
@@ -324,7 +359,8 @@ auto csim::characters_face(CharactersFaceInfo const & faceInfo) -> void
 auto csim::characters_facing_schedule_add(Schedule const schedule) -> void
 {
 	// -- schedule sections
-	srat::array<ScheduleSection, 11> const sections {{
+	srat::array<ScheduleSection, 12> const sections {{
+		schedule_section_read<CharacterComponentBurglar>(),
 		schedule_section_read<CharacterComponentGlance>(),
 		schedule_section_read<CharacterComponentFollow>(),
 		schedule_section_read<CharacterComponentWatch>(),
