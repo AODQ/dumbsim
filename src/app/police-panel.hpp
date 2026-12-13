@@ -6,13 +6,14 @@
 
 #include <entt/entity/registry.hpp>
 
+#include <imgui.h>
+
 #include <srat/core-array.hpp>
 
 #include <optional>
 #include <unordered_map>
 #include <vector>
 
-struct ImNodesEditorContext;
 
 // -----------------------------------------------------------------------------
 // -- police panels
@@ -23,17 +24,39 @@ namespace csim
 {
 	// how the player has a case's board laid out and filtered
 	struct AppPoliceBoardState {
-		// owns where each node was dragged to
-		ImNodesEditorContext * editor { nullptr };
-		// nodes already given a place, and where each column goes on from
-		std::vector<int> placed {};
-		srat::array<f32, 3> columnEnds {{ 0.0f, 0.0f, 0.0f }};
-		// nodes the player hid
-		std::vector<int> hidden {};
-		// the person everything but their own evidence is hidden for, if any
-		std::optional<u32> isolated {};
+		// where each node's top left corner is, in board units, by node
+		std::unordered_map<int, ImVec2> positions {};
+		// lays every node out in columns again on the next frame
+		bool relayout { true };
+		ImVec2 pan { 24.0f, 24.0f };
+		f32 zoom { 1.0f };
+		// faded, still drawn faintly, and closed, not drawn at all
+		std::vector<int> faded {};
+		std::vector<int> closed {};
+		// the suspect the board is about, a person of the case, if any
+		std::optional<u32> suspect {};
+		bool suspectChosen { false };
 		// shows id checks, records and the like
 		bool routine { false };
+		// the node being dragged, the edge whose reason is shown, if any
+		int dragging { 0 };
+		int shownLink { -1 };
+		// the node and the timeline slice under the mouse last frame, each
+		//   lit up in the other
+		int hoveredNode { 0 };
+		std::optional<i64> hoveredSlice {};
+		// asked for: a node to bring into the middle of the board, and a slice
+		//   of the timeline to scroll to
+		int centreOn { 0 };
+		std::optional<i64> scrollToSlice {};
+		// the node last clicked, whose radio lines are lit up, and whether to
+		//   scroll the radio to them
+		int selectedNode { 0 };
+		bool showOnRadio { false };
+		// the slice whose list is open, and the slice last gone to
+		std::optional<i64> openSlice {};
+		std::optional<i64> focusSlice {};
+		ImVec2 canvasSize { 0.0f, 0.0f };
 	};
 
 	struct AppPoliceState {

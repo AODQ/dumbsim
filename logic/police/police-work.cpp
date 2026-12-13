@@ -1705,11 +1705,27 @@ auto csim::logic::police_update(
 auto csim::logic::police_case_judge(
 	api::Station & station,
 	u32 const id,
-	PoliceVerdict const verdict
+	PoliceVerdict const verdict,
+	std::optional<u32> const chosen
 ) -> std::optional<api::IdNumber>
 {
 	PoliceCase & policeCase = police_case_mut(id);
 	if (policeCase.status != PoliceCaseStatus::Review) { return std::nullopt; }
+	if (chosen) {
+		u32 const person = police_person_resolve(*chosen);
+		if (person != police_person_resolve(policeCase.accused)) {
+			police_case_note(
+				policeCase,
+				station.now(),
+				std::nullopt,
+				std::format(
+					"the judge looks at {} instead",
+					police_person_text(person)
+				)
+			);
+		}
+		policeCase.accused = person;
+	}
 	CalendarTimestamp const now = station.now();
 	policeCase.retired = now;
 	bool const guilty = verdict == PoliceVerdict::Guilty;

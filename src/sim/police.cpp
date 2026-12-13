@@ -419,7 +419,9 @@ auto impl_police_demeanour(
 			return api::Demeanour::Following;
 		case csim::CharacterDemeanourKind::Staring:
 			return api::Demeanour::Staring;
+		// somewhere it shouldn't be, which looks the same to the police
 		case csim::CharacterDemeanourKind::Sneaking:
+		case csim::CharacterDemeanourKind::Trespassing:
 			return api::Demeanour::Sneaking;
 		case csim::CharacterDemeanourKind::Fleeing:
 			return api::Demeanour::Fleeing;
@@ -1279,13 +1281,14 @@ auto csim::police_bridge_update(PoliceBridgeInfo const & info) -> void
 auto csim::police_judge(
 	PoliceBridgeInfo const & info,
 	u32 const caseId,
-	logic::PoliceVerdict const verdict
+	logic::PoliceVerdict const verdict,
+	std::optional<u32> const chosen
 ) -> void
 {
 	if (!police_station()) { return; }
 	ImplPoliceStation station { info };
 	std::optional<api::IdNumber> const accused = (
-		logic::police_case_judge(station, caseId, verdict)
+		logic::police_case_judge(station, caseId, verdict, chosen)
 	);
 	if (!accused) { return; }
 

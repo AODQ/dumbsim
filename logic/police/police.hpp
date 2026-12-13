@@ -446,12 +446,15 @@ namespace csim::logic
 	// how long anyone found guilty is held
 	static constexpr CalendarDuration skPoliceSentence = calendar_days(6u);
 
-	// decides a case sent for review, holding the guilty for their sentence
-	// returns who it was made against, if it was decided
+	// decides a case sent for review about the person the judge picked, the
+	//   one the police made it against unless told otherwise, holding the
+	//   guilty for their sentence
+	// returns who it was decided about, if it was decided
 	auto police_case_judge(
 		api::Station & station,
 		u32 const id,
-		PoliceVerdict const verdict
+		PoliceVerdict const verdict,
+		std::optional<u32> const chosen = std::nullopt
 	) -> std::optional<api::IdNumber>;
 
 	// how the police are doing, as far as they can tell

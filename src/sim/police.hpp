@@ -162,6 +162,7 @@ namespace csim
 	auto police_judge(
 		PoliceBridgeInfo const & info,
 		u32 const caseId,
-		logic::PoliceVerdict const verdict
+		logic::PoliceVerdict const verdict,
+		std::optional<u32> const chosen = std::nullopt
 	) -> void;
 }

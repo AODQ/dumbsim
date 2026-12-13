@@ -390,88 +390,173 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 	}
 	logic::PoliceCase const & policeCase = logic::police_cases()[*selected];
 
-	// -- the case at a glance
-	ImGui::Text(
-		"case #%u, %s at %s",
-		policeCase.id,
-		policeCase.action == MemoryAction::BreakIn ? "break-in" : "theft",
-		impl_police_site_text(policeCase.place).c_str()
+	AppPoliceBoardState & board = info.state.boards[policeCase.id];
+	std::optional<u32> const primary = app_police_primary(policeCase);
+	if (!board.suspectChosen && board.suspect != primary) {
+		board.suspect = primary;
+		board.relayout = true;
+	}
+
+	// -- the case
+	ImGui::SeparatorText("case info");
+	std::string const place = (
+		app_police_place_label(info.registry, policeCase.place)
 	);
+	char const * const action = (
+		policeCase.action == MemoryAction::BreakIn ? "break-in" : "theft"
+	);
+	ImGui::Text("type: %s at %s", action, place.c_str());
+	std::string const happened = impl_police_time_text(policeCase.happened);
+	ImGui::Text("happened: %s", happened.c_str());
+	ImGui::Text("location: %s", place.c_str());
+	ImGui::Text(
+		"original report: %s",
+		impl_police_time_text(policeCase.reported).c_str()
+	);
+	ImGui::Text("status:");
 	ImGui::SameLine();
 	ImGui::TextColored(
 		impl_police_status_color(policeCase.status),
 		"%s",
 		logic::police_case_status_name(policeCase.status)
 	);
-	ImGui::TextDisabled(
-		"happened %s, reported %s%s",
-		impl_police_time_text(policeCase.happened).c_str(),
-		impl_police_time_text(policeCase.reported).c_str(),
-		policeCase.live ? ", called in as it happened" : ""
-	);
-
-	// -- the verdict, for the player to give
-	if (policeCase.status == logic::PoliceCaseStatus::Review) {
-		ImGui::SeparatorText("verdict");
-		ImGui::Text(
-			"the police say %s did it",
-			logic::police_person_text(policeCase.accused).c_str()
-		);
-		PoliceBridgeInfo const bridge {
-			.registry = info.registry,
-			.timestamp = info.now,
-			.worldSeed = 0u,
-			.worker = 0u,
-		};
-		if (ImGui::Button("guilty")) {
-			police_judge(bridge, policeCase.id, logic::PoliceVerdict::Guilty);
-		}
-		ImGui::SameLine();
-		if (ImGui::Button("innocent")) {
-			police_judge(bridge, policeCase.id, logic::PoliceVerdict::Innocent);
-		}
-		ImGui::SameLine();
-		ImGui::TextDisabled(
-			"guilty means %llu days in the cell",
-			static_cast<unsigned long long>(
-				logic::skPoliceSentence.ticks / skCalendarTicksPerDay
-			)
-		);
-	} else if (policeCase.accused != logic::skPoliceNone) {
-		ImGui::Text(
-			"made against %s",
-			logic::police_person_text(policeCase.accused).c_str()
-		);
-	}
 	if (info.state.revealTruth) {
 		entt::entity const thief = impl_police_truth(policeCase);
 		std::string const real = impl_police_real_name(info.registry, thief);
-		ImGui::TextColored(
-			ImVec4(1.0f, 0.5f, 1.0f, 1.0f),
-			"really: %s",
-			real.c_str()
-		);
+		ImVec4 const pink { 1.0f, 0.5f, 1.0f, 1.0f };
+		ImGui::TextColored(pink, "really: %s", real.c_str());
 		if (thief != entt::null && info.registry.valid(thief)) {
 			ImGui::SameLine();
 			if (ImGui::SmallButton("select")) { info.select = thief; }
 		}
 	}
 
-	// -- the board
-	ImGui::SeparatorText("board");
-	ImGui::BeginChild(
-		"board",
-		ImVec2(0.0f, ImGui::GetContentRegionAvail().y * 0.7f),
-		ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeY
+	// -- the suspect the board is about, and the verdict on them
+	ImGui::SeparatorText("suspect");
+	ImVec4 const red { 1.0f, 0.4f, 0.4f, 1.0f };
+	auto const named = [&](u32 const person) {
+		std::string text = logic::police_person_text(person);
+		if (person == primary) { text += " (police primary suspect)"; }
+		return text;
+	};
+	std::string const preview = (
+		board.suspect ? named(*board.suspect) : std::string { "nobody" }
 	);
-	app_police_board(info, policeCase);
-	ImGui::EndChild();
+	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 20.0f);
+	if (ImGui::BeginCombo("##suspect", preview.c_str())) {
+		std::vector<u32> people {};
+		if (primary) { people.emplace_back(*primary); }
+		for (logic::PoliceSuspect const & suspect : policeCase.suspects) {
+			if (!std::ranges::contains(people, suspect.person)) {
+				people.emplace_back(suspect.person);
+			}
+		}
+		for (u32 const person : people) {
+			ImGui::PushID(static_cast<int>(person));
+			bool const chosen = board.suspect == person;
+			if (person == primary) { ImGui::PushStyleColor(ImGuiCol_Text, red); }
+			if (ImGui::Selectable(named(person).c_str(), chosen)) {
+				board.suspect = person;
+				board.suspectChosen = true;
+				board.relayout = true;
+			}
+			if (person == primary) { ImGui::PopStyleColor(); }
+			ImGui::PopID();
+		}
+		ImGui::EndCombo();
+	}
+	if (policeCase.status == logic::PoliceCaseStatus::Review && board.suspect) {
+		PoliceBridgeInfo const bridge {
+			.registry = info.registry,
+			.timestamp = info.now,
+			.worldSeed = 0u,
+			.worker = 0u,
+		};
+		ImGui::SameLine();
+		if (ImGui::Button("guilty")) {
+			police_judge(
+				bridge,
+				policeCase.id,
+				logic::PoliceVerdict::Guilty,
+				board.suspect
+			);
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("innocent")) {
+			police_judge(
+				bridge,
+				policeCase.id,
+				logic::PoliceVerdict::Innocent,
+				board.suspect
+			);
+		}
+	}
+
+	// -- the board, and what it shows
+	ImGui::SeparatorText("board");
+	ImGui::Checkbox("routine", &board.routine);
+	ImGui::SameLine();
+	std::string const closed = std::format("closed ({})", board.closed.size());
+	ImGui::BeginDisabled(board.closed.empty());
+	if (ImGui::SmallButton(closed.c_str())) { ImGui::OpenPopup("closed"); }
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	if (ImGui::SmallButton("lay out again")) { board.relayout = true; }
+	if (ImGui::BeginPopup("closed")) {
+		if (ImGui::Selectable("open all")) { board.closed.clear(); }
+		ImGui::Separator();
+		for (usize index = 0u; index < board.closed.size(); ++index) {
+			int const node = board.closed[index];
+			ImGui::PushID(node);
+			std::string const label = (
+				app_police_board_label(info, policeCase, node)
+			);
+			if (ImGui::Selectable(label.c_str())) {
+				board.closed.erase(
+					board.closed.begin() + static_cast<std::ptrdiff_t>(index)
+				);
+				ImGui::PopID();
+				break;
+			}
+			ImGui::PopID();
+		}
+		ImGui::EndPopup();
+	}
+	app_police_board(
+		info,
+		policeCase,
+		ImVec2(0.0f, ImGui::GetContentRegionAvail().y * 0.6f)
+	);
+	app_police_timeline(info, policeCase);
 
 	// -- what is left to do, and what was said
+	// -- the radio lines said when the clicked node's statements were taken
+	std::vector<u32> const statements = (
+		app_police_board_statements(info, policeCase, board.selectedNode)
+	);
+	auto const said = [&](logic::PoliceCaseNote const & note) {
+		return std::ranges::any_of(
+			statements,
+			[&](u32 const index) {
+				logic::PoliceStatement const & statement = (
+					policeCase.statements[index]
+				);
+				return (
+					note.at == statement.taken && note.officer == statement.officer
+				);
+			}
+		);
+	};
+	bool const jump = board.showOnRadio && !statements.empty();
 	if (ImGui::BeginTabBar("details")) {
-		if (ImGui::BeginTabItem("radio")) {
+		ImGuiTabItemFlags const radioFlags = (
+			jump ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None
+		);
+		if (ImGui::BeginTabItem("radio", nullptr, radioFlags)) {
 			ImGui::BeginChild("notes");
-			for (logic::PoliceCaseNote const & note : policeCase.notes) {
+			bool jumped = false;
+			for (usize index = 0u; index < policeCase.notes.size(); ++index) {
+				logic::PoliceCaseNote const & note = policeCase.notes[index];
 				CalendarDate const date = calendar_date(note.at);
 				std::string const who = (
 					note.officer
@@ -481,13 +566,27 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 					)
 					: std::string { "station" }
 				);
-				ImGui::TextDisabled("%02u:%02u", date.hour, date.minute);
-				ImGui::SameLine();
-				ImGui::TextWrapped("%s: %s", who.c_str(), note.text.c_str());
+				std::string const text = std::format(
+					"{:02}:{:02}  {}: {}",
+					date.hour,
+					date.minute,
+					who,
+					note.text
+				);
+				bool const lit = said(note);
+				ImGui::PushID(static_cast<int>(index));
+				ImGui::Selectable("##note", lit);
+				ImGui::SameLine(0.0f, 0.0f);
+				ImGui::SetCursorPosX(ImGui::GetStyle().ItemSpacing.x);
+				ImGui::TextWrapped("%s", text.c_str());
+				ImGui::PopID();
+				if (lit && jump && !jumped) {
+					ImGui::SetScrollHereY(0.3f);
+					jumped = true;
+				}
 			}
-			if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) {
-				ImGui::SetScrollHereY(1.0f);
-			}
+			bool const bottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY();
+			if (bottom && !jump) { ImGui::SetScrollHereY(1.0f); }
 			ImGui::EndChild();
 			ImGui::EndTabItem();
 		}
@@ -524,5 +623,6 @@ auto csim::app_panel_evidence(AppPolicePanelInfo const & info) -> void
 		}
 		ImGui::EndTabBar();
 	}
+	board.showOnRadio = false;
 	ImGui::End();
 }

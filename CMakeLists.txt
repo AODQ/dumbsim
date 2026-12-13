@@ -382,7 +382,6 @@ if(CRIME_SIM_BUILD_APP)
 		crime-sim-scenario
 		crime-sim-viewport
 		crime-sim-imgui
-		crime-sim-imnodes
 		crime-sim-flags
 	)
 	install(
