@@ -61,6 +61,7 @@
 #include <sim/character-transit.hpp>
 #include <sim/computer.hpp>
 #include <sim/crosswalk.hpp>
+#include <sim/footage.hpp>
 #include <sim/transit.hpp>
 #include <scenario/scenario.hpp>
 #include <sim/schedule.hpp>
@@ -156,6 +157,22 @@ struct csim::App {
 		std::optional<csim::Computer> open;
 		// its panel was asked to come to the front
 		bool focus = false;
+		// the camera whose footage is open, and its panel asked to the front
+		std::optional<csim::Camera> camera;
+		bool cameraFocus = false;
+		// the moment shown, following the latest while live
+		u64 at = 0u;
+		bool live = true;
+		bool playing = false;
+		// index into the play speeds, and ticks played but not shown yet
+		usize speed = 0u;
+		f64 carry = 0.0;
+		// the track picked out in the views
+		std::optional<u32> highlight;
+		// the world view shows what the camera saw, rather than the world
+		bool lockView = true;
+		// shows who really stood behind each track
+		bool revealTruth = false;
 	} computers;
 	// whether the play view has been put on the shared camera yet
 	bool cameraSynced;
@@ -3319,9 +3336,189 @@ auto impl_app_world_computers_draw(
 }
 
 static
+auto impl_app_cctv_open(csim::App & app, csim::Camera const camera) -> void;
+
+static
+auto impl_app_cctv_features(u32 const now, u32 const ever) -> void;
+
+// returns the last tick run, which is what a camera shows live
+static
+auto impl_app_cctv_now(csim::App const & app) -> u64
+{
+	return app.timestamp.tick > 0u ? app.timestamp.tick - 1u : 0u;
+}
+
+// returns the camera whose footage the world view shows, if it is locked to one
+static
+auto impl_app_cctv_locked(csim::App const & app) -> std::optional<csim::Camera>
+{
+	auto const & cctv = app.computers;
+	if (!cctv.camera || !cctv.lockView || !csim::camera_valid(*cctv.camera)) {
+		return std::nullopt;
+	}
+	return cctv.camera;
+}
+
+// returns the color a figure is drawn in, brighter the more was made out
+static
+auto impl_app_cctv_figure_color(u32 const features) -> ColorRgba8
+{
+	if (features & csim::skFootageCloseMask) { return { 255, 255, 255, 255 }; }
+	if (features & csim::skFootageFrontMask) { return { 200, 200, 200, 255 }; }
+	if (features & csim::skFootageFarMask) { return { 140, 140, 140, 255 }; }
+	return { 80, 80, 80, 255 };
+}
+
+// draws what the camera saw at the scrubbed moment: dark where it doesn't see,
+//   and the figures it recorded where they stood
+static
+auto impl_app_world_cctv_draw(
+	csim::App const & app,
+	csim::Camera const camera,
+	srat::slice<csim::FootageFrameFigure const> const figures,
+	ImDrawList * const drawList,
+	ImVec2 const origin,
+	f32 const cellSize,
+	i32v2 const cellsFrom,
+	i32v2 const cellsTo
+) -> void
+{
+	csim::CameraData const & data = csim::camera_data(camera);
+	csim::Zone const zone = data.position.zone;
+
+	// -- dark outside what it sees, a row of cells at a time
+	ImU32 const dark = IM_COL32(0, 0, 0, 190);
+	auto const sees = [&](i32v2 const cell) {
+		i32v2 const tile = csim::zone_world_to_local(
+			zone,
+			cell + app.grid.worldOrigin
+		);
+		if (!csim::zone_contains(zone, tile)) { return false; }
+		csim::ZonePosition const at { zone, tile };
+		if (!csim::camera_covers(camera, at)) { return false; }
+		return (
+			tile == data.position.position
+			|| csim::zone_line_of_sight(zone, data.position.position, tile)
+		);
+	};
+	for (i32 y = cellsFrom.y; y < cellsTo.y; ++y) {
+		for (i32 x = cellsFrom.x; x < cellsTo.x;) {
+			if (sees({ x, y })) {
+				x += 1;
+				continue;
+			}
+			i32 end = x + 1;
+			while (end < cellsTo.x && !sees({ end, y })) { end += 1; }
+			drawList->AddRectFilled(
+				origin + ImVec2(static_cast<f32>(x), static_cast<f32>(y))
+					* cellSize,
+				origin + ImVec2(static_cast<f32>(end), static_cast<f32>(y + 1))
+					* cellSize,
+				dark
+			);
+			x = end;
+		}
+	}
+
+	// -- the camera
+	i32v2 const mount = impl_app_view_cell(app, data.position);
+	ImVec2 const mountMin = origin + ImVec2(
+		static_cast<f32>(mount.x),
+		static_cast<f32>(mount.y)
+	) * cellSize;
+	impl_app_world_glyph_draw(
+		drawList,
+		mountMin,
+		cellSize,
+		csim::RenderCell {
+			.glyph = U'o',
+			.foreground = { 255, 110, 110, 255 },
+			.background = { 40, 20, 20, 255 },
+		}
+	);
+
+	// -- the figures, the highlighted one outlined, numbered when big enough
+	ImVec2 const extent { cellSize, cellSize };
+	for (csim::FootageFrameFigure const & figure : figures) {
+		i32v2 const cell = impl_app_view_cell(
+			app,
+			{ zone, figure.sample.position }
+		);
+		ImVec2 const min = origin + ImVec2(
+			static_cast<f32>(cell.x),
+			static_cast<f32>(cell.y)
+		) * cellSize;
+		impl_app_world_glyph_draw(
+			drawList,
+			min,
+			cellSize,
+			csim::RenderCell {
+				.glyph = U'@',
+				.foreground = (
+					impl_app_cctv_figure_color(figure.sample.features)
+				),
+				.background = { 25, 25, 25, 255 },
+			}
+		);
+		if (app.computers.highlight == figure.track) {
+			drawList->AddRect(
+				min - ImVec2(1.0f, 1.0f),
+				min + extent + ImVec2(1.0f, 1.0f),
+				IM_COL32(250, 220, 90, 255),
+				0.0f,
+				0,
+				2.0f
+			);
+		}
+		if (cellSize >= skImplAppFloorSizeMin) {
+			std::string const label = std::format("#{}", figure.track);
+			drawList->AddText(
+				ImGui::GetFont(),
+				cellSize * 0.6f,
+				min + ImVec2(cellSize * 0.6f, -cellSize * 0.45f),
+				IM_COL32(250, 220, 90, 230),
+				label.c_str()
+			);
+		}
+	}
+}
+
+// returns the figure drawn in the cell, if any
+static
+auto impl_app_cctv_figure_at(
+	csim::App const & app,
+	csim::Camera const camera,
+	srat::slice<csim::FootageFrameFigure const> const figures,
+	i32v2 const cell
+) -> std::optional<csim::FootageFrameFigure>
+{
+	csim::Zone const zone = csim::camera_data(camera).position.zone;
+	for (csim::FootageFrameFigure const & figure : figures) {
+		if (impl_app_view_cell(app, { zone, figure.sample.position }) == cell) {
+			return figure;
+		}
+	}
+	return std::nullopt;
+}
+
+static
 auto impl_app_panel_world(csim::App & app) -> void
 {
 	impl_app_camera_resolve(app);
+
+	// -- looking through a camera, from where it hangs, at what it recorded
+	std::optional<csim::Camera> const cctv = impl_app_cctv_locked(app);
+	std::vector<csim::FootageFrameFigure> figures {};
+	if (cctv) {
+		csim::ZonePosition const & mount = csim::camera_data(*cctv).position;
+		app.viewLevel = csim::zone_level(mount.zone);
+		i32v2 const cell = impl_app_view_cell(app, mount);
+		app.cameraCenter = ImVec2(
+			static_cast<f32>(cell.x) + 0.5f,
+			static_cast<f32>(cell.y) + 0.5f
+		);
+		figures = csim::footage_frame(*cctv, { app.computers.at });
+	}
 	if (!ImGui::Begin("View [Ascii]")) {
 		ImGui::End();
 		return;
@@ -3449,12 +3646,29 @@ auto impl_app_panel_world(csim::App & app) -> void
 	// -- computers, and with the networks layer their cameras
 	impl_app_world_computers_draw(app, drawList, origin, cellSize);
 
+	// -- what the camera saw, instead of the world as it is
+	if (cctv) {
+		impl_app_world_cctv_draw(
+			app,
+			*cctv,
+			{ figures.data(), figures.size() },
+			drawList,
+			origin,
+			cellSize,
+			{ static_cast<i32>(beginX), static_cast<i32>(beginY) },
+			{ static_cast<i32>(endX), static_cast<i32>(endY) }
+		);
+	}
+
 	// -- vehicles and parcels, with everyone aboard on top
-	impl_app_world_vehicles_draw(app, drawList, origin, cellSize);
-	impl_app_world_deliveries_draw(app, drawList, origin, cellSize);
+	if (!cctv) {
+		impl_app_world_vehicles_draw(app, drawList, origin, cellSize);
+		impl_app_world_deliveries_draw(app, drawList, origin, cellSize);
+	}
 
 	// -- characters
 	for (csim::RenderCharacter const & character : app.characters) {
+		if (cctv) { break; }
 		ImVec2 const cellIndex { character.cell.x, character.cell.y };
 		impl_app_world_glyph_draw(
 			drawList,
@@ -3610,10 +3824,34 @@ auto impl_app_panel_world(csim::App & app) -> void
 			impl_app_view_pick(app, cell)
 		);
 		std::optional<entt::entity> const character = (
-			impl_app_view_pick_character(app, local)
+			cctv ? std::nullopt : impl_app_view_pick_character(app, local)
 		);
 		if (character) { impl_app_character_tooltip(app, *character); }
-		if (picked && !character) {
+
+		// -- a figure on camera, which a click picks out
+		std::optional<csim::FootageFrameFigure> const figure = (
+			cctv
+			? impl_app_cctv_figure_at(
+				app,
+				*cctv,
+				{ figures.data(), figures.size() },
+				cell
+			)
+			: std::nullopt
+		);
+		if (figure) {
+			std::string const doing {
+				csim::enum_name(figure->sample.activity)
+			};
+			ImGui::BeginTooltip();
+			ImGui::Text("figure #%u, %s", figure->track, doing.c_str());
+			impl_app_cctv_features(figure->sample.features, 0u);
+			ImGui::EndTooltip();
+			if (ImGui::IsItemClicked()) {
+				app.computers.highlight = figure->track;
+			}
+		}
+		if (picked && !character && !figure) {
 			csim::Tile const tileData = (
 				csim::zone_tile(picked->zone, picked->position)
 			);
@@ -9430,6 +9668,7 @@ auto impl_app_panel_computer(csim::App & app) -> void
 		ImGui::TableSetupColumn("range");
 		ImGui::TableSetupColumn("##go");
 		ImGui::TableHeadersRow();
+		std::optional<csim::Camera> view {};
 		for (csim::Camera const camera : cameras) {
 			csim::CameraData const & seen = csim::camera_data(camera);
 			ImGui::PushID(static_cast<int>(camera.id));
@@ -9444,12 +9683,282 @@ auto impl_app_panel_computer(csim::App & app) -> void
 			if (ImGui::SmallButton("go")) {
 				app.cameraGoToPlace = seen.position;
 			}
+			ImGui::SameLine();
+			if (ImGui::SmallButton("view")) { view = camera; }
+			ImGui::PopID();
+		}
+		ImGui::EndTable();
+		if (view) { impl_app_cctv_open(app, *view); }
+	}
+	ImGui::End();
+	if (!open) { app.computers.open.reset(); }
+}
+
+// opens the camera's footage, live, the world view locked to it
+static
+auto impl_app_cctv_open(csim::App & app, csim::Camera const camera) -> void
+{
+	auto & cctv = app.computers;
+	if (cctv.camera != camera) { cctv.highlight.reset(); }
+	cctv.camera = camera;
+	cctv.cameraFocus = true;
+	cctv.live = true;
+	cctv.playing = false;
+	cctv.at = impl_app_cctv_now(app);
+	cctv.lockView = true;
+}
+
+// draws a chip for each feature a camera can make out: bright if made out
+//   then, dim if only some other time on the track, dark if never
+static
+auto impl_app_cctv_features(u32 const now, u32 const ever) -> void
+{
+	f32 const size = ImGui::GetFontSize() * 0.7f;
+	for (u32 index = 0u; index < csim::skCharacterTraitCount; ++index) {
+		u32 const bit = 1u << index;
+		if ((csim::skFootageVisualMask & bit) == 0u) { continue; }
+		if (index > 0u) { ImGui::SameLine(0.0f, 2.0f); }
+		ImGui::PushID(static_cast<int>(index));
+		ImGui::InvisibleButton("feature", ImVec2(size, size));
+		ImVec2 const min = ImGui::GetItemRectMin();
+		ImVec2 const max = ImGui::GetItemRectMax();
+		ImU32 const color = (
+			(now & bit) ? IM_COL32(120, 230, 140, 255)
+			: (ever & bit) ? IM_COL32(60, 110, 70, 255)
+			: IM_COL32(50, 50, 50, 255)
+		);
+		ImGui::GetWindowDrawList()->AddRectFilled(min, max, color, 2.0f);
+		if (ImGui::IsItemHovered()) {
+			std::string const name {
+				csim::enum_name(static_cast<csim::CharacterTrait>(index))
+			};
+			ImGui::SetTooltip(
+				"%s: %s",
+				name.c_str(),
+				(now & bit) ? "made out" : (ever & bit) ? "made out before"
+					: "not made out"
+			);
+		}
+		ImGui::PopID();
+	}
+}
+
+// the speeds footage plays at, in ticks a second
+static constexpr srat::array<u32, 4> skImplAppCctvSpeeds {{ 1u, 4u, 16u, 60u }};
+
+// shows the open camera's footage: a scrubber over what it holds, and who it
+//   had in view then
+static
+auto impl_app_panel_cctv(csim::App & app) -> void
+{
+	auto & cctv = app.computers;
+	if (!cctv.camera || !csim::camera_valid(*cctv.camera)) {
+		cctv.camera.reset();
+		return;
+	}
+	csim::Camera const camera = *cctv.camera;
+	csim::CameraData const & data = csim::camera_data(camera);
+	u64 const now = impl_app_cctv_now(app);
+
+	// -- playing on, until it catches up
+	if (!cctv.live && cctv.playing) {
+		cctv.carry += (
+			static_cast<f64>(skImplAppCctvSpeeds[cctv.speed])
+			* static_cast<f64>(ImGui::GetIO().DeltaTime)
+		);
+		u64 const step = static_cast<u64>(cctv.carry);
+		cctv.carry -= static_cast<f64>(step);
+		cctv.at += step;
+	}
+	if (cctv.at >= now) {
+		cctv.live = true;
+		cctv.playing = false;
+	}
+	if (cctv.live) { cctv.at = now; }
+
+	if (cctv.cameraFocus) {
+		ImGui::SetNextWindowFocus();
+		cctv.cameraFocus = false;
+	}
+	bool open = true;
+	std::string const title = std::format("{}###cctv", data.name);
+	if (!ImGui::Begin(title.c_str(), &open)) {
+		ImGui::End();
+		if (!open) { cctv.camera.reset(); }
+		return;
+	}
+
+	// -- the camera
+	ImGui::Text(
+		"quality %.0f%%, sees %d tiles",
+		data.quality * 100.0f,
+		data.range
+	);
+	ImGui::Checkbox("view through camera", &cctv.lockView);
+	ImGui::SameLine();
+	ImGui::Checkbox("reveal who", &cctv.revealTruth);
+
+	// -- the scrubber, over what it holds
+	std::optional<std::pair<csim::CalendarTimestamp, csim::CalendarTimestamp>>
+		const span = csim::footage_span(camera);
+	u64 const first = span ? std::min(span->first.tick, now) : now;
+	std::string const when = impl_app_time_text({ cctv.at });
+	if (ImGui::Button(cctv.live ? "live" : "go live")) {
+		cctv.live = true;
+		cctv.playing = false;
+	}
+	ImGui::SameLine();
+	if (ImGui::Button(cctv.playing ? "pause" : "play")) {
+		if (cctv.live) {
+			cctv.live = false;
+			cctv.at = first;
+		}
+		cctv.playing = !cctv.playing;
+	}
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4.0f);
+	std::string const speed = (
+		std::format("{}x", skImplAppCctvSpeeds[cctv.speed])
+	);
+	if (ImGui::BeginCombo("##speed", speed.c_str())) {
+		for (usize index = 0u; index < skImplAppCctvSpeeds.size(); ++index) {
+			std::string const label = (
+				std::format("{}x", skImplAppCctvSpeeds[index])
+			);
+			if (ImGui::Selectable(label.c_str(), index == cctv.speed)) {
+				cctv.speed = index;
+			}
+		}
+		ImGui::EndCombo();
+	}
+	ImGui::SameLine();
+	ImGui::TextUnformatted(when.c_str());
+
+	// -- a strip of when anyone was in view, to click or drag along
+	ImVec2 const stripSize {
+		std::max(ImGui::GetContentRegionAvail().x, 1.0f),
+		ImGui::GetFontSize() * 1.6f,
+	};
+	ImGui::InvisibleButton("strip", stripSize);
+	ImVec2 const stripMin = ImGui::GetItemRectMin();
+	ImVec2 const stripMax = ImGui::GetItemRectMax();
+	ImDrawList * const draw = ImGui::GetWindowDrawList();
+	draw->AddRectFilled(stripMin, stripMax, IM_COL32(30, 30, 30, 255));
+	f64 const length = static_cast<f64>(std::max(now - first, u64 { 1u }));
+	auto const x = [&](u64 const tick) {
+		f64 const t = static_cast<f64>(tick - std::min(tick, first)) / length;
+		return stripMin.x + static_cast<f32>(t) * stripSize.x;
+	};
+	for (csim::FootageTrack const & track : csim::footage_tracks(camera)) {
+		ImU32 const color = (
+			cctv.highlight == track.number
+			? IM_COL32(250, 220, 90, 200)
+			: IM_COL32(120, 230, 140, 50)
+		);
+		draw->AddRectFilled(
+			{ x(track.first.tick), stripMin.y + 3.0f },
+			{ std::max(x(track.last.tick + 1u), x(track.first.tick) + 1.0f),
+				stripMax.y - 3.0f },
+			color
+		);
+	}
+	f32 const cursor = x(cctv.at);
+	draw->AddLine(
+		{ cursor, stripMin.y },
+		{ cursor, stripMax.y },
+		IM_COL32(255, 90, 90, 255),
+		2.0f
+	);
+	if (ImGui::IsItemActive()) {
+		f32 const t = std::clamp(
+			(ImGui::GetIO().MousePos.x - stripMin.x) / stripSize.x,
+			0.0f,
+			1.0f
+		);
+		cctv.at = first + static_cast<u64>(t * static_cast<f32>(length));
+		cctv.live = cctv.at >= now;
+		cctv.playing = false;
+	}
+	ImGui::TextDisabled(
+		"holds from %s",
+		impl_app_time_text({ first }).c_str()
+	);
+
+	// -- who it had in view then
+	std::vector<csim::FootageFrameFigure> const figures = (
+		csim::footage_frame(camera, { cctv.at })
+	);
+	std::string const label = std::format("in view ({})", figures.size());
+	ImGui::SeparatorText(label.c_str());
+	if (figures.empty()) { ImGui::TextDisabled("nobody"); }
+	bool const table = (
+		!figures.empty()
+		&& ImGui::BeginTable(
+			"figures",
+			cctv.revealTruth ? 4 : 3,
+			skImplAppTableFlags
+		)
+	);
+	if (table) {
+		ImGui::TableSetupColumn(
+			"figure",
+			ImGuiTableColumnFlags_WidthFixed,
+			ImGui::GetFontSize() * 4.0f
+		);
+		ImGui::TableSetupColumn(
+			"doing",
+			ImGuiTableColumnFlags_WidthFixed,
+			ImGui::GetFontSize() * 5.0f
+		);
+		ImGui::TableSetupColumn("made out");
+		if (cctv.revealTruth) { ImGui::TableSetupColumn("really"); }
+		ImGui::TableHeadersRow();
+		for (csim::FootageFrameFigure const & figure : figures) {
+			csim::FootageTrack const * const track = (
+				csim::footage_track(camera, figure.track)
+			);
+			ImGui::PushID(static_cast<int>(figure.track));
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			std::string const name = std::format("#{}", figure.track);
+			bool const lit = cctv.highlight == figure.track;
+			if (
+				ImGui::Selectable(
+					name.c_str(),
+					lit,
+					ImGuiSelectableFlags_SpanAllColumns
+					| ImGuiSelectableFlags_AllowOverlap
+				)
+			) {
+				cctv.highlight = (
+					lit ? std::nullopt : std::optional { figure.track }
+				);
+			}
+			ImGui::TableNextColumn();
+			std::string const doing { csim::enum_name(figure.sample.activity) };
+			ImGui::TextUnformatted(doing.c_str());
+			ImGui::TableNextColumn();
+			impl_app_cctv_features(
+				figure.sample.features,
+				track ? track->features : figure.sample.features
+			);
+			if (cctv.revealTruth && track) {
+				ImGui::TableNextColumn();
+				std::string const real = (
+					app.registry.valid(track->truth)
+					? impl_app_character_label(app, track->truth)
+					: std::string { "gone" }
+				);
+				if (ImGui::SmallButton(real.c_str())) {
+					app.selected = track->truth;
+				}
+			}
 			ImGui::PopID();
 		}
 		ImGui::EndTable();
 	}
 	ImGui::End();
-	if (!open) { app.computers.open.reset(); }
+	if (!open) { cctv.camera.reset(); }
 }
 
 // the case list and the evidence board
@@ -9548,6 +10057,7 @@ auto csim::app_frame(App & app) -> void
 	impl_app_panel_police(app);
 	impl_app_panel_computers(app);
 	impl_app_panel_computer(app);
+	impl_app_panel_cctv(app);
 	impl_app_panel_comms(app);
 	impl_app_panel_households(app);
 	impl_app_panel_lore(app);
