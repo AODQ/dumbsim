@@ -393,7 +393,11 @@ auto impl_police_persona_table(logic::PolicePersona const & persona) -> void
 	if (!ImGui::BeginTable("persona", 3, flags)) { return; }
 	ImGui::TableSetupColumn("trait");
 	ImGui::TableSetupColumn("seen as");
-	ImGui::TableSetupColumn("how sure");
+	ImGui::TableSetupColumn(
+		"how sure",
+		ImGuiTableColumnFlags_WidthFixed,
+		ImGui::GetFontSize() * 6.0f
+	);
 	ImGui::TableHeadersRow();
 	f32 most = 0.0f;
 	for (u32 index = 0u; index < csim::skCharacterTraitCount; ++index) {
