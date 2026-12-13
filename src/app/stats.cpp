@@ -21,6 +21,7 @@
 #include <sim/delivery.hpp>
 #include <sim/door.hpp>
 #include <sim/computer.hpp>
+#include <sim/footage.hpp>
 #include <sim/household.hpp>
 #include <sim/memory-event.hpp>
 #include <sim/parcel.hpp>
@@ -1078,6 +1079,28 @@ auto impl_stats_computers(ImplStatsRecorder & record) -> void
 			.unit = "%",
 			.expected = ImplStatsRange { .low = 0.0f, .high = 100.0f },
 		}
+	);
+
+	// -- what they recorded, and what it takes to keep
+	csim::FootageTotals totals = csim::footage_totals();
+	record.gauge(
+		"computers", "people on camera",
+		static_cast<f32>(totals.inView.size()),
+		{ .members = std::move(totals.inView) }
+	);
+	record.counter(
+		"computers", "tracks started",
+		static_cast<f64>(totals.tracksStarted)
+	);
+	record.gauge("computers", "tracks kept", static_cast<f32>(totals.tracks));
+	record.gauge(
+		"computers", "footage samples kept",
+		static_cast<f32>(totals.samples)
+	);
+	record.gauge(
+		"computers", "footage memory",
+		static_cast<f32>(totals.bytes) / 1024.0f,
+		{ .unit = "KiB" }
 	);
 }
 

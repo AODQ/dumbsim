@@ -205,6 +205,7 @@ add_library(
 	src/sim/bond.cpp
 	src/sim/workplace.cpp
 	src/sim/computer.cpp
+	src/sim/footage.cpp
 	src/sim/world-site.cpp
 	src/sim/character-mood.cpp
 	src/sim/character-question.cpp
@@ -472,6 +473,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-police.cpp
 		tests/test-character-memory.cpp
 		tests/test-computer.cpp
+		tests/test-footage.cpp
 		tests/test-world-site.cpp
 		tests/test-scenario-town.cpp
 		tests/test-scenario-build.cpp

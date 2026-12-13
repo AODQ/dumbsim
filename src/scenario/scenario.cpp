@@ -42,6 +42,7 @@
 #include <sim/conversation-space.hpp>
 #include <sim/computer.hpp>
 #include <sim/crosswalk.hpp>
+#include <sim/footage.hpp>
 #include <sim/faith.hpp>
 #include <sim/match.hpp>
 #include <sim/traffic.hpp>
@@ -897,6 +898,8 @@ auto impl_scenario_town_systems_add(
 	csim::characters_facing_schedule_add(createInfo.schedule);
 	csim::speech_schedule_add(createInfo.schedule);
 	csim::comms_schedule_add(createInfo.schedule);
+	// -- last, to record where everyone ended up this tick
+	csim::footage_schedule_add(createInfo.schedule);
 }
 
 static
@@ -5655,6 +5658,7 @@ auto csim::scenario_destroy(Scenario const scenario) -> void
 	police_clear();
 	city_hall_clear();
 	houses_clear();
+	footage_clear();
 	computers_clear();
 	doors_clear();
 	character_appointments_clear();
