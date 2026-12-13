@@ -419,6 +419,7 @@ if(CRIME_SIM_BUILD_TESTS)
 		tests/test-render-characters.cpp
 		tests/test-render-memory-text.cpp
 		tests/test-render-milestone.cpp
+		tests/test-render-activity-text.cpp
 		tests/test-comms.cpp
 		tests/test-calendar.cpp
 		tests/test-zone-region.cpp
