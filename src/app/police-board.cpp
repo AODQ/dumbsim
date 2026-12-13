@@ -1307,6 +1307,8 @@ auto csim::app_police_board(
 	bool const active = ImGui::IsItemActive();
 	ImGuiIO const & io = ImGui::GetIO();
 	ImVec2 const mouse = io.MousePos;
+	// the wheel zooms the board, rather than scrolling the panel
+	ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
 
 	// -- a node asked to be in the middle
 	if (state.centreOn != 0) {
@@ -1675,9 +1677,14 @@ auto csim::app_police_timeline(
 		return margin + static_cast<f32>(tick - std::min(tick, begin)) * perTick;
 	};
 
+	// -- only as tall as the line and its scrollbar
+	ImGuiStyle const & style = ImGui::GetStyle();
+	f32 const height = (
+		skImplTimelineHeight + style.ScrollbarSize + style.WindowPadding.y * 2.0f
+	);
 	ImGui::BeginChild(
 		"timeline",
-		ImVec2(0.0f, 0.0f),
+		ImVec2(0.0f, height),
 		ImGuiChildFlags_None,
 		ImGuiWindowFlags_HorizontalScrollbar
 	);
