@@ -145,8 +145,10 @@ namespace csim
 		bool trespass { false };
 	};
 
-	// most times a walker swaps its route for one around a crowd in a trip
-	static constexpr u32 skCharacterRerouteMax = 2u;
+	// most times a walker swaps its route for one around a crowd in a trip:
+	//   a second swap mostly led back to the line it left, and people spent
+	//   longer queued in the city than with one
+	static constexpr u32 skCharacterRerouteMax = 1u;
 
 	struct CharacterRerouteInfo {
 		entt::registry & registry;

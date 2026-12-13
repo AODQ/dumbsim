@@ -5705,6 +5705,15 @@ auto impl_app_panel_character(csim::App & app) -> void
 	ImGui::Text("speed %u", movement.speed);
 	ImGui::Text("progress %u", movement.progress);
 	ImGui::Text("blocked ticks %u", movement.blockedTicks);
+	ImGui::Text(
+		"pace %u steps in %u of %u ticks",
+		movement.paceSteps, movement.paceTicks, csim::skCharacterPaceWindow
+	);
+	ImGui::Text(
+		"queued %u ticks, went round a line %u of %u times this trip, %u ever",
+		movement.queuedTicks, path.reroutes, csim::skCharacterRerouteMax,
+		movement.reroutesTotal
+	);
 	ImGui::Text("ready %s", intent.ready ? "yes" : "no");
 	i32v2 const facing = (
 		registry.get<csim::CharacterComponentFacing>(character).direction

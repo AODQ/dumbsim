@@ -50,8 +50,10 @@ namespace csim
 	static constexpr u32 skPathCostLawnScale = 8u;
 
 	// how much more a step onto a tile someone stands on costs, in searches
-	//   that mind the crowd: about what each person ahead in a line adds
-	static constexpr u32 skPathCostCrowd = 30u;
+	//   that mind the crowd: about the wait each person ahead in a line adds,
+	//   set where people in the city spent the least time queued for the
+	//   fewest swapped routes
+	static constexpr u32 skPathCostCrowd = 45u;
 
 	// the people a walker can see, which a search minding them goes around
 	struct PathCrowd {

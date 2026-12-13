@@ -361,6 +361,10 @@ auto impl_stats_people(
 	std::vector<entt::entity> outdoors {};
 	std::vector<entt::entity> home {};
 	std::vector<entt::entity> walking {};
+	// crawling along in a line, and those who ever went round one
+	std::vector<entt::entity> queued {};
+	std::vector<entt::entity> rerouted {};
+	u64 reroutes = 0u;
 	std::vector<entt::entity> stuck {};
 	std::vector<entt::entity> waiting {};
 	std::vector<entt::entity> drunk {};
@@ -402,6 +406,16 @@ auto impl_stats_people(
 			registry.try_get<csim::CharacterComponentPath>(character)
 		);
 		bool const onTheWay = path && path->cursor < path->steps.size();
+		auto const * const movement = (
+			registry.try_get<csim::CharacterComponentMovement>(character)
+		);
+		if (movement && movement->queuedTicks > 0u) {
+			queued.emplace_back(character);
+		}
+		if (movement && movement->reroutesTotal > 0u) {
+			rerouted.emplace_back(character);
+			reroutes += movement->reroutesTotal;
+		}
 		if (onTheWay) {
 			walking.emplace_back(character);
 			pathLength.emplace_back(
@@ -508,6 +522,14 @@ auto impl_stats_people(
 	record.gauge(
 		"people", "stuck walking an hour or more", static_cast<f32>(stuck.size()),
 		{ .expected = ImplStatsRange { .low = 0.0f, .high = std::max(2.0f, total * 0.01f) }, .members = stuck }
+	);
+	record.gauge(
+		"people", "queued in a line", static_cast<f32>(queued.size()),
+		{ .members = queued }
+	);
+	record.counter(
+		"people", "went round a line", static_cast<f64>(reroutes),
+		{ .members = rerouted }
 	);
 	record.gauge("people", "in a conversation", static_cast<f32>(talking.size()), { .members = talking });
 	record.gauge("people", "riding a tram", static_cast<f32>(riding.size()), { .members = riding });
