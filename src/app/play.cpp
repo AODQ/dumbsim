@@ -721,23 +721,15 @@ auto impl_play_door_wall(
 	);
 }
 
-// returns true if anyone stands in the doorway or right by it
+// returns true if anyone stands in the doorway itself; someone only by it,
+//   such as at the doorstep, leaves it shut
 static
 auto impl_play_door_used(
 	csim::Zone const zone,
 	i32v2 const local
 ) -> bool
 {
-	srat::array<i32v2, 5> const around {{
-		{ 0, 0 }, { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 },
-	}};
-	for (i32v2 const step : around) {
-		csim::Occupant const occupant = csim::zone_occupant(zone, local + step);
-		if (occupant != csim::skOccupantSentinel) {
-			return true;
-		}
-	}
-	return false;
+	return csim::zone_occupant(zone, local) != csim::skOccupantSentinel;
 }
 
 // adds every door: shut across its doorway, or swung open into the room on
